@@ -1,0 +1,13 @@
+name: PM Gate
+on: [pull_request]
+jobs:
+  pm-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+        with:
+          repository: champagne5722/pm-core # zero-secret PUBLIC core repo (never point keyless checkout at private pm-agent-playbook)
+          ref: b0010de719d01acda8dcceefa618f1d701e8f9c5 # v1.0.0 immutable 40-char SHA
+          path: _pm_playbook
+      - run: python3 _pm_playbook/pm-gate/bin/pm_gate.py --repo . --config project.yaml --gate all
