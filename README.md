@@ -1,3 +1,5 @@
+> 已收斂併入 `champagne5722/pm-agent-playbook` 單一正本，本庫封存不再雙邊維護。
+
 # pm-core
 
 Public, zero-secret core for the cross-project PM gate. Caller repos check it out by an immutable 40-character commit SHA. No token, no deploy key, no secret.
