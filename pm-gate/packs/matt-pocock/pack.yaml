@@ -1,4 +1,0 @@
-name: matt-pocock
-source: mattpocock-skills@claude-plugins-official
-mode: external-plugin
-description: Optional Matt Pocock workflow skill pack installed per project without touching pm-core.

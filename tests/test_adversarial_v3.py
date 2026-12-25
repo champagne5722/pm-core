@@ -24,7 +24,6 @@ gates:
 PACK_CFG = '''project: demo
 skills:
   packs:
-    - matt-pocock
     - diagram-design
   extra: .claude/skills
 '''
@@ -152,7 +151,10 @@ steps:
             res = pm_gate.resolve_skills(repo, pm_gate.parse_simple_yaml(PACK_CFG), packs_dir=ROOT / "pm-gate" / "packs")
             self.assertTrue(res["ok"], res)
             self.assertEqual(res["pack_skill_count"], 1)
-            self.assertIn("matt-pocock", res["external_packs"])
+            self.assertEqual(res["external_packs"], [])
+            matt_res = pm_gate.resolve_skills(repo, {"skills": {"packs": ["matt-pocock"]}}, packs_dir=ROOT / "pm-gate" / "packs")
+            self.assertFalse(matt_res["ok"])
+            self.assertTrue(any("SKILL-PACK-MISSING" in e for e in matt_res["errors"]))
             self.assertIn("design-review", res["extra"])
             self.assertIn("backoffice-ui", res["extra"])
 
@@ -162,7 +164,7 @@ steps:
 
     def test_10_malformed_yaml_raises_clean_error(self):
         with self.assertRaises(ValueError):
-            pm_gate.parse_simple_yaml("skills:\n\tpacks: [matt-pocock]\n")
+            pm_gate.parse_simple_yaml("skills:\n\tpacks: [diagram-design]\n")
         with self.assertRaises(ValueError):
             pm_gate.parse_simple_yaml("not-a-key-value-line\n")
 

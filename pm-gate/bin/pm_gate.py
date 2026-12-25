@@ -29,7 +29,7 @@ SYNTHETIC_LOCAL_PATH_RE = re.compile(
     r"(/Users/(?:me|user|username|alice|bob|example|someone|x|tester)/|/home/(?:user|username|example|tester|someone)/|C:\\{1,2}Users\\{1,2}(?:data|user|username|me|a|someone)\\{1,2})",
     re.I,
 )
-REAL_LOCAL_PATH_RE = re.compile(r"(/Users/[A-Za-z0-9._-]+/|/home/[A-Za-z0-9._-]+/|C:\\[A-Za-z0-9._\\-]+)")
+REAL_LOCAL_PATH_RE = re.compile(r"(/Users/[A-Za-z0-9._-]+(?:/|\b)|/home/[A-Za-z0-9._-]+(?:/|\b)|/workspace(?:/|\b)|C:\\[A-Za-z0-9._\\-]+)")
 MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)#\s]+)(?:#[^)]*)?\)")
 METRIC_RE = re.compile(r"(\d+(?:\.\d+)?\s*(?:%|秒|ms|分鐘|小時|天|元|倍|筆/秒|次/日|USD|TWD|\$)|(?:<=|>=|<|>)\s*\d+)", re.I)
 WEASEL_RE = re.compile(r"(優化體驗|提升效率|更好用|大幅改善|全面升級|看情況|再討論|盡量)")
@@ -240,7 +240,7 @@ def check_gate_b(repo: Path, cfg: dict[str, Any]) -> dict[str, Any]:
                     line_no_urls = re.sub(r"https?://\S+", "", line)
                     if REAL_LOCAL_PATH_RE.search(line_no_urls) and not SYNTHETIC_LOCAL_PATH_RE.search(line_no_urls):
                         # In markdown prose, flag any non-synthetic personal home path (zero hardcoded usernames)
-                        if p.suffix.lower() == ".md" and not re.search(r"/(?:Users|home)/[A-Za-z0-9._-]+/", line):
+                        if p.suffix.lower() == ".md" and not re.search(r"(?:/(?:Users|home)/[A-Za-z0-9._-]+(?:/|\b)|/workspace(?:/|\b))", line):
                             continue
                         local_path_hits.append(f"{rel}:{idx}")
                         break
@@ -271,6 +271,17 @@ def check_gate_b(repo: Path, cfg: dict[str, Any]) -> dict[str, Any]:
                     if not (p.parent / target).exists() and not (repo / target.lstrip("/")).exists():
                         broken_links.append(f"{p.relative_to(repo).as_posix()} -> {target}")
 
+    agents_md_lines = 0
+    agents_md_findings: list[str] = []
+    max_agents_lines = int(gates.get("max_agents_md_lines", 50))
+    agents_md_path = repo / "AGENTS.md"
+    if gates.get("check_agents_md_length", True) and agents_md_path.is_file():
+        agents_md_lines = len(agents_md_path.read_text(encoding="utf-8", errors="ignore").splitlines())
+        if agents_md_lines > max_agents_lines:
+            agents_md_findings.append(
+                f"GATE-B-AGENTS-MD-TOO-LONG: AGENTS.md has {agents_md_lines} lines (max {max_agents_lines})"
+            )
+
     return {
         "scratch_count": len(scratch_files),
         "scratch_sample": scratch_files[:5],
@@ -278,6 +289,8 @@ def check_gate_b(repo: Path, cfg: dict[str, Any]) -> dict[str, Any]:
         "local_path_hits": local_path_hits[:10],
         "broken_link_count": len(broken_links),
         "broken_link_sample": broken_links[:10],
+        "agents_md_lines": agents_md_lines,
+        "agents_md_findings": agents_md_findings,
     }
 
 
@@ -357,7 +370,7 @@ def main() -> int:
     if args.gate in ("all", "b"):
         gate_b = check_gate_b(repo, cfg)
         out["gate_b"] = gate_b
-        if gate_b["scratch_count"] > 0 or gate_b["local_path_count"] > 0:
+        if gate_b["scratch_count"] > 0 or gate_b["local_path_count"] > 0 or gate_b["agents_md_findings"]:
             ok = False
         if args.fail_on_broken_links and gate_b["broken_link_count"] > 0:
             ok = False
