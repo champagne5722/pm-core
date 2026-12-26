@@ -28,7 +28,9 @@ CORE_DIR = Path(__file__).resolve().parent.parent.parent
 TEMPLATE_DIR = CORE_DIR / "starter-template"
 PR_WORKFLOW, HANDOFF_WORKFLOW = ".github/workflows/pm-gate.yml", ".github/workflows/pm-handoff-gate.yml"
 PR_TEMPLATE, ISSUE_TEMPLATE = ".github/PULL_REQUEST_TEMPLATE.md", ".github/ISSUE_TEMPLATE/work-item.md"
-EXISTING_FILES = ("project.yaml", PR_WORKFLOW, HANDOFF_WORKFLOW, ISSUE_TEMPLATE, PR_TEMPLATE)
+EXISTING_FILES = ("project.yaml", PR_WORKFLOW, HANDOFF_WORKFLOW, ISSUE_TEMPLATE, PR_TEMPLATE, pm_gate.ERROR_LOG_DEFAULT)
+# Without these the workflow still runs, but a gate silently has nothing to check.
+WORKFLOW_NEEDS = {PR_WORKFLOW: ("--diff-files", "--pr-body", "--pr-comments"), HANDOFF_WORKFLOW: ("minute: '2-digit'", "--latest-comment-date")}
 REQUIRED_CHECK = "pm-gate"  # the job name in the PR workflow
 CHECK_PROGRAM = "pm-gate/bin/pm_gate.py"
 PLACEHOLDER = "__PROJECT_NAME__"
@@ -69,12 +71,21 @@ def _taken(rel: str, target: Path) -> bool:
     return any(p.name.lower() == dest.name.lower() for d in folders if d.is_dir() for p in d.iterdir())
 
 
+def _gates(target: Path) -> dict:
+    """The gates section of the project's project.yaml; empty when it is missing or cannot be read."""
+    path = target / "project.yaml"
+    try:
+        return pm_gate._gates(pm_gate.parse_simple_yaml(path.read_text(encoding="utf-8", errors="ignore"))) if path.is_file() else {}
+    except ValueError:
+        return {}
+
+
 def plan(target: Path, project: str, ref: str = "", force: bool = False, existing: bool = False) -> list[tuple[str, str, bytes]]:
     """(action, relative path, content) for every template file, or only the gate files. Reads only."""
     items = []
     for src in sorted(p for p in TEMPLATE_DIR.rglob("*") if p.is_file() and p.name not in IGNORED_NAMES):
         rel = src.relative_to(TEMPLATE_DIR).as_posix()
-        if existing and rel not in EXISTING_FILES:
+        if existing and (rel not in EXISTING_FILES or (rel == pm_gate.ERROR_LOG_DEFAULT and _gates(target).get("error_log"))):
             continue
         content = render(rel, src.read_text(encoding="utf-8"), project, ref).encode("utf-8")
         dest = target / rel
@@ -103,7 +114,17 @@ def _check_config(target: Path) -> tuple[str, str]:
     path = target / "project.yaml"
     if not path.is_file():
         return "找不到 project.yaml", "用 --existing 補上設定檔"
-    return "；".join(pm_gate.check_config_schema(path.read_text(encoding="utf-8", errors="ignore"))), "照上面的原因修改 project.yaml"
+    problems = pm_gate.check_config_schema(path.read_text(encoding="utf-8", errors="ignore"))
+    if not problems:
+        gates = _gates(target)
+        problems = [f"gates.{key} 不是 true，沒有強制每個 PR 都要有{what}" for key, what in
+                    (("require_pr_spec", "規格"), ("require_pr_review", "獨立盲審")) if gates.get(key) is not True]
+        if not gates.get("spec_globs"):
+            problems.append("gates.spec_globs 沒有設定，找不到規格檔")
+        log = gates.get("error_log") or pm_gate.ERROR_LOG_DEFAULT
+        if not (target / log).is_file():
+            problems.append(f"錯誤紀錄檔 {log} 不存在，關卡 4 沒有檢查對象")
+    return "；".join(problems), "照上面的原因修改，寫法見 starter-template/project.yaml 與 starter-template/docs/error-log.md"
 
 
 def _check_workflow(target: Path, rel: str) -> tuple[str, str]:
@@ -113,12 +134,16 @@ def _check_workflow(target: Path, rel: str) -> tuple[str, str]:
     text = path.read_text(encoding="utf-8", errors="ignore")
     blocks = [b for b in re.split(r"(?m)^(?=\s*-\s+)", text) if re.search(r"(?m)^\s*repository:\s*['\"]?champagne5722/pm-core\b", b)]
     if not blocks:
-        return f"{rel} 沒有取用 pm-core 的檢查程式", "用 pm-gate/ci/ 的同名範本整份取代"
+        return f"{rel} 沒有取用 pm-core 的檢查程式", "用 pm-gate/ci/ 的範本整份取代"
     head = (_git(CORE_DIR, "rev-parse", "HEAD") or b"").decode().strip()
     repin = f"先更新本機的 pm-core，再把 ref 改成檢查程式目前的版本 {head or '（這份 pm-core 沒有版本紀錄，請改用 git clone 取得）'}"
     problems = pm_gate.check_ci_workflow_safety(text)
     if problems:
         return "；".join(problems), repin
+    active = re.sub(r"(?m)(?:^|\s)#.*$", "", text)
+    missing = [need for need in WORKFLOW_NEEDS[rel] if need not in active]
+    if missing:
+        return f"{rel} 的內容是舊版，缺少 {'、'.join(missing)}，對應的檢查不會作用", "用 pm-gate/ci/ 的範本整份取代"
     # Same program = same version. Comparing commit hashes would fail after every change to a document.
     current = (CORE_DIR / CHECK_PROGRAM).read_bytes()
     for ref in re.findall(r"(?m)^\s*ref:\s*([0-9a-f]{40})\b", "\n".join(blocks)):
@@ -183,7 +208,8 @@ def remaining_changes(target: Path, items: list[tuple[str, str, bytes]]) -> list
     if any(action == CREATE and rel == "project.yaml" for action, rel, _ in items):
         todo.append("project.yaml：把 spec_globs、delivery_globs、pm_report_globs 改成專案實際放規格、交付與報告的位置")
     todo += [f"{item}：{problem}。下一步：{step}" for item, problem, step in self_check(target) if problem]
-    return todo + ["既有內容：執行 pm_gate.py --repo <專案> --gate all，修正被擋下的檔案"]
+    return todo + ["舊規格：之後的 PR 仍會連結的舊規格，先補齊關卡 1 的欄位。PR 連結到的規格會用新規則檢查",
+                   "既有內容：執行 pm_gate.py --repo <專案> --gate all，修正被擋下的檔案"]
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -77,6 +77,9 @@ class TestBlindReviewAttestation(Gate3Case):
         for reviewer in (None, "待定", "N/A", ""):
             self.assertEqual(self.delivery(delivery_md(reviewer=reviewer)), {"GATE-C-NO-BLIND-REVIEW"}, reviewer)
 
+    def test_a_blank_builder_never_borrows_the_reviewer_line(self):
+        self.assertEqual(self.delivery(delivery_md(builder="")), {"GATE-C-NO-BLIND-REVIEW"})
+
     def test_missing_builder_rejected(self):
         self.assertEqual(self.delivery(delivery_md(builder=None)), {"GATE-C-NO-BLIND-REVIEW"})
 
@@ -154,6 +157,7 @@ class TestPmReportOnlyChecks(Gate3Case):
         for senior in (None, "", "待補", "無"):
             self.assertEqual(self.report(pm_html(senior=senior)), {"GATE-C-NO-SENIOR-NOTE"}, senior)
         self.assertEqual(self.report(delivery_md(), "report.md"), {"GATE-C-NO-SENIOR-NOTE"})
+        self.assertEqual(self.report(pm_html(senior=None, body="<p>資深 PM 會多看的一點：折扣用完後的回訪率</p>")), set())
         heading = "<h2>資深產品經理會多看的一點</h2><p>舊客折扣用完後的回訪率。</p>"
         self.assertEqual(self.report(pm_html(senior=None, body=heading)), set())
 

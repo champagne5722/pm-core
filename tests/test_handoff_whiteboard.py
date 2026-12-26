@@ -67,6 +67,11 @@ class TestFourLineWhiteboard(HandoffCase):
         self.assertIn("第 2 行", found[0])
         self.assertNotIn("第 3 行", found[0])
 
+    def test_a_placeholder_for_any_p_is_unfilled(self):
+        for goal in ("P1 待補；P2 待補；P3 待補", "P1 完成率 >= 92%；P2 三步內結帳；P3：待補"):
+            self.assertEqual(ids(self.check(board(goal="目標與三個 P：" + goal))), {"HANDOFF-INCOMPLETE"}, goal)
+        self.assertEqual(self.check(board(goal="目標與三個 P：P1 待補貨訂單 0 件；P2 三步內結帳；P3 docs/a.md")), [])
+
     def test_each_missing_or_placeholder_line_is_named(self):
         for kw, lineno in (({"goal": None}, 2), ({"decided": "已定案決定："}, 3), ({"nxt": "下一步：待定"}, 4), ({"nxt": None}, 4)):
             found = self.check(board(tail="\n", **kw))
@@ -142,9 +147,14 @@ class TestMinutePrecision(HandoffCase):
 
     def test_date_only_on_either_side_compares_dates(self):
         self.assertEqual(self.check(board(status=self.AT), latest="2026-12-27"), [])
-        self.assertEqual(self.check(board(status="狀態：待評估 2026-12-27"), latest="2026-12-27 23:59"), [])
         self.assertEqual(ids(self.check(board(status=self.AT), latest="2026-12-28")), {"HANDOFF-STALE"})
         self.assertEqual(ids(self.check(board(status="狀態：待評估 2026-12-27"), latest="2026-12-28 00:01")), {"HANDOFF-STALE"})
+
+    def test_a_date_only_whiteboard_must_add_the_time_when_a_comment_came_the_same_day(self):
+        found = self.check(board(status="狀態：待評估 2026-12-27"), latest="2026-12-27 23:59")
+        self.assertEqual(ids(found), {"HANDOFF-STALE"})
+        self.assertIn("HH:MM", found[0])
+        self.assertEqual(self.check(board(status="狀態：待評估 2026-12-27"), latest="2026-12-26 23:59"), [])
 
     def test_impossible_time_fails_closed(self):
         self.assertEqual(ids(self.check(board(status="狀態：待評估 2026-12-27 25:99"))), {"HANDOFF-INCOMPLETE"})
@@ -158,7 +168,8 @@ class TestMinutePrecision(HandoffCase):
         run_gate("--repo", self.path.parent, "--gate", "handoff", "--handoff", self.path, "--latest-comment-date", latest, "--summary-md", summary)
         offered = summary.read_text(encoding="utf-8").split("```\n")[1]
         self.assertIn(latest, offered)
-        self.assertEqual(self.check(offered, latest=latest), [])
+        self.assertEqual(ids(self.check(offered, latest=latest)), {"HANDOFF-INCOMPLETE"}, "fresh, but still to be filled in")
+        self.assertEqual(self.check(offered.replace("待補", "已填內容"), latest=latest), [])
 
     def test_workflows_send_minutes_and_issue_template_asks_for_them(self):
         for rel in ("pm-gate/ci/handoff-workflow-template.yml", "starter-template/.github/workflows/pm-handoff-gate.yml"):

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # git_pre_push_guard.sh <remote-name> <remote-url>
-# Refuses a direct `git push` when the active gh account (or git user.email) does not fit the repo owner.
+# Refuses a direct `git push` when the active gh account does not fit the repo owner.
 # Call it from any repo's .githooks/pre-push (enable with: git config core.hooksPath .githooks):
 #   /path/to/pm-core/bin/git_pre_push_guard.sh "$@" || exit $?
 # Rules come from the local JSON file (see pm-gate/bin/gh_account_guard.py). Non-GitHub remotes are ignored.

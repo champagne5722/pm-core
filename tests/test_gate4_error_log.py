@@ -68,10 +68,31 @@ class TestErrorLog(Gate4Case):
         self.assertEqual(self.gate(row(), fixed), [])
         self.assertIn("第 3 次", self.gate(row(), row(), row())[0])
 
+    def test_every_repeat_needs_a_check_in_either_row_order(self):
+        self.write("tests/test_unit.py", "")
+        checked = row(check="tests/test_unit.py")
+        self.assertEqual(len(self.gate(row(), checked, row())), 1, "the third time may not go back to a note")
+        self.assertEqual(self.gate(row(), checked, checked), [])
+        self.assertEqual(self.gate(checked, checked, row()), [], "newest first")
+
+    def test_blank_lines_and_text_inside_the_table_hide_nothing(self):
+        for gap in ("\n", "\n補充說明\n\n"):
+            found = self.gate(gap, row(trigger="", cause="", check=""))
+            self.assertEqual(len(found), 1, found)
+            self.assertIn("觸發條件、根本原因、補了什麼檢查", found[0])
+            self.assertEqual(len(self.gate(row(), gap, row())), 1)
+        self.assertEqual(self.gate(row(), "\n" + HEAD.split("\n\n", 1)[1], row(category="連結失效")), [], "a second header is still a header")
+
     def test_ways_to_name_the_file(self):
         self.write("tests/test_unit.py", "")
         for check in ("`tests/test_unit.py`", "[單位測試](../tests/test_unit.py)", "新增 tests/test_unit.py，核對單位", "tests/test_unit.py::test_a", "./tests/test_unit.py"):
             self.assertEqual(self.gate(row(), row(check=check)), [], check)
+
+    def test_a_workflow_file_counts_and_a_settings_file_does_not(self):
+        self.write(".github/workflows/unit.yml", "name: unit\n")
+        self.write("package.json", "{}\n")
+        self.assertEqual(self.gate(row(), row(check=".github/workflows/unit.yml")), [])
+        self.assertEqual(len(self.gate(row(), row(check="package.json"))), 1)
 
     def test_a_folder_a_document_or_an_outside_file_is_not_a_check(self):
         self.write("tests/test_unit.py", "")

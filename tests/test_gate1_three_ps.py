@@ -51,6 +51,21 @@ class TestP1SuccessDefinition(Gate1Case):
         # "第 1 個步驟" and "PASS" are not measurable metrics.
         self.assertIn("GATE-A-NO-METRIC", self.gate(success="第 1 個步驟 PASS 就好"))
 
+    def test_everyday_units_and_signs_are_metrics(self):
+        for success in ("每週重複詢問從 12 次降到 3 次", "36 項中的 36 項通過", "滿意度達 4.5 分", "漏件 0 件", "結帳從 5 步減為 3 步", "完成率 ≥ 92", "錯誤 ≤ 3", "少於 2 人反映"):
+            self.assertEqual(self.gate(success=success), set(), success)
+        for success in ("第 1 個步驟", "完成第 12 項", "做完 P1 項目", "2026 年完成"):
+            self.assertEqual(self.gate(success=success), {"GATE-A-NO-METRIC"}, success)
+
+    def test_hints_inside_html_comments_are_not_content(self):
+        spec = make_spec(self.repo)
+        text = spec.read_text(encoding="utf-8")
+        spec.write_text(text.replace("- 反指標：客訴率 < 1%", "<!--\n- 反指標：客訴率 < 1%\n-->"), encoding="utf-8")
+        self.assertEqual(ids(pm_gate.check_gate_a(spec, self.repo)), {"GATE-A-P1-NO-GUARDRAIL"})
+        spec.write_text("<!--\n說明\n-->\n" + text.replace("## P3 背景知識", "## P3 背景知識\n- 甲：未查證"), encoding="utf-8")
+        number = next(i for i, l in enumerate(spec.read_text(encoding="utf-8").splitlines(), 1) if "未查證" in l)
+        self.assertIn(f"第 {number} 行", pm_gate.check_gate_a(spec, self.repo)[0])
+
     def test_number_only_in_guardrail_does_not_count_as_success_metric(self):
         self.assertIn("GATE-A-NO-METRIC", self.gate(success=""))
 
@@ -104,6 +119,19 @@ class TestP2RiskTriage(Gate1Case):
         for fake in ("待定", "尚未核准，預計 2026-12-30", "產品負責人口頭說可以"):
             self.assertIn("GATE-A-P2-NO-DECISION-APPROVAL", self.gate(tier="value", approval=fake, external=EXTERNAL_SECTION), fake)
 
+    def approved(self, text):
+        return "GATE-A-P2-NO-DECISION-APPROVAL" not in self.gate(tier="value", approval=text, external=EXTERNAL_SECTION)
+
+    def test_approval_needs_a_name_and_a_date(self):
+        for text in ("2026-12-27", "核准，2026-12-27", "核准人，2026-12-27", "已核准 2026-12-27 14:05", "Approved on 2026-12-27", "核准日期：2026/12/27", "王小明"):
+            self.assertFalse(self.approved(text), text)
+        for text in ("王小明，2026-12-27", "王小明2026-12-27", "2026-12-27核准，王小明", "產品負責人 2026/12/27 14:05 核准", "Approved by Jason Ron, 2026-12-27"):
+            self.assertTrue(self.approved(text), text)
+
+    def test_a_refusal_is_not_an_approval(self):
+        for text in ("王小明不核准，2026-12-27", "王小明，已駁回 2026-12-27", "王小明不同意 2026-12-27", "王小明拒絕，2026-12-27", "Rejected by Jason, 2026-12-27"):
+            self.assertFalse(self.approved(text), text)
+
     def test_missing_unknown_or_multiple_tiers_rejected(self):
         for tier in ("", "medium", "feasibility / value"):
             self.assertIn("GATE-A-P2-NO-RISK-TIER", self.gate(tier=tier), tier)
@@ -116,8 +144,9 @@ class TestP2RiskTriage(Gate1Case):
     def test_low_risk_overriding_core_scope_needs_approval(self):
         spec = make_spec(self.repo)
         base = spec.read_text(encoding="utf-8")
-        spec.write_text(base + "- 變更核心範圍：是\n", encoding="utf-8")
-        self.assertEqual(ids(pm_gate.check_gate_a(spec, self.repo)), {"GATE-A-P2-NO-DECISION-APPROVAL"})
+        for yes in ("是", "是的", "是，會改資料結構", "Yes"):
+            spec.write_text(base + f"- 變更核心範圍：{yes}\n", encoding="utf-8")
+            self.assertEqual(ids(pm_gate.check_gate_a(spec, self.repo)), {"GATE-A-P2-NO-DECISION-APPROVAL"}, yes)
         spec.write_text(base + "- 變更核心範圍：否\n", encoding="utf-8")
         self.assertEqual(pm_gate.check_gate_a(spec, self.repo), [])
         spec.write_text(base + f"- 變更核心範圍：是\n- 決策者核准：{APPROVAL}\n", encoding="utf-8")
@@ -206,13 +235,18 @@ class TestUnverifiedBasis(Gate1Case):
 
     def test_unverified_basis_is_blocked_with_its_line_and_passes_once_verified(self):
         basis = "- 內部依據：[術語表](GLOSSARY.md)"
-        for words in ("未查證", "尚未查證", "待確認"):
+        for words in ("未查證", "尚未查證", "還沒查證", "未經查證", "尚未確認", "待確認"):
             found, lines = self.found(basis, basis + f"\n- 同業的完成率 90%（{words}）")
             self.assertEqual(ids(found), {self.ID}, words)
             number = next(i for i, l in enumerate(lines, 1) if words in l)
             self.assertIn(f"第 {number} 行", found[0])
             self.assertIn("同業的完成率", found[0])
         self.assertEqual(self.found(basis, basis + "\n- 同業的完成率 90%（來源：https://example.com/a）")[0], [])
+
+    def test_link_titles_and_quoted_terms_are_names_not_statements(self):
+        (self.repo / "a.md").write_text("# a\n", encoding="utf-8")
+        for line in ("[待確認訂單的處理流程](a.md)", "訂單狀態「待確認」的定義見術語表"):
+            self.assertEqual(self.found("## P3 背景知識", f"## P3 背景知識\n- {line}")[0], [], line)
 
     def test_every_unverified_line_is_named(self):
         found, _ = self.found("## P3 背景知識", "## P3 背景知識\n- 甲：未查證\n- 乙：待確認")
@@ -300,6 +334,13 @@ class TestEscalationSections(Gate1Case):
         for bad in ("（來源：待補）", "（來源：）", ""):
             self.only(EXTERNAL_ONLY.replace("（來源：2026 產業調查報告第 12 頁）", bad) + rest, self.EXT, "只有 1 個")
 
+    def test_quoted_titles_and_project_links_are_sources(self):
+        rest = PREMORTEM_SECTION + TOP_THREE_SECTION
+        for good in ("《2026 電商白皮書》第 12 頁", "[競品研究](GLOSSARY.md)", "「同業訪談」2026-12-01", "無障礙規範 2.2 版", "未來商務報告"):
+            self.assertEqual(self.found(EXTERNAL_ONLY.replace("2026 產業調查報告第 12 頁", good) + rest), [], good)
+        for bad in ("無", "沒有來源", "「待補」", "[待補]", "未提供", "尚未查到", "TBD"):
+            self.only(EXTERNAL_ONLY.replace("2026 產業調查報告第 12 頁", bad) + rest, self.EXT, "只有 1 個")
+
     def test_the_pivot_alternative_is_required_and_is_not_an_outside_practice(self):
         rest = PREMORTEM_SECTION + TOP_THREE_SECTION
         for bad in ("", "- 換賽道替代方案：", "- 換賽道替代方案：無", "- 替代方案：維持現狀不處理"):
@@ -311,77 +352,6 @@ class TestEscalationSections(Gate1Case):
         rest = PREMORTEM_SECTION + TOP_THREE_SECTION
         self.assertEqual(self.found(table.format("2026 產業報告") + rest), [])
         self.only(table.format("") + rest, self.EXT, "只有 1 個")
-
-
-class TestP3BasisUpdatedAfterVerification(Gate1Case):
-    """A basis document updated after the spec's verification date invalidates the triangle."""
-    ID = "GATE-A-P3-NO-INTERNAL-BASIS"
-
-    def found(self, spec_line="- 驗證日期：2026-12-20", basis_line="更新日期：2026-12-21", basis="[結帳規則](docs/checkout.md)", spec_name="spec.md"):
-        (self.repo / "docs").mkdir(exist_ok=True)
-        (self.repo / "docs/checkout.md").write_text(f"# 結帳規則\n\n{basis_line}\n", encoding="utf-8")
-        spec = self.repo / spec_name
-        spec.parent.mkdir(exist_ok=True)
-        spec.write_text(spec_text(basis=basis) + spec_line + "\n", encoding="utf-8")
-        return pm_gate.check_gate_a(spec, self.repo)
-
-    def test_newer_basis_is_reported_with_both_dates(self):
-        want = [f"{self.ID}: 三角連動失效：spec.md 驗證日期 2026-12-20 早於內部依據 docs/checkout.md 更新日期 2026-12-21，底層變更後需重新核對 P1/P2/P3"]
-        for line in ("驗證日期：2026-12-20", "- 最後驗證：2026-12-20", "- **驗證日期**：2026-12-20", "最後驗證: 2026-12-20"):
-            self.assertEqual(self.found(spec_line=line), want, line)
-        self.assertEqual(self.found(basis_line="- **更新日期**：2026-12-21"), want)
-
-    def test_same_day_or_older_basis_passes(self):
-        for day in ("2026-12-20", "2026-12-19", "2025-12-31"):
-            self.assertEqual(self.found(basis_line=f"更新日期：{day}"), [], day)
-
-    def test_missing_or_invalid_dates_change_nothing(self):
-        self.assertEqual(self.found(spec_line=""), [])
-        self.assertEqual(self.found(basis_line="沒有日期"), [])
-        self.assertEqual(self.found(spec_line="驗證日期：YYYY-MM-DD"), [])
-        self.assertEqual(self.found(basis_line="更新日期：2026-13-45"), [])
-
-    def test_only_the_updated_on_label_at_line_start_counts(self):
-        for line in ("更新日期：2026-12-21", "最後更新日期：2026-12-21", "| 更新日期 | 2026-12-21 |", "> - 最後更新日期: 2026-12-21"):
-            self.assertEqual(ids(self.found(basis_line=line)), {self.ID}, line)
-        for line in ("下次預計更新日期：2026-12-21", "- 預計更新日期：2026-12-21", "規則見更新日期：2026-12-21"):
-            self.assertEqual(self.found(basis_line=line), [], line)
-
-    def test_latest_of_several_dates_counts(self):
-        self.assertEqual(self.found(spec_line="驗證日期：2026-12-01\n最後驗證：2026-12-22"), [])
-        self.assertEqual(ids(self.found(basis_line="更新日期：2026-01-01\n更新日期：2026-12-21")), {self.ID})
-
-    def test_links_in_nested_list_heading_and_table_are_read(self):
-        for basis in ("[無日期](GLOSSARY.md)、[結帳規則](docs/checkout.md#rules)", "\n  - [結帳規則](docs/checkout.md)", "[無日期](GLOSSARY.md)\n  - [結帳規則](docs/checkout.md)",
-                      "見下方\n\n### 內部依據\n\n- [結帳規則](docs/checkout.md)", "見表\n\n| 內部依據 | [結帳規則](docs/checkout.md) |"):
-            (self.repo / "GLOSSARY.md").write_text("# 術語表\n", encoding="utf-8")
-            self.assertEqual(ids(self.found(basis=basis)), {self.ID}, basis)
-
-    def test_link_relative_to_a_nested_spec(self):
-        found = self.found(basis="[結帳規則](../docs/checkout.md)", spec_name="specs/spec.md")
-        self.assertEqual(ids(found), {self.ID})
-        self.assertIn("內部依據 docs/checkout.md ", found[0])
-
-    def test_only_internal_basis_lines_are_compared(self):
-        (self.repo / "GLOSSARY.md").write_text("# 術語表\n", encoding="utf-8")
-        self.assertEqual(self.found(basis="[術語表](GLOSSARY.md)\n- 相關文件：[結帳規則](docs/checkout.md)"), [])
-
-    def test_urls_and_paths_outside_the_repo_are_never_read(self):
-        outer = self.repo
-        (outer / "outside.md").write_text("更新日期：2026-12-31\n", encoding="utf-8")
-        self.repo = outer / "repo"
-        self.repo.mkdir()
-        (self.repo / "link.md").symlink_to(outer / "outside.md")
-        ok = "[結帳規則](docs/checkout.md)"
-        for extra in ("[外](../outside.md)", f"[外]({outer / 'outside.md'})", "[外](link.md)", "[外](https://example.com/a.md)", "[外](http://example.com/a.md)", "[外](#basis)"):
-            self.assertEqual(self.found(basis_line="更新日期：2026-12-01", basis=f"{ok}、{extra}"), [], extra)
-
-    def test_event_log_records_the_catch_under_the_existing_check(self):
-        self.found()
-        log = self.repo / "log.jsonl"
-        code, _ = run_gate("--repo", self.repo, "--gate", "1", "--spec", self.repo / "spec.md", "--log-jsonl", log)
-        rows = {r["check_id"]: r["result"] for r in map(json.loads, log.read_text(encoding="utf-8").splitlines()) if "check_id" in r}
-        self.assertEqual((code, rows[self.ID], len(pm_gate.CHECKS)), (1, "catch", 28))
 
 
 class TestSpecFixture(unittest.TestCase):

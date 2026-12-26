@@ -89,6 +89,19 @@ class TestGateAliases(CliCase):
         self.assertEqual(run_gate("--repo", self.repo, "--gate", "a")[0], 0)
 
 
+    def test_refreshing_one_spec_never_confirms_the_others(self):
+        self.write("project.yaml", "project: demo\ngates:\n  spec_globs:\n    - specs/*.md\n")
+        self.write("GLOSSARY.md", "# 術語表\n")
+        for name in ("a", "b"):
+            self.write(f"specs/{name}.md", spec_text(basis="[術語表](../GLOSSARY.md)"))
+        run_gate("--repo", self.repo, "--gate", "1", "--refresh-lock")
+        self.write("GLOSSARY.md", "# 術語表\n- 新增一條定義\n")
+        self.assertEqual(run_gate("--repo", self.repo, "--gate", "1", "--spec", self.repo / "specs/a.md", "--refresh-lock")[0], 0)
+        found = run_gate("--repo", self.repo, "--gate", "1")[1]["gate_a"]
+        self.assertEqual((ids(found), len(found)), ({"GATE-A-TRIANGLE-INVALIDATED"}, 1))
+        self.assertIn("b.md", found[0])
+
+
 class TestEndToEndCiCommand(CliCase):
     def test_exact_ci_command_with_embedded_core_checkout(self):
         shutil.copytree(ROOT / "pm-gate", self.repo / "_pm_playbook" / "pm-gate", ignore=shutil.ignore_patterns("__pycache__"))
@@ -156,6 +169,18 @@ class TestEventLog(CliCase):
         for ref in ("refs/pull/7/merge", "refs/pull/7/merge", "refs/pull/8/merge"):
             with mock.patch.dict(os.environ, {"GITHUB_REF": ref}):
                 run_gate("--repo", self.repo, "--gate", "1", "--pr-body", body, "--log-jsonl", log)
+        rep = json.loads(run_cli("weekly_audit.py", "--input", log, "--json").stdout)
+        self.assertEqual(rep["attention_bill"]["by_tier"]["value"], 2)
+
+    def test_same_file_name_in_two_folders_is_two_interruptions(self):
+        self.write("project.yaml", "project: demo\ngates:\n  spec_globs: [\"docs/specs/**/*.md\"]\n")
+        self.write("GLOSSARY.md", "# 術語表\n")
+        text = spec_text(tier="value", approval="產品負責人，2026-12-20", external=EXTERNAL_SECTION, basis="[術語表](../../../GLOSSARY.md)")
+        for folder in ("checkout", "refund"):
+            self.write(f"docs/specs/{folder}/spec.md", text)
+        log = self.repo / "out" / "gate.jsonl"
+        for _ in range(2):
+            self.assertEqual(run_gate("--repo", self.repo, "--gate", "1", "--log-jsonl", log)[0], 0)
         rep = json.loads(run_cli("weekly_audit.py", "--input", log, "--json").stdout)
         self.assertEqual(rep["attention_bill"]["by_tier"]["value"], 2)
 
@@ -269,7 +294,7 @@ class TestZeroLockInAndZeroLeak(unittest.TestCase):
 
     def test_scripts_are_stdlib_only(self):
         stdlib = {"__future__", "argparse", "collections", "datetime", "fnmatch", "hashlib", "html", "io", "json", "os", "pathlib", "re",
-                  "subprocess", "sys", "typing", "urllib", "zipfile", "zlib", "zoneinfo"} | {p.stem for p in BIN.glob("*.py")}
+                  "subprocess", "sys", "typing", "urllib", "zipfile", "zlib"} | {p.stem for p in BIN.glob("*.py")}
         for script in sorted(BIN.glob("*.py")):
             mods = set(re.findall(r"^(?:from|import)\s+([a-zA-Z_]+)", script.read_text(encoding="utf-8"), re.M))
             self.assertLessEqual(mods, stdlib, script.name)
@@ -287,17 +312,6 @@ class TestZeroLockInAndZeroLeak(unittest.TestCase):
         for needle in ("pm-agent-playbook", "40", "--gate 1", "--gate a", "--gate all", "weekly_audit.py", "gh_account_guard.py", "--log-jsonl",
                        "check-push", "git_pre_push_guard.sh", "fetch_gate_logs.py", "--no-verify", "init_project.py", "--existing", "--check", "--repos", "--gate 4", "error_log", "--diff-files", "--pr-body", "--pr-comments", "--summary-md", "require_pr_spec", "require_pr_review"):
             self.assertIn(needle, readme)
-
-    def test_readme_push_guard_states_keychain_limit_and_hook_setup(self):
-        section = (ROOT / "README.md").read_text(encoding="utf-8").split("### 擋下帳號不符的 git push", 1)[-1].split("\n## ", 1)[0]
-        for needle in ("系統鑰匙圈", "git config --get core.hooksPath", "每份新的複製"):
-            self.assertIn(needle, section)
-
-    def test_readme_upgrade_section_names_all_four_changes(self):
-        section = (ROOT / "README.md").read_text(encoding="utf-8").split("### 升級到 v4.2", 1)[-1].split("\n## ", 1)[0]
-        for needle in ("pm-gate.yml", "pm-handoff-gate.yml", "handoff-workflow-template.yml", ".github/ISSUE_TEMPLATE/", "YYYY-MM-DD HH:MM",
-                       "`skills`", "CFG-REMOVED-SKILLS", "不會顯示錯誤"):
-            self.assertIn(needle, section)
 
     def test_workflow_doc_is_the_only_copy_of_the_rules(self):
         doc = (ROOT / "docs/workflow.md").read_text(encoding="utf-8")

@@ -11,11 +11,6 @@ Rules live in a local JSON file, never in this repo:
   owners           repo owner -> gh account that MUST be active for writes to that owner
   default_account  account restored after a run that had to switch away from it
 
-Optional commit-email rules, used only by check-push (first match wins, no match means no email check):
-
-  "git_emails": {"acme-org": "work@example.com"}   repo owner, or gh account -> required git user.email
-  "expected_git_email": "me@example.com"           required git user.email for everything else
-
 Config lookup order: --config <path>, $PM_ACCOUNT_GUARD_CONFIG, ~/.config/pm-core/accounts.json.
 No config, unreadable config, or no rule for the owner: refused with exit 3 (fail closed).
 
@@ -30,8 +25,8 @@ Usage:
   --switch  when the owner needs a non-default account, switch to it, run, and always switch back;
             owners that need the default account are never switched to (mismatch is refused)
   check-push  for git pre-push hooks (see bin/git_pre_push_guard.sh): same rule as check for any HTTPS, SSH or
-            scp-style GitHub remote, including SSH host aliases, plus the optional email rules. Remotes on
-            other hosts and local folders are skipped with exit 0; an unreadable target is refused.
+            scp-style GitHub remote, including SSH host aliases. Remotes on other hosts and local folders are
+            skipped with exit 0; an unreadable target is refused.
   active    print the active gh login
 """
 from __future__ import annotations
@@ -58,7 +53,8 @@ def config_path(cli_path: str | None = None) -> Path:
     return Path(cli_path or os.environ.get(ENV_CONFIG) or DEFAULT_CONFIG).expanduser()
 
 
-def read_config(cli_path: str | None = None) -> tuple[Path, dict]:
+def load_rules(cli_path: str | None = None) -> tuple[dict[str, str], str]:
+    """Returns (lower-cased owner -> required account, default account). Raises GuardConfigError."""
     path = config_path(cli_path)
     if not path.is_file():
         raise GuardConfigError(f"ACCOUNT-GUARD-NO-CONFIG: no rules file at {path}; refusing (set --config or ${ENV_CONFIG})")
@@ -66,33 +62,13 @@ def read_config(cli_path: str | None = None) -> tuple[Path, dict]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise GuardConfigError(f"ACCOUNT-GUARD-BAD-CONFIG: {path} is not valid JSON ({exc}); refusing")
-    return path, data if isinstance(data, dict) else {}
-
-
-def _is_text_map(value: object) -> bool:
-    return isinstance(value, dict) and all(isinstance(v, str) and k and v for k, v in value.items())
-
-
-def load_rules(cli_path: str | None = None) -> tuple[dict[str, str], str]:
-    """Returns (lower-cased owner -> required account, default account). Raises GuardConfigError."""
-    path, data = read_config(cli_path)
-    owners = data.get("owners")
-    if not owners or not _is_text_map(owners):
+    owners = data.get("owners") if isinstance(data, dict) else None
+    if not isinstance(owners, dict) or not owners or not all(isinstance(k, str) and isinstance(v, str) and k and v for k, v in owners.items()):
         raise GuardConfigError(f"ACCOUNT-GUARD-BAD-CONFIG: {path} needs a non-empty 'owners' object of owner -> account; refusing")
     default = data.get("default_account", "")
     if not isinstance(default, str):
         raise GuardConfigError(f"ACCOUNT-GUARD-BAD-CONFIG: 'default_account' in {path} must be a string; refusing")
     return {k.lower(): v for k, v in owners.items()}, default
-
-
-def load_expected_email(owner: str, account: str, cli_path: str | None = None) -> str:
-    """Required git user.email for this owner, or "" when the config has no rule for it. Raises GuardConfigError."""
-    path, data = read_config(cli_path)
-    emails, single = data.get("git_emails", {}), data.get("expected_git_email", "")
-    if not _is_text_map(emails) or not isinstance(single, str):
-        raise GuardConfigError(f"ACCOUNT-GUARD-BAD-CONFIG: 'git_emails' in {path} must map owner or account -> email, 'expected_git_email' must be a string; refusing")
-    by_name = {k.lower(): v for k, v in emails.items()}
-    return by_name.get(owner.lower()) or by_name.get(account.lower()) or single
 
 
 def owner_of(target: str) -> str:
@@ -149,14 +125,7 @@ def check_push(target: str, cli_config: str | None = None) -> tuple[bool, str]:
     if not owner:
         return False, "ACCOUNT-GUARD-BAD-TARGET: cannot read a GitHub owner from the push target; refusing"
     rules, _default = load_rules(cli_config)
-    expected = load_expected_email(owner, rules.get(owner.lower(), ""), cli_config)
-    ok, msg = check(owner, rules)
-    if ok and expected:
-        email = _run("git", "config", "user.email")
-        if email.lower() != expected.lower():
-            return False, (f"ACCOUNT-GUARD-EMAIL-MISMATCH: repo owner {owner!r} requires git user.email {expected!r}, "
-                           f"this repo uses {email or '<none>'!r}; refusing before the push")
-    return ok, msg
+    return check(owner, rules)
 
 
 def check(target: str, rules: dict[str, str], active: str | None = None) -> tuple[bool, str]:

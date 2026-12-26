@@ -252,31 +252,51 @@ class TestSummary(PrCase):
         self.assertIn("交接白板檢查：未通過", text)
         board = re.search(r"```\n([\s\S]*?)```", text).group(1)
         self.assertEqual(len(board.splitlines()), 4)
-        issue.write_text(board, encoding="utf-8")
+        issue.write_text(board.replace("待補", "已填內容"), encoding="utf-8")
         self.assertEqual(pm_gate.check_handoff(issue, dt.date.today().isoformat()), [], "the offered whiteboard has the accepted layout")
 
 
 class TestBasisWrittenBack(PrCase):
-    """A surprise written back to a basis file makes the linked spec need re-confirmation, on the PR path that CI runs."""
+    """A surprise written back to a basis file makes every locked spec that cites it need re-confirmation, on the PR path that CI runs."""
 
-    def test_both_ways_block_and_then_clear(self):
+    def gate_a(self, changed, body="規格：docs/specs/b.md", *extra):
+        code, out = self.gate("1", changed, body, None, *extra)
+        self.assertEqual(code, 1 if out["gate_a"] else 0)
+        return out["gate_a"]
+
+    def setUp(self):
+        super().setUp()
         self.config("require_pr_spec")
-        self.write("GLOSSARY.md", "# 術語表\n\n更新日期：2026-12-20\n")
-        dated = spec_text(basis="[術語表](../../GLOSSARY.md)") + "- 驗證日期：2026-12-20\n"
-        gate = lambda *extra: ids(self.gate("1", ["GLOSSARY.md"], "規格：docs/specs/a.md", None, *extra)[1]["gate_a"])
+        self.write("OTHER.md", "# 其他\n")
+        self.write("docs/specs/a.md", SPEC)
+        self.write("docs/specs/b.md", SPEC.replace("GLOSSARY.md", "OTHER.md"))
+        self.gate_a(["docs/specs/a.md"], "", "--refresh-lock")
 
-        self.write("docs/specs/a.md", dated)
-        self.assertEqual(gate(), set())
-        self.write("GLOSSARY.md", "# 術語表\n\n更新日期：2026-12-21\n\n實測發現：分期付款也算結帳\n")
-        self.assertEqual(gate(), {"GATE-A-P3-NO-INTERNAL-BASIS"})
-        self.write("docs/specs/a.md", dated.replace("驗證日期：2026-12-20", "驗證日期：2026-12-21"))
-        self.assertEqual(gate(), set())
+    def test_a_locked_spec_blocks_until_it_is_confirmed_again(self):
+        self.assertEqual(self.gate_a(["GLOSSARY.md"]), [])
+        self.write("GLOSSARY.md", "# 術語表\n\n實測發現：分期付款也算結帳\n")
+        found = self.gate_a(["GLOSSARY.md"])
+        self.assertEqual(ids(found), {"GATE-A-TRIANGLE-INVALIDATED"}, "the PR text only links b.md")
+        self.assertIn("a.md", found[0])
+        self.assertEqual(len(self.gate_a(["GLOSSARY.md"], "規格：docs/specs/a.md")), 1, "a linked spec is not reported twice")
+        self.assertEqual(self.gate_a(["docs/specs/a.md"], "", "--refresh-lock"), [])
+        self.assertEqual(self.gate_a(["GLOSSARY.md"]), [])
 
-        self.assertEqual(gate("--refresh-lock"), set())
-        self.write("GLOSSARY.md", "# 術語表\n\n更新日期：2026-12-21\n\n實測發現：退款不算結帳\n")
-        self.assertEqual(gate(), {"GATE-A-TRIANGLE-INVALIDATED"})
-        self.assertEqual(gate("--refresh-lock"), set())
-        self.assertEqual(gate(), set())
+    def test_only_the_basis_is_compared_and_only_for_citing_specs(self):
+        self.write("docs/specs/a.md", "# 舊規格\n\n[術語表](../../GLOSSARY.md)\n")
+        self.assertEqual(self.gate_a(["GLOSSARY.md"]), [], "an old spec is not held to new fields")
+        self.write("GLOSSARY.md", "# 術語表\n\n新事實\n")
+        self.assertEqual(self.gate_a(["OTHER.md"]), [], "this PR did not touch the basis of a.md")
+        self.assertEqual(ids(self.gate_a(["GLOSSARY.md"])), {"GATE-A-TRIANGLE-INVALIDATED"})
+        (self.repo / "docs/specs/a.md.p3lock.json").unlink()
+        self.assertEqual(self.gate_a(["GLOSSARY.md"]), [], "without a lock file nothing is linked")
+
+    def test_the_catch_is_logged(self):
+        self.write("GLOSSARY.md", "# 術語表\n\n新事實\n")
+        log = self.base / "log.jsonl"
+        self.config()
+        self.gate_a(["GLOSSARY.md"], "", "--log-jsonl", log)
+        self.assertIn('"check_id": "GATE-A-TRIANGLE-INVALIDATED", "category": "P3-internal", "result": "catch"', log.read_text(encoding="utf-8"))
 
 
 class TestWorkflowTemplates(unittest.TestCase):

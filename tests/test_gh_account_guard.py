@@ -279,38 +279,6 @@ class TestCheckPush(GuardCase):
                 self.assertIn("ACCOUNT-GUARD-SKIP", p.stdout, url)
 
 
-class TestPushEmail(GuardCase):
-    URL = "git@github.com:acme-org/internal-spec.git"
-
-    def push(self, email, **keys):
-        e = self.env("work-user", rules=dict(RULES, **keys))
-        if email:
-            e.git("config", "user.email", email)
-        return e.check_push(self.URL)
-
-    def test_expected_git_email(self):
-        self.assertEqual(self.push("work@example.com", expected_git_email="Work@example.com").returncode, 0)
-        for email in ("me@example.com", ""):
-            p = self.push(email, expected_git_email="work@example.com")
-            self.assertEqual(p.returncode, 3, repr(email))
-            self.assertIn("ACCOUNT-GUARD-EMAIL-MISMATCH", p.stderr)
-
-    def test_email_map_by_owner_then_account_then_single_value(self):
-        for emails in ({"Acme-Org": "work@example.com", "work-user": "other@example.com"}, {"work-user": "work@example.com"}):
-            self.assertEqual(self.push("work@example.com", git_emails=emails, expected_git_email="me@example.com").returncode, 0, emails)
-            self.assertEqual(self.push("me@example.com", git_emails=emails, expected_git_email="me@example.com").returncode, 3, emails)
-        self.assertEqual(self.push("work@example.com", git_emails={"personal-user": "me@example.com"}, expected_git_email="work@example.com").returncode, 0)
-
-    def test_no_email_rule_means_no_email_check(self):
-        self.assertEqual(self.push("anything@example.com").returncode, 0)
-        self.assertEqual(self.push("anything@example.com", git_emails={"personal-user": "me@example.com"}).returncode, 0)
-
-    def test_malformed_email_rules_fail_closed(self):
-        for keys in ({"expected_git_email": 5}, {"git_emails": []}, {"git_emails": {"acme-org": 5}}, {"git_emails": {"acme-org": ""}}):
-            p = self.push("work@example.com", **keys)
-            self.assertEqual((p.returncode, "ACCOUNT-GUARD-BAD-CONFIG" in p.stderr), (3, True), keys)
-
-
 class TestPrePushWrapper(GuardCase):
     URL = "https://github.com/acme-org/internal-spec.git"
 
