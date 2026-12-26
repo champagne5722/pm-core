@@ -33,6 +33,12 @@ if (input.mode === 'expression') {
           if (state.moments?.length) state.runs = state.moments.shift();
           return data({ workflow_runs: state.runs.filter(r => r.event === args.event && r.head_sha === args.head_sha && r.path.endsWith('/' + args.workflow_id)) });
         },
+        listWorkflowRunArtifacts: async ({ run_id }) => { need('actions'); return data({ artifacts: state.artifacts?.[run_id] ?? [] }); },
+        downloadArtifact: async ({ artifact_id }) => {
+          need('actions');
+          const found = Object.values(state.artifacts).flat().find(a => a.id === artifact_id);
+          return data(Uint8Array.from(Buffer.from(found.zip, 'base64')).buffer);
+        },
         reRunWorkflow: async ({ run_id }) => {
           need('actions: write');
           if (state.rerun_error) fail(403, state.rerun_error);
@@ -42,7 +48,7 @@ if (input.mode === 'expression') {
       },
     },
   };
-  const core = { setOutput: (k, v) => { outputs[k] = String(v); }, setFailed: (m) => { out.failed = String(m); }, info: () => {} };
+  const core = { setOutput: (k, v) => { outputs[k] = String(v); }, setFailed: (m) => { out.failed = String(m); }, info: () => {}, warning: (m) => { out.warning = m; } };
   Object.assign(process.env, input.env);
   const AsyncFunction = (async () => {}).constructor;
   new AsyncFunction('github', 'context', 'core', 'require', 'setTimeout', input.code)(

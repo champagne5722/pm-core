@@ -1,13 +1,18 @@
 """The workflow templates, run step by step against a fake GitHub: what lets a PR merge, and what blocks it."""
+import base64
+import io
 import json
 import shutil
 import subprocess
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 from helpers import CLOSING, ROOT, VERDICT, init_repo, spec_text
 from workflow_runner import Job
+
+import weekly_audit
 
 CI = ROOT / "pm-gate/ci"
 GATE, RERUN, HANDOFF = CI / "caller-workflow-template.yml", CI / "review-workflow-template.yml", CI / "handoff-workflow-template.yml"
@@ -51,7 +56,8 @@ class PullRequestCase(WorkflowCase):
     def setUp(self):
         super().setUp()
         self.write("docs/specs/checkout.md", spec_text(basis="[術語表](../../GLOSSARY.md)"))
-        self.state = {"pull": {"body": BODY, "head": {"sha": self.commit()}}, "reviews": [], "permissions": {"owner": "write"}, "comments": [], "runs": []}
+        self.state = {"pull": {"body": BODY, "head": {"sha": self.commit()}}, "reviews": [], "permissions": {"owner": "write"}, "comments": [], "runs": [], "artifacts": {}}
+        self.kept = []
         self.draft = False
         self.jobs = []
 
@@ -64,8 +70,29 @@ class PullRequestCase(WorkflowCase):
         self.jobs.append(Job(workflow, self.base / "runner", self.origin, self.state, event, {"pull_request": pull}))
         return self.jobs[-1]
 
+    def check(self, run_id):
+        """One attempt of the PR check. GitHub drops the artifacts of the attempt before it."""
+        job = self.job(GATE, "pull_request")
+        result = job.run()
+        self.state["artifacts"][str(run_id)] = []
+        for name, text in job.artifacts.items():
+            packed = io.BytesIO()
+            with zipfile.ZipFile(packed, "w") as z:
+                z.writestr("pm-gate-events.jsonl", text)
+            self.state["artifacts"][str(run_id)].append({"id": 100 + len(self.jobs), "name": name, "expired": False, "zip": base64.b64encode(packed.getvalue()).decode()})
+        return result
+
+    def records(self):
+        """What the weekly audit can still download, as (check id, result) pairs and as an audit."""
+        texts = list(self.kept)
+        for found in self.state["artifacts"].values():
+            texts += [zipfile.ZipFile(io.BytesIO(base64.b64decode(a["zip"]))).read("pm-gate-events.jsonl").decode() for a in found]
+        records, _ = weekly_audit.load_records("\n".join(texts))
+        rows = weekly_audit.audit(records, max(r["_ts"] for r in records))["checks"]
+        return next(c for c in rows if c["check_id"] == "GATE-C-NO-BLIND-REVIEW")
+
     def pull_request_event(self):
-        result = self.job(GATE, "pull_request").run()
+        result = self.check(len(self.state["runs"]) + 1)
         self.state["runs"].append({"id": len(self.state["runs"]) + 1, "event": "pull_request", "head_sha": self.sha, "status": "completed",
                                    "conclusion": result, "path": ".github/workflows/pm-gate.yml"})
         return result
@@ -77,9 +104,11 @@ class PullRequestCase(WorkflowCase):
         return self.after_review()
 
     def after_review(self):
-        result = self.job(RERUN, "pull_request_review").run()
+        job = self.job(RERUN, "pull_request_review")
+        result = job.run()
+        self.kept += job.artifacts.values()
         for run_id in self.state.pop("reruns", []):
-            conclusion = self.job(GATE, "pull_request").run()
+            conclusion = self.check(run_id)
             next(r for r in self.state["runs"] if r["id"] == run_id)["conclusion"] = conclusion
         return result
 
@@ -110,6 +139,13 @@ class TestReviewUnlocksTheMerge(PullRequestCase):
         self.assertFalse(self.mergeable(), "withdrawing the refusal does not bring the older pass back")
         self.review_event()
         self.assertTrue(self.mergeable())
+
+    def test_a_rerun_does_not_lose_the_records_of_the_attempt_before(self):
+        self.pull_request_event()
+        self.review_event("不通過")
+        self.review_event()
+        row = self.records()
+        self.assertEqual((row["waiting"], row["catches"], row["passes"]), (1, 1, 1))
 
     def test_a_review_by_an_outsider_changes_nothing(self):
         self.pull_request_event()

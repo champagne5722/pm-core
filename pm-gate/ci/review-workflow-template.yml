@@ -17,6 +17,8 @@ jobs:
         uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
         with:
           script: |
+            const fs = require('fs');
+            fs.mkdirSync('/tmp/pm-earlier', { recursive: true });
             const head_sha = context.payload.pull_request.head.sha;
             const pr = { ...context.repo, pull_number: context.payload.pull_request.number };
             const manual = '請編輯一次 PR 說明，檢查會重新執行並讀取最新的審查。';
@@ -26,6 +28,15 @@ jobs:
               const { data } = await github.rest.actions.listWorkflowRuns({ ...context.repo, workflow_id: 'pm-gate.yml', event: 'pull_request', head_sha, per_page: 100 });
               const run = data.workflow_runs.sort((a, b) => b.id - a.id)[0];
               if (run?.status === 'completed') {
+                try { // a rerun drops the records of the attempt before it, so take them along for the weekly audit
+                  const { data: found } = await github.rest.actions.listWorkflowRunArtifacts({ ...context.repo, run_id: run.id });
+                  for (const a of found.artifacts.filter(a => a.name.startsWith('pm-gate-events-') && !a.expired)) {
+                    const { data: zip } = await github.rest.actions.downloadArtifact({ ...context.repo, artifact_id: a.id, archive_format: 'zip' });
+                    fs.writeFileSync(`/tmp/pm-earlier/${a.id}.zip`, Buffer.from(zip));
+                  }
+                } catch (e) {
+                  core.warning(`前一次的檢查紀錄沒有保留：${e.message}`);
+                }
                 try {
                   await github.rest.actions.reRunWorkflow({ ...context.repo, run_id: run.id });
                 } catch (e) { // forks get a read-only credential; GitHub allows 50 reruns within 30 days
@@ -36,3 +47,19 @@ jobs:
               await new Promise(done => setTimeout(done, 5000));
             }
             core.setFailed(`等不到這個提交的合併前檢查結束。${manual}`);
+      - name: 保留前一次的稽核紀錄
+        if: ${{ !cancelled() }}
+        continue-on-error: true # the records never decide whether the check is rerun
+        run: |
+          for f in /tmp/pm-earlier/*.zip; do
+            if [ -f "$f" ]; then unzip -p "$f" >> /tmp/pm-gate-events.jsonl; fi
+          done
+      - name: 留存稽核紀錄
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pm-gate-events-${{ github.run_id }}-${{ github.run_attempt }}
+          path: /tmp/pm-gate-events.jsonl # input for weekly_audit.py
+          retention-days: 35 # longer than the 28-day audit window
+          if-no-files-found: ignore
