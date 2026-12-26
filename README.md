@@ -27,7 +27,7 @@ tests/                            python3 -m unittest discover -s tests
 | --- | --- | --- | --- |
 | 1 三個 P 的輸入完整度 | `a` | 規格 | 沒有可量測的成功指標、沒有反指標、沒有不做範圍或停損、沒有風險分級、高風險沒有決策者核准、依據文件不存在或已變動、高風險沒有外部基準 |
 | 2 專案衛生與邊界 | `b` | 整個專案 | `.scratch/` 暫存檔進版本控制、寫死真實的本機使用者路徑、文件內部連結失效、`AGENTS.md` 過長、`project.yaml` 格式錯誤 |
-| 3 獨立盲審與證據 | `c` | 交付文件與 PM 報告 | 沒有獨立盲審、自己審自己、沒有證據對照、沒有說明缺口、空口宣稱完成；PM 報告另外擋工程術語與缺圖 |
+| 3 獨立盲審與證據 | `c` | 交付文件與 PM 報告 | 沒有獨立盲審、自己審自己、沒有證據對照、沒有說明缺口、空口宣稱完成；PM 網頁報告另外擋缺圖 |
 | 4 每週防腐化稽核 | 無 | 檢查紀錄 | 不擋交付，只列出該修剪的檢查與該升級成硬閘門的重複錯誤 |
 
 ## pm_gate.py
@@ -85,7 +85,9 @@ python3 pm-gate/bin/pm_gate.py --repo . --config project.yaml --gate all --log-j
 | 證據對照，至少一筆 | 標題或表頭含 `證據` `Evidence` |
 | 缺口說明，沒有缺口也要寫 | `缺口：無` `Gaps: none` |
 
-`gates.pm_report_globs` 比對到的檔案另外檢查工程術語，HTML 報告還要有內嵌 SVG 圖。`gates.delivery_globs` 比對到的檔案只檢查盲審與證據。兩者都沒列到的檔案不檢查。
+`gates.pm_report_globs` 比對到的 HTML 報告還要有內嵌 SVG 圖。`gates.delivery_globs` 比對到的檔案只檢查盲審與證據。兩者都沒列到的檔案不檢查。
+
+PM 報告的文字是否白話好懂，由獨立盲審者判斷，閘門不用固定的禁用詞清單檢查。
 
 ### 交接白板（選用）
 
@@ -114,7 +116,7 @@ python3 pm-gate/bin/pm_gate.py --repo . --gate handoff --handoff ticket.md --lat
 
 ### project.yaml
 
-最多 25 行。出現未定義的鍵、型別錯誤、Tab 縮排或重複的鍵都會失敗。
+出現未定義的鍵、型別錯誤、Tab 縮排或重複的鍵都會失敗。
 
 ```yaml
 project: demo
@@ -124,7 +126,7 @@ skills:
   packs: []
   extra: .agents/skills
 gates:
-  agents_max_lines: 60        # AGENTS.md 行數上限，預設 60
+  agents_max_lines: 150       # AGENTS.md 行數上限，預設 150
   forbid_scratch: true
   forbid_local_paths: true
   check_broken_links: true
@@ -139,6 +141,8 @@ gates:
 ```
 
 `gates.local_path_ignore_globs` 是檔案樣式的清單，比對從專案根目錄起算的相對路徑，`*` 也會比對到子目錄。符合的檔案不檢查本機使用者路徑，暫存檔與文件連結仍照常檢查。檔名以 `.min.js` 或 `.min.mjs` 結尾的壓縮檔自動略過，不用列出。
+
+閘門 2 檢查失效連結時，自動略過專案根目錄下的 `.claude/skills/` 與 `.agents/skills/`。這兩處放安裝進來的第三方技能，專案不應該為了通過檢查去修改它們。本機使用者路徑仍照常檢查。
 
 ## weekly_audit.py
 
@@ -159,7 +163,7 @@ python3 pm-gate/bin/weekly_audit.py --input .pm-gate/log.jsonl --json
 輸入是 JSONL，一行一筆。`pm_gate.py --log-jsonl` 會自動寫入檢查結果；誤判與人工發現的錯誤由人或代理手動附加：
 
 ```
-{"ts": "2026-12-20T09:00:00Z", "check_id": "GATE-C-PM-JARGON", "result": "false_positive"}
+{"ts": "2026-12-20T09:00:00Z", "check_id": "GATE-C-NO-DIAGRAM", "result": "false_positive"}
 {"ts": "2026-12-21T09:00:00Z", "result": "error", "error_class": "報告金額單位寫錯", "category": "report"}
 {"ts": "2026-12-22T09:00:00Z", "escalated": true, "risk_tier": "usability-routine"}
 ```

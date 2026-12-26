@@ -24,10 +24,15 @@ class TestP1SuccessDefinition(Gate1Case):
     def test_complete_low_risk_spec_passes(self):
         self.assertEqual(self.gate(), set())
 
-    def test_stub_under_40_bytes_rejected(self):
+    # What any spec without a single recognised field must report.
+    EMPTY_SPEC_IDS = {"GATE-A-NO-METRIC", "GATE-A-P1-NO-GUARDRAIL", "GATE-A-P1-NO-BOUNDARY", "GATE-A-P2-NO-RESTATED-GOAL",
+                      "GATE-A-P2-NO-RISK-TIER", "GATE-A-P3-NO-INTERNAL-BASIS"}
+
+    def test_empty_or_tiny_spec_fails_the_three_ps_checks(self):
         stub = self.repo / "stub.md"
-        stub.write_text("ok\n", encoding="utf-8")
-        self.assertEqual(ids(pm_gate.check_gate_a(stub, self.repo)), {"GATE-A-STUB"})
+        for text in ("", "ok\n"):
+            stub.write_text(text, encoding="utf-8")
+            self.assertEqual(ids(pm_gate.check_gate_a(stub, self.repo)), self.EMPTY_SPEC_IDS, repr(text))
 
     def test_missing_spec_reported(self):
         self.assertEqual(ids(pm_gate.check_gate_a(self.repo / "nope.md", self.repo)), {"GATE-A-MISSING-SPEC"})
@@ -35,8 +40,7 @@ class TestP1SuccessDefinition(Gate1Case):
     def test_metric_free_fluff_rejected(self):
         fluff = self.repo / "fluff.md"
         fluff.write_text("# 計畫\n\n目標是全面升級並優化體驗，讓大家更好用，細節之後再討論。\n", encoding="utf-8")
-        found = ids(pm_gate.check_gate_a(fluff, self.repo))
-        self.assertLessEqual({"GATE-A-NO-METRIC", "GATE-A-WEASEL-FLUFF"}, found)
+        self.assertEqual(ids(pm_gate.check_gate_a(fluff, self.repo)), self.EMPTY_SPEC_IDS)
 
     def test_success_field_without_number_rejected(self):
         self.assertIn("GATE-A-NO-METRIC", self.gate(success="讓結帳更順暢"))

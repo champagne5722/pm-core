@@ -158,16 +158,39 @@ class TestBrokenLinks(Gate2Case):
         self.assertEqual(res["unresolved_mention_count"], 1)
         self.assertEqual(res["findings"], [])
 
+    def test_installed_skills_are_skipped_but_project_docs_are_not(self):
+        text = "[x](missing.md) and `docs/elsewhere.md`\n"
+        for rel in (".claude/skills/pack/SKILL.md", ".agents/skills/pack/refs/a.md"):
+            self.write(rel, text)
+        res = pm_gate.check_gate_b(self.repo, {})
+        self.assertEqual((res["findings"], res["broken_link_count"], res["unresolved_mention_count"]), ([], 0, 0))
+        for rel in ("README.md", "docs/a.md", ".claude/notes.md"):
+            self.write(rel, text)
+        res = pm_gate.check_gate_b(self.repo, {})
+        self.assertEqual(set(res["broken_link_sample"]), {f"{rel} -> missing.md" for rel in ("README.md", "docs/a.md", ".claude/notes.md")})
+        self.assertEqual(res["unresolved_mention_count"], 3)
+        self.assertEqual(ids(res["findings"]), {"GATE-B-BROKEN-LINK"})
+
+    def test_local_paths_and_scratch_inside_installed_skills_are_still_caught(self):
+        rels = {".claude/skills/pack/SKILL.md", ".agents/skills/pack/SKILL.md"}
+        for rel in rels:
+            self.write(rel, f"at {REAL_HOME}\n[x](missing.md)\n")
+        self.write(".scratch/f.txt", "x")
+        subprocess.run(["git", "add", "-f", ".scratch"], cwd=self.repo, check=True)
+        res = pm_gate.check_gate_b(self.repo, {})
+        self.assertEqual(set(res["local_path_hits"]), {f"{rel}:1" for rel in rels})
+        self.assertEqual(ids(res["findings"]), {"GATE-B-LOCAL-PATH", "GATE-B-SCRATCH-TRACKED"})
+
 
 class TestAgentsMdLimit(Gate2Case):
     def agents(self, n):
         self.write("AGENTS.md", "\n".join(f"line {i}" for i in range(n)) + "\n")
 
-    def test_default_limit_is_60_lines(self):
-        self.agents(60)
+    def test_default_limit_is_150_lines(self):
+        self.agents(150)
         res = pm_gate.check_gate_b(self.repo, {})
-        self.assertEqual((res["agents_md_lines"], res["agents_md_findings"]), (60, []))
-        self.agents(61)
+        self.assertEqual((res["agents_md_lines"], res["agents_md_findings"]), (150, []))
+        self.agents(151)
         res = pm_gate.check_gate_b(self.repo, {})
         self.assertEqual(ids(res["findings"]), {"GATE-B-AGENTS-MD-TOO-LONG"})
 
@@ -187,13 +210,13 @@ class TestAgentsMdLimit(Gate2Case):
     def test_pm_core_own_agents_md_within_limit(self):
         agents = ROOT / "AGENTS.md"
         if agents.is_file():
-            self.assertLessEqual(len(agents.read_text(encoding="utf-8").splitlines()), 60)
+            self.assertLessEqual(len(agents.read_text(encoding="utf-8").splitlines()), 150)
 
 
 class TestProjectYamlSchema(Gate2Case):
     GOOD = (
         "project: demo\nssot_dirs:\n  - docs\nskills:\n  packs: []\n  extra: .agents/skills\n"
-        "gates:\n  agents_max_lines: 60\n  forbid_scratch: true\n  spec_globs:\n    - specs/*.md\n"
+        "gates:\n  agents_max_lines: 150\n  forbid_scratch: true\n  spec_globs:\n    - specs/*.md\n"
         "  delivery_globs: [deliveries/*.md]\n  pm_report_globs:\n    - reports/*.html\n"
     )
 
@@ -217,10 +240,16 @@ class TestProjectYamlSchema(Gate2Case):
         for bad in ("gates:\n  agents_max_lines: many\n", "gates:\n  forbid_scratch: 1\n", "gates:\n  pm_report_globs: reports\n", "project:\n  name: x\n"):
             self.assertIn("CFG-BAD-TYPE", ids(pm_gate.check_config_schema(bad)), bad)
 
-    def test_bloat_and_legacy_adapters_rejected(self):
-        bloated = "\n".join(f"k{i}: v{i}" for i in range(30))
-        self.assertIn("CFG-BLOAT-LINES", ids(pm_gate.check_config_schema(bloated)))
-        self.assertIn("CFG-LEGACY-ADAPTER-FORBIDDEN", ids(pm_gate.check_config_schema("project: x\nadapters:\n  a: b\n")))
+    def test_long_valid_config_passes_but_is_still_strictly_checked(self):
+        long_cfg = self.GOOD + "  local_path_ignore_globs:\n" + "".join(f"    - vendor{i}/*\n" for i in range(30))
+        self.assertGreater(len(long_cfg.splitlines()), 25)
+        self.assertEqual(pm_gate.check_config_schema(long_cfg), [])
+        for extra, expected in (("not-a-key-value-line\n", "CFG-MALFORMED"), ("owner: y\n", "CFG-UNKNOWN-KEYS"), ("    - 1\n", "CFG-BAD-TYPE")):
+            self.assertEqual(ids(pm_gate.check_config_schema(long_cfg + extra)), {expected}, extra)
+
+    def test_legacy_adapters_and_slots_rejected(self):
+        for key in ("adapters", "slots"):
+            self.assertIn("CFG-LEGACY-ADAPTER-FORBIDDEN", ids(pm_gate.check_config_schema(f"project: x\n{key}:\n  a: b\n")), key)
 
     def test_cli_gate_2_fails_on_bad_schema_and_on_malformed_yaml(self):
         self.write("project.yaml", "project: demo\ngates:\n  forbid_scrach: true\n")
