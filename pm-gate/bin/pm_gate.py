@@ -11,6 +11,8 @@ Gate 3 (alias c): delivery artifacts. Independent cross-model blind review attes
     reconciliation; PM reports additionally need an inline diagram. Plain wording is judged by the blind reviewer.
 Handoff (optional, --handoff): four-line whiteboard at the top of a ticket or handoff note, plus a staleness
     check against the newest comment date. Reads text only; never depends on tracker labels.
+PR layer (optional, --diff-files / --pr-body / --pr-comments): only changed specs and deliveries are checked, and
+    gates.require_pr_spec / gates.require_pr_review make a spec and an independent review mandatory for the change.
 
 The gates judge outputs only. They know nothing about which skill, pack, or agent framework produced them.
 """
@@ -26,6 +28,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -116,6 +119,9 @@ EXT_SOURCE_RE = re.compile(r"https?://|來源|出處|source", re.I)
 GAP_RE = re.compile(r"缺口|未驗證|尚未驗證|未完成|未涵蓋|\bgaps?\b|unverified|not verified", re.I)
 CLAIM_RE = re.compile(r"全部完成|全部通過|全數通過|都沒問題|一切正常|沒有問題|all good|all done|all passed|\bLGTM\b|100\s*%\s*完成", re.I)
 YES_RE = re.compile(r"^\W*(是|yes|true|y)\b", re.I)
+VERDICT_RE = re.compile(r"^(?:已?通過|已?完成|是|否|yes|no|ok|pass(?:ed)?|approved?|lgtm|done)$", re.I)
+PR_NAME = "PR 說明"
+EMPTY_TABLE = "\0empty-table"
 HANDOFF_STATES = ("待評估", "等資訊", "AI 可自動執行", "待決策者拍板", "待你拍板", "不做")
 HANDOFF_STATE_RE = re.compile(r"待評估|等資訊|AI\s*可自動執行|待決策者拍板|待你拍板|不做")
 ISO_DATE_RE = re.compile(r"(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)")
@@ -205,6 +211,8 @@ GATES_KEYS = {
     "delivery_globs": list,
     "pm_report_globs": list,
     "local_path_ignore_globs": list,
+    "require_pr_spec": bool,  # default false; needs --pr-body
+    "require_pr_review": bool,  # default false; needs --pr-body
 }
 
 
@@ -362,24 +370,43 @@ def _blank(content: str | None) -> bool:
     return content is None or bool(PLACEHOLDER_RE.match(content))
 
 
-def _resolve_link(base: Path, repo: Path, target: str) -> Path | None:
+def _inside(path: Path, repo: Path) -> bool:
+    """True when the path, after following symlinks and '..', is still inside the repo."""
+    try:
+        path.resolve().relative_to(repo.resolve())
+        return True
+    except (ValueError, OSError, RuntimeError):
+        return False
+
+
+def _resolve_link(base: Path, repo: Path, target: str, inside_only: bool = False) -> Path | None:
     for cand in ((base / target), (repo / target.lstrip("/"))):
-        if cand.exists():
-            return cand.resolve()
+        if inside_only and not _inside(cand, repo):
+            continue
+        try:
+            if cand.exists():
+                return cand.resolve()
+        except (OSError, ValueError):  # e.g. a link target longer than the file system allows
+            continue
     return None
 
 
 # ---------------------------------------------------------------- Gate 1
 
 def analyze_spec(spec_path: Path, repo: Path, lock_path: Path | None = None, refresh_lock: bool = False) -> dict[str, Any]:
-    """Gate 1 on one spec. Returns findings plus the declared risk tier and whether a decision-maker was involved."""
-    res: dict[str, Any] = {"spec": spec_path.name, "findings": [], "risk_tier": None, "escalated": False, "p3_hash": None}
-    findings: list[str] = res["findings"]
-    name = spec_path.name
+    """Gate 1 on one spec file. Returns findings plus the declared risk tier and whether a decision-maker was involved."""
     if not spec_path.is_file():
-        findings.append(f"GATE-A-MISSING-SPEC: 找不到規格檔 {spec_path}")
-        return res
-    text = spec_path.read_text(encoding="utf-8", errors="ignore").strip()
+        return {"spec": spec_path.name, "findings": [f"GATE-A-MISSING-SPEC: 找不到規格檔 {spec_path}"],
+                "risk_tier": None, "escalated": False, "p3_hash": None}
+    return analyze_spec_text(spec_path.read_text(encoding="utf-8", errors="ignore"), spec_path.name, spec_path.parent, repo, lock_path, refresh_lock)
+
+
+def analyze_spec_text(text: str, name: str, base: Path, repo: Path, lock_path: Path | None = None,
+                      refresh_lock: bool = False, inside_only: bool = False) -> dict[str, Any]:
+    """Gate 1 rules on spec text. inside_only refuses basis links that leave the repo (used for untrusted PR text)."""
+    res: dict[str, Any] = {"spec": name, "findings": [], "risk_tier": None, "escalated": False, "p3_hash": None}
+    findings: list[str] = res["findings"]
+    text = text.strip()
 
     # P1 成功的定義
     other_p1 = re.compile(L_GUARDRAIL + "|" + L_BOUNDARY, re.I)
@@ -420,7 +447,7 @@ def analyze_spec(spec_path: Path, repo: Path, lock_path: Path | None = None, ref
     if not internal:
         findings.append(f"GATE-A-P3-NO-INTERNAL-BASIS: {name} 沒有連到任何專案內的依據文件")
     for target in internal:
-        found = _resolve_link(spec_path.parent, repo, target)
+        found = _resolve_link(base, repo, target, inside_only)
         if not found:
             findings.append(f"GATE-A-MISSING-BASIS: {name} 引用的依據文件不存在：{target}")
         elif found.is_file():
@@ -449,6 +476,27 @@ def analyze_spec(spec_path: Path, repo: Path, lock_path: Path | None = None, ref
             if missing:
                 findings.append(f"GATE-A-P3-EXTERNAL-INCOMPLETE: {name} 的外部基準段落缺少：{'、'.join(missing)}")
     return res
+
+
+def _pr_text(raw: str) -> str:
+    """PR text as a reader sees it: template hints inside HTML comments do not count as content."""
+    return re.sub(r"<!--[\s\S]*?-->", "", raw)
+
+
+def specs_mentioned(pr_body: str, specs: list[Path], repo: Path) -> list[Path]:
+    """Known spec files whose repo path appears in the PR body: plain path, markdown link, or blob URL.
+
+    Only files already matched by spec_globs are candidates, so a path written in the body is never opened by itself.
+    """
+    texts = (pr_body, urllib.parse.unquote(pr_body))
+    found = []
+    for p in specs:
+        rel = re.escape(p.relative_to(repo).as_posix())
+        rx = re.compile(r"(?:^|[^A-Za-z0-9_./-]|(?:^|[^A-Za-z0-9_./-])\.?/|https?://\S+/(?:blob|tree)/\S+/)" + rel
+                        + r"(?![A-Za-z0-9_/-]|\.[A-Za-z0-9])", re.M)
+        if _inside(p, repo) and any(rx.search(t) for t in texts):
+            found.append(p)
+    return found
 
 
 def check_gate_a(spec_path: Path, repo: Path, lock_path: Path | None = None, refresh_lock: bool = False) -> list[str]:
@@ -623,26 +671,89 @@ def check_gate_c(report_path: Path, is_pm_report: bool, is_delivery: bool | None
         return [f"GATE-C-MISSING-REPORT: 找不到交付文件 {report_path}"]
     raw = _read(report_path)
     visible = _visible_text(report_path, raw)
-    findings: list[str] = []
-
     builder = _identity(raw, visible, L_BUILDER, ("builder", "built-by"))
     reviewer = _identity(raw, visible, L_REVIEWER, ("reviewer", "reviewed-by", "blind-reviewer"))
+    findings = _delivery_findings(name, visible, builder, reviewer, _evidence_items(visible))
+    if is_pm_report and report_path.suffix.lower() in (".html", ".htm") and "<svg" not in raw:
+        findings.append(f"GATE-C-NO-DIAGRAM: {name} 沒有內嵌 SVG 圖")
+    return findings
+
+
+def _delivery_findings(name: str, visible: str, builder: str, reviewer: str, items: int) -> list[str]:
+    """Blind review, evidence and gap rules shared by delivery files and PR text."""
+    findings: list[str] = []
     if not builder or not reviewer:
         findings.append(f"GATE-C-NO-BLIND-REVIEW: {name} 沒有同時寫明建置者與獨立盲審者（各自的模型或人員識別）")
     elif builder == reviewer:
         findings.append(f"GATE-C-SELF-REVIEW: {name} 的盲審者與建置者相同，自己審自己不算獨立盲審")
 
-    items = _evidence_items(visible)
     if items < 1:
         findings.append(f"GATE-C-NO-EVIDENCE: {name} 沒有證據對照段落或表格（每項完成聲明要對到一筆證據）")
         if CLAIM_RE.search(visible):
             findings.append(f"GATE-C-UNBACKED-CLAIM: {name} 宣稱完成或全部通過，但沒有附證據")
     if not GAP_RE.search(visible):
         findings.append(f"GATE-C-NO-GAP-STATEMENT: {name} 沒有說明缺口（沒有缺口也要明寫「缺口：無」）")
-
-    if is_pm_report and report_path.suffix.lower() in (".html", ".htm") and "<svg" not in raw:
-        findings.append(f"GATE-C-NO-DIAGRAM: {name} 沒有內嵌 SVG 圖")
     return findings
+
+
+def _pr_identities(text: str, label: str) -> list[str]:
+    """Every builder or reviewer declared in PR text, one per line. Prose such as 'Reviewer notes: ...' is not an identity."""
+    rx = re.compile(r"^[\s>|*_\-+\d.#]*[^:：|\n]{0,20}?(?:" + label + r")\s*(?:[（(][^）)]*[）)]|模型|識別|model)?[\s*_]*[:：|](.*)$", re.I)
+    found: list[str] = []
+    for line in text.splitlines():
+        m = rx.match(line)
+        if not m:
+            continue
+        value = re.sub(r"[（(][^）)]*[）)]", "", m.group(1))
+        ident = re.sub(r"[\W_]+", "", value.lower())
+        if ident and not PLACEHOLDER_RE.match(value) and not NOT_APPROVED_RE.search(value) and not VERDICT_RE.match(ident):
+            found.append(ident)
+    return found
+
+
+def _drop_empty_fields(text: str) -> str:
+    """Remove unfilled template parts (empty headings, labels and tables), so a blank template proves nothing."""
+    kept: list[str] = []  # built bottom-up, so kept[-1] is the line that follows
+    for line in reversed(text.splitlines()):
+        bare = line.strip()
+        following = next((k.strip() for k in reversed(kept) if k.strip()), "")
+        heading, next_heading = HEADING_RE.match(bare), HEADING_RE.match(following)
+        if heading or re.fullmatch(r"#{1,6}", bare):
+            if not following or (next_heading and heading and len(next_heading.group(1)) <= len(heading.group(1))):
+                continue
+        elif re.search(r"[:：][*_]*$", bare):
+            marker = re.match(r"[\s>*+\-]*", line).group(0)
+            after = kept[-1] if kept else ""
+            sibling = re.match(r"[\s>*+\-]*", after).group(0) == marker and re.match(r"[^:：|]{1,20}[:：]", after[len(marker):])
+            if not following or next_heading or sibling:
+                continue
+        elif "|" in bare:
+            after = kept[-1].strip() if kept else ""
+            is_separator = bool(re.fullmatch(r"[\s|:\-]+", bare)) and "-" in bare
+            if not is_separator and not re.sub(r"[\s|]", "", bare):
+                continue  # row with only blank cells
+            if is_separator and "|" not in after:
+                kept.append(EMPTY_TABLE)
+                continue
+            if after == EMPTY_TABLE:
+                kept.pop()
+                continue
+        kept.append(line)
+    return "\n".join(l for l in reversed(kept) if l != EMPTY_TABLE)
+
+
+def check_pr_review(pr_body: str, pr_comments: str = "") -> list[str]:
+    """Gate 3 on the PR itself. The builder writes the body; the reviewer may attest in a review or comment."""
+    body, comments = _drop_empty_fields(_pr_text(pr_body)), _drop_empty_fields(_pr_text(pr_comments))
+    builders = _pr_identities(body, L_BUILDER) or _pr_identities(comments, L_BUILDER)
+    reviewers = _pr_identities(body, L_REVIEWER) + _pr_identities(comments, L_REVIEWER)
+    independent = [r for r in reviewers if r not in builders]
+    return _delivery_findings(
+        PR_NAME, body + "\n\n" + comments,
+        builders[0] if builders else "",
+        (independent or reviewers or [""])[0],
+        max(_evidence_items(body), _evidence_items(comments)),
+    )
 
 
 # ---------------------------------------------------------------- handoff whiteboard
@@ -702,13 +813,104 @@ def check_handoff(path: Path, latest_comment_date: str = "") -> list[str]:
 
 # ---------------------------------------------------------------- CLI
 
-def _glob_files(repo: Path, globs: Any) -> list[Path]:
+def _glob_files(repo: Path, globs: Any, changed: set[str] | None = None) -> list[Path]:
+    """Files matched by the globs, limited to changed paths when given.
+
+    The README.md directly in a glob's fixed base folder is that folder's guide, not a spec or a delivery.
+    """
     seen: dict[Path, None] = {}
     for g in globs if isinstance(globs, list) else []:
+        parts = Path(str(g)).parts
+        fixed = next((i for i, part in enumerate(parts) if re.search(r"[*?\[]", part)), None)
+        guide = repo.joinpath(*parts[:fixed], "README.md") if fixed is not None else None
         for p in sorted(repo.glob(str(g))):
-            if p.is_file():
+            if p.is_file() and p != guide and (changed is None or p.relative_to(repo).as_posix() in changed):
                 seen[p] = None
     return list(seen)
+
+
+def _changed_paths(text: str) -> set[str]:
+    return {re.sub(r"^(?:\./)+", "", l.strip()) for l in text.splitlines() if l.strip()}
+
+
+# ---------------------------------------------------------------- plain-language summary for one sticky comment
+
+EMOJI_RE = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]")
+SUMMARY_MAX_ITEMS = 20
+
+
+def _summary_line(finding: str, repo: Path) -> str:
+    """One finding as a list item. Quoted project text must not become a mention, a link, or HTML in the comment."""
+    cid, _, reason = finding.partition(": ")
+    if not reason:
+        cid, reason = "", finding
+    reason = EMOJI_RE.sub("", " ".join(reason.replace(str(repo) + os.sep, "").split()))[:500]
+    for raw, safe in (("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"), ("[", "\\["), ("`", "'"), ("@", "＠")):
+        reason = reason.replace(raw, safe)
+    return f"- {reason}" + (f"（代號 `{cid}`）" if cid else "")
+
+
+def _summary_items(findings: list[str], repo: Path) -> list[str]:
+    lines = [_summary_line(f, repo) for f in findings[:SUMMARY_MAX_ITEMS]]
+    if len(findings) > SUMMARY_MAX_ITEMS:
+        lines.append(f"- 另有 {len(findings) - SUMMARY_MAX_ITEMS} 項，請看執行紀錄")
+    return lines
+
+
+def render_handoff_summary(findings: list[str], repo: Path, latest_comment_date: str = "") -> str:
+    lines = ["<!-- pm-handoff-gate -->", f"## 交接白板檢查：{'未通過' if findings else '通過'}", ""]
+    if not findings:
+        lines += ["開頭四行白板都已填寫，下列項目通過：", "", "- 狀態與日期", "- 目標與三個 P", "- 已定案決定", "- 下一步"]
+        lines.append("- 白板日期不早於最新留言" if latest_comment_date else "- 目前沒有留言，不需要比對日期")
+        return "\n".join(lines) + "\n"
+    latest = _iso_date(latest_comment_date)
+    day = max(dt.date.today(), latest) if latest else dt.date.today()
+    lines += ["缺少或過期的項目：", "", *_summary_items(findings, repo), "",
+              "請把下列四行貼到內文最前面，換成實際內容後存檔，檢查會自動重跑：", "",
+              "```", f"狀態：待評估 {day.isoformat()}",
+              "目標與三個 P：P1 帶數字的成功指標；P2 用自己的話重述目標；P3 依據文件的位置",
+              "已定案決定：無", "下一步：誰要做什麼", "```", "",
+              f"狀態只能是下列其中一個：{'、'.join(HANDOFF_STATES)}。"]
+    return "\n".join(lines) + "\n"
+
+
+def render_gate_summary(out: dict[str, Any], repo: Path) -> str:
+    gate_b = out.get("gate_b")
+    hygiene = list(out.get("config_findings", [])) + list(out.get("skills", {}).get("errors", [])) + (gate_b["findings"] if gate_b else [])
+    sections = [
+        ("檔案衛生與設定", any(k in out for k in ("config_findings", "skills", "gate_b")), hygiene),
+        ("三個 P 規格", "gate_a" in out, out.get("gate_a", [])),
+        ("交付物與獨立盲審", "gate_c" in out, out.get("gate_c", [])),
+        ("CI 安全", "ci_findings" in out, out.get("ci_findings", [])),
+    ]
+    if "handoff" in out:
+        sections.append(("交接白板", True, out["handoff"]))
+    lines = ["<!-- pm-gate-summary -->", f"## 合併前檢查：{'通過' if out.get('ok') else '未通過'}", "", "| 項目 | 結果 |", "| --- | --- |"]
+    for title, ran, findings in sections:
+        lines.append(f"| {title} | {'未通過' if findings else '通過' if ran else '未執行'} |")
+    for title, _ran, findings in sections:
+        if findings:
+            lines += ["", f"### {title}：未通過的原因", "", *_summary_items(findings, repo)]
+    if not out.get("ok"):
+        lines += ["", "推送修正、編輯 PR 說明或送出審查後，檢查會自動重跑並更新這則留言。"]
+    return "\n".join(lines) + "\n"
+
+
+def _finish(args: argparse.Namespace, out: dict[str, Any], repo: Path, ok: bool) -> int:
+    """Print the JSON result, write the optional summary, and return the exit code."""
+    out["ok"] = ok
+    if args.summary_md:
+        if out.get("gate") == "handoff" and "handoff" in out:
+            text = render_handoff_summary(out["handoff"], repo, args.latest_comment_date)
+        else:
+            text = render_gate_summary(out, repo)
+            if out.get("gate") == "handoff":  # stopped before the whiteboard was read
+                text = text.replace("<!-- pm-gate-summary -->", "<!-- pm-handoff-gate -->", 1)
+        path = Path(args.summary_md)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return 0 if ok else 1
 
 
 def _log_events(log_path: str, project: Any, gate: str, findings: list[str], extra: list[dict] | None = None) -> None:
@@ -743,6 +945,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--refresh-lock", action="store_true", help="Re-attest P1 and P2, then rewrite the lockfile")
     ap.add_argument("--handoff", default="", help="Handoff note or exported ticket text; checks its top 4-line whiteboard")
     ap.add_argument("--latest-comment-date", default="", help="YYYY-MM-DD of the newest comment; a newer comment makes the whiteboard stale")
+    ap.add_argument("--diff-files", default="", help="File with one changed repo path per line; limits spec, delivery and report globs to these files")
+    ap.add_argument("--pr-body", default="", help="PR description text file, used by gates.require_pr_spec and gates.require_pr_review")
+    ap.add_argument("--pr-comments", default="", help="Merged PR comments and reviews text file, without this gate's own comment")
+    ap.add_argument("--summary-md", default="", help="Write a plain-language Markdown summary for one sticky comment")
     ap.add_argument("--log-jsonl", default="", help="Append structured check events for weekly_audit.py")
     ap.add_argument("--fail-on-broken-links", action="store_true", help="Accepted for pre-v4 callers; broken links always fail in v4")
     ap.add_argument("--ci", action="store_true", help="Accepted for pre-v4 callers; no effect")
@@ -753,15 +959,21 @@ def main(argv: list[str] | None = None) -> int:
     cfg_path = Path(args.config) if args.config else repo / "project.yaml"
     cfg_text = cfg_path.read_text(encoding="utf-8") if cfg_path.is_file() else ""
     if args.config and not cfg_path.is_file():
-        print(json.dumps({"gate": gate, "ok": False, "config_findings": [f"CFG-MISSING: 找不到設定檔 {args.config}"]}, ensure_ascii=False, indent=2))
-        return 1
+        return _finish(args, {"gate": gate, "config_findings": [f"CFG-MISSING: 找不到設定檔 {args.config}"]}, repo, False)
+    # A missing input file must fail. Treating it as empty would silently skip the PR checks.
+    missing_inputs = [f"CFG-MISSING: 找不到 {flag} 指定的檔案 {value}" for flag, value in
+                      (("--diff-files", args.diff_files), ("--pr-body", args.pr_body), ("--pr-comments", args.pr_comments))
+                      if value and not Path(value).is_file()]
+    if missing_inputs:
+        return _finish(args, {"gate": gate, "config_findings": missing_inputs}, repo, False)
     cfg_findings = check_config_schema(cfg_text)
     if any(f.startswith("CFG-MALFORMED") for f in cfg_findings):
-        print(json.dumps({"gate": gate, "ok": False, "config_findings": cfg_findings}, ensure_ascii=False, indent=2))
-        return 1
+        return _finish(args, {"gate": gate, "config_findings": cfg_findings}, repo, False)
     cfg = parse_simple_yaml(cfg_text)
     gates = _gates(cfg)
     project = cfg.get("project")
+    changed = _changed_paths(_read(Path(args.diff_files))) if args.diff_files else None
+    pr_body = _read(Path(args.pr_body)) if args.pr_body else ""
 
     out: dict[str, Any] = {"project": project, "gate": gate}
     ok = True
@@ -775,14 +987,25 @@ def main(argv: list[str] | None = None) -> int:
 
     if gate in ("all", "a"):
         specs = [(Path(s), Path(args.lock) if args.lock and len(args.spec) == 1 else None) for s in args.spec]
-        for p in _glob_files(repo, gates.get("spec_globs")):
+        spec_files = _glob_files(repo, gates.get("spec_globs"), changed)
+        require_spec = gates.get("require_pr_spec") is True and bool(args.pr_body) and not specs and not spec_files
+        if require_spec:
+            spec_files = specs_mentioned(_pr_text(pr_body), _glob_files(repo, gates.get("spec_globs")), repo)
+        for p in spec_files:
             sibling = p.with_name(p.name + ".p3lock.json")
             specs.append((p, sibling if (sibling.is_file() or args.refresh_lock) else None))
         results = [analyze_spec(p, repo, lock_path=lk, refresh_lock=args.refresh_lock) for p, lk in specs]
-        out["gate_a"] = [f for r in results for f in r["findings"]]
+        missing_spec: list[str] = []
+        if require_spec and not results:
+            text = _pr_text(pr_body)
+            if field(text, L_SUCCESS) is not None or field(text, L_GOAL) is not None:
+                results = [analyze_spec_text(text, PR_NAME, repo, repo, inside_only=True)]
+            else:
+                missing_spec = ["GATE-A-MISSING-SPEC: 本次變更缺少符合三個 P 的規格文件（請在設定的規格資料夾新增規格，或在變更說明中連結既有規格檔）"]
+        out["gate_a"] = missing_spec + [f for r in results for f in r["findings"]]
         out["gate_a_specs"] = [{"spec": r["spec"], "risk_tier": r["risk_tier"], "findings": len(r["findings"])} for r in results]
         ok = ok and not out["gate_a"]
-        if results:
+        if results or missing_spec:
             _log_events(args.log_jsonl, project, "1", out["gate_a"], [
                 {"event": "spec", "spec": r["spec"], "risk_tier": r["risk_tier"], "escalated": r["escalated"]} for r in results
             ])
@@ -794,16 +1017,19 @@ def main(argv: list[str] | None = None) -> int:
         _log_events(args.log_jsonl, project, "2", gate_b["findings"] + cfg_findings)
 
     if gate in ("all", "c"):
-        pm_reports = _glob_files(repo, gates.get("pm_report_globs"))
-        deliveries = [p for p in _glob_files(repo, gates.get("delivery_globs")) if p not in pm_reports]
+        pm_reports = _glob_files(repo, gates.get("pm_report_globs"), changed)
+        deliveries = [p for p in _glob_files(repo, gates.get("delivery_globs"), changed) if p not in pm_reports]
         gate_c: list[str] = []
         for p in pm_reports:
             gate_c += check_gate_c(p, is_pm_report=True)
         for p in deliveries:
             gate_c += check_gate_c(p, is_pm_report=False, is_delivery=True)
+        review_pr = gates.get("require_pr_review") is True and bool(args.pr_body) and not pm_reports and not deliveries
+        if review_pr:
+            gate_c += check_pr_review(pr_body, _read(Path(args.pr_comments)) if args.pr_comments else "")
         out["gate_c"] = gate_c
         ok = ok and not gate_c
-        if pm_reports or deliveries:
+        if pm_reports or deliveries or review_pr:
             _log_events(args.log_jsonl, project, "3", gate_c)
 
     if gate in ("all", "ci"):
@@ -822,9 +1048,7 @@ def main(argv: list[str] | None = None) -> int:
         ok = ok and not handoff
         _log_events(args.log_jsonl, project, "handoff", handoff)
 
-    out["ok"] = ok
-    print(json.dumps(out, ensure_ascii=False, indent=2))
-    return 0 if ok else 1
+    return _finish(args, out, repo, ok)
 
 
 if __name__ == "__main__":

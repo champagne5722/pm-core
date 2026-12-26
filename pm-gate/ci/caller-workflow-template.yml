@@ -1,9 +1,12 @@
 name: PM Gate
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+  pull_request_review:
+    types: [submitted]
 permissions:
   contents: read
+  pull-requests: write # only for the single result comment
 concurrency:
   group: pm-gate-${{ github.event.pull_request.number }}
   cancel-in-progress: true
@@ -11,12 +14,74 @@ jobs:
   pm-gate:
     if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }} # same PR commit for both triggers
+          fetch-depth: 0 # the changed-file list needs the merge base
       - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
         with:
-          repository: champagne5722/pm-core # public zero-secret core; needs no token or deploy key
+          repository: champagne5722/pm-core # public zero-secret core; needs no extra credential
           ref: bb7c540d03fa6bbd2f864e132d3440e941169952 # immutable 40-char commit SHA of champagne5722/pm-core
           path: _pm_playbook
-      - run: python3 _pm_playbook/pm-gate/bin/pm_gate.py --repo . --config project.yaml --gate all
+      - name: 列出本次變更的檔案
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch --no-tags --quiet origin "$BASE_SHA" "$HEAD_SHA"
+          git -c core.quotePath=false diff --name-only "$BASE_SHA...$HEAD_SHA" > /tmp/pm-diff-files.txt
+      - name: 讀取 PR 說明、留言與審查
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
+        with:
+          script: |
+            // PR text is untrusted. It goes from the API straight to files and never through a shell.
+            const fs = require('fs');
+            const pr = { ...context.repo, pull_number: context.payload.pull_request.number };
+            const { data: pull } = await github.rest.pulls.get(pr);
+            const comments = await github.paginate(github.rest.issues.listComments, { ...context.repo, issue_number: pr.pull_number, per_page: 100 });
+            const reviews = await github.paginate(github.rest.pulls.listReviews, { ...pr, per_page: 100 });
+            const texts = [...comments, ...reviews.filter(r => r.state !== 'DISMISSED')]
+              .filter(c => c.body && c.user?.login !== 'github-actions[bot]' && !c.body.includes('<!-- pm-gate-summary -->'))
+              .map(c => c.body);
+            fs.writeFileSync('/tmp/pm-pr-body.md', pull.body || '');
+            fs.writeFileSync('/tmp/pm-pr-comments.md', texts.join('\n\n'));
+      - name: 執行檢查
+        id: gate
+        run: |
+          set +e
+          python3 _pm_playbook/pm-gate/bin/pm_gate.py --repo . --config project.yaml --gate all \
+            --diff-files /tmp/pm-diff-files.txt --pr-body /tmp/pm-pr-body.md --pr-comments /tmp/pm-pr-comments.md \
+            --summary-md /tmp/pm-gate-summary.md --log-jsonl /tmp/pm-gate-events.jsonl
+          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+          if [ -f /tmp/pm-gate-summary.md ]; then cat /tmp/pm-gate-summary.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: 更新唯一的結果留言
+        if: ${{ !cancelled() }}
+        continue-on-error: true # forks get a read-only credential; the exit code below still decides
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- pm-gate-summary -->';
+            const file = '/tmp/pm-gate-summary.md';
+            const body = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : `${marker}\n## 合併前檢查：未完成\n\n檢查沒有產出結果，請看執行紀錄。\n`;
+            const issue = { ...context.repo, issue_number: context.payload.pull_request.number };
+            const comments = await github.paginate(github.rest.issues.listComments, { ...issue, per_page: 100 });
+            const mine = comments.find(c => c.user?.login === 'github-actions[bot]' && c.body?.startsWith(marker));
+            if (mine) await github.rest.issues.updateComment({ ...context.repo, comment_id: mine.id, body });
+            else await github.rest.issues.createComment({ ...issue, body });
+      - name: 留存稽核紀錄
+        if: ${{ !cancelled() }}
+        continue-on-error: true # the exit code below still decides
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pm-gate-events-${{ github.run_id }}-${{ github.run_attempt }}
+          path: /tmp/pm-gate-events.jsonl # input for weekly_audit.py
+          retention-days: 35 # longer than the 28-day audit window
+          if-no-files-found: ignore
+      - name: 回傳檢查結果
+        if: ${{ !cancelled() }}
+        env:
+          GATE_EXIT_CODE: ${{ steps.gate.outputs.exit_code }}
+        run: exit "${GATE_EXIT_CODE:-1}"

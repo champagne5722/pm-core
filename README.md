@@ -14,9 +14,12 @@ pm-gate/bin/pm_gate.py            閘門 1、2、3，加上設定檔與流程檔
 pm-gate/bin/weekly_audit.py       閘門 4：每週防腐化健康稽核
 pm-gate/bin/gh_account_guard.py   帳號與專案擁有者不符時，拒絕對 GitHub 寫入
 pm-gate/bin/bootstrap_skill.py    載入核心技能：本機快取、公開下載、離線底線
+pm-gate/bin/init_project.py       用 starter-template 建立四道檢查全開的新專案
 pm-gate/skills/pm-core/SKILL.md   核心工作流程技能
 pm-gate/packs/                    選用技能包
-pm-gate/ci/caller-workflow-template.yml
+pm-gate/ci/caller-workflow-template.yml    PR 檢查的流程範本
+pm-gate/ci/handoff-workflow-template.yml   交接白板檢查的流程範本
+starter-template/                 新專案範本
 bin/gh_safe.sh                    帳號防護的包裝指令
 tests/                            python3 -m unittest discover -s tests
 ```
@@ -48,9 +51,12 @@ python3 pm-gate/bin/pm_gate.py --repo . --config project.yaml --gate all --log-j
 | `--spec` | 閘門 1 要檢查的規格檔，可重複。另外也會檢查 `gates.spec_globs` 比對到的檔案 |
 | `--lock` `--refresh-lock` | 三角失效鎖定檔。依據文件變動後閘門 1 會失敗，重新確認 P1 與 P2 後用 `--refresh-lock` 更新 |
 | `--handoff` `--latest-comment-date` | 選用。檢查交接白板與是否過期，見下方「交接白板」 |
+| `--diff-files` | 選用。文字檔，每行一個本次變更的檔案路徑（從專案根目錄起算）。`spec_globs`、`delivery_globs`、`pm_report_globs` 只檢查清單內的檔案，歷史舊檔不會擋下新的 PR |
+| `--pr-body` `--pr-comments` | 選用。PR 說明，以及留言與審查合併後的文字檔。搭配 `require_pr_spec` 與 `require_pr_review` 使用 |
+| `--summary-md` | 選用。輸出白話的 Markdown 摘要，開頭帶固定標記，供流程更新同一則留言 |
 | `--log-jsonl` | 把每項檢查的結果附加到 JSONL 檔，供 `weekly_audit.py` 讀取 |
 
-結果以 JSON 印出。全部通過時結束碼是 0，任何一項失敗時是 1。
+結果以 JSON 印出。全部通過時結束碼是 0，任何一項失敗時是 1。`--diff-files`、`--pr-body`、`--pr-comments` 指定的檔案不存在時也算失敗。
 
 ### 閘門 1 認得的欄位
 
@@ -136,6 +142,8 @@ gates:
     - deliveries/*.md
   pm_report_globs:
     - reports/*.html
+  require_pr_spec: true       # 選用，預設 false
+  require_pr_review: true     # 選用，預設 false
   local_path_ignore_globs:    # 選用，不掃描本機路徑的檔案
     - vendor/*
 ```
@@ -143,6 +151,35 @@ gates:
 `gates.local_path_ignore_globs` 是檔案樣式的清單，比對從專案根目錄起算的相對路徑，`*` 也會比對到子目錄。符合的檔案不檢查本機使用者路徑，暫存檔與文件連結仍照常檢查。檔名以 `.min.js` 或 `.min.mjs` 結尾的壓縮檔自動略過，不用列出。
 
 閘門 2 檢查失效連結時，自動略過專案根目錄下的 `.claude/skills/` 與 `.agents/skills/`。這兩處放安裝進來的第三方技能，專案不應該為了通過檢查去修改它們。本機使用者路徑仍照常檢查。
+
+檔案樣式含萬用字元時，固定資料夾底下的 `README.md` 是該資料夾的說明，不算規格或交付檔。例如 `docs/specs/**/*.md` 略過 `docs/specs/README.md`，但仍檢查 `docs/specs/checkout/README.md`。
+
+### PR 層的強制檢查
+
+下列兩個設定預設關閉，而且只在有提供 `--pr-body` 時生效：
+
+| 設定 | 開啟後的要求 |
+| --- | --- |
+| `gates.require_pr_spec` | 每個 PR 都要有規格 |
+| `gates.require_pr_review` | 每個 PR 都要有獨立盲審、證據與缺口說明 |
+
+`require_pr_spec` 依下列順序找規格，找到就檢查：
+
+1. 本次變更的規格檔，或 `--spec` 指定的檔案。
+2. PR 說明提到的既有規格檔。檔案必須符合 `spec_globs` 而且位於專案內。
+3. PR 說明本身寫出的三個 P。
+
+都沒有時以 `GATE-A-MISSING-SPEC` 失敗。
+
+`require_pr_review` 先檢查本次變更的交付檔與報告。沒有這類檔案時，改為檢查 PR 說明、留言與審查：
+
+| 情況 | 結果 |
+| --- | --- |
+| 只有建置者 | `GATE-C-NO-BLIND-REVIEW` |
+| 盲審者與建置者相同 | `GATE-C-SELF-REVIEW` |
+| 另一個模型或人員在審查中寫明 `獨立盲審者：識別`，並有證據與缺口說明 | 通過 |
+
+空白的範本欄位與 HTML 註解不算內容。閘門只比對文字上的識別，不驗證留言者的真實身分。
 
 ## weekly_audit.py
 
@@ -177,15 +214,48 @@ python3 pm-gate/bin/weekly_audit.py --input .pm-gate/log.jsonl --json
 | `risk_tier`、`escalated` | 風險分級，以及這次是否打斷了決策者 |
 | `error_class` | 錯誤類別的簡短名稱，用來找出重複發生的錯誤 |
 
+## 建立新專案
+
+```
+python3 pm-gate/bin/init_project.py --target ../my-app --project my-app --dry-run
+python3 pm-gate/bin/init_project.py --target ../my-app --project my-app --pm-core-ref <40 碼提交雜湊>
+```
+
+| 參數 | 說明 |
+| --- | --- |
+| `--target` | 必填。目標資料夾，不存在時自動建立 |
+| `--project` | 必填。專案名稱 |
+| `--pm-core-ref` | 選用。流程檔要釘選的 pm-core 提交雜湊，必須是 40 碼小寫十六進位。省略時用範本內的版本 |
+| `--dry-run` | 只列出將建立、跳過、覆寫或衝突的檔案，不寫檔 |
+| `--force` | 允許覆寫既有檔案。沒有加時，只要有一個衝突就不寫入任何檔案，結束碼是 1 |
+
+新專案包含 `AGENTS.md`、`project.yaml`、兩份流程檔、Issue 與 PR 範本，以及規格、交付、報告三個資料夾的說明。先把這些檔案提交到主線，再把 `pm-gate` 設為主線的必要檢查。
+
 ## 從使用方專案接上
 
-把 `pm-gate/ci/caller-workflow-template.yml` 複製成 `.github/workflows/pm-gate.yml`，再加一份 `project.yaml`。流程只在提出合併請求時執行，草稿不執行。它把本專案以釘選的提交雜湊簽出到 `_pm_playbook`，然後執行：
+1. 把 `pm-gate/ci/caller-workflow-template.yml` 複製成 `.github/workflows/pm-gate.yml`。
+2. 把 `pm-gate/ci/handoff-workflow-template.yml` 複製成 `.github/workflows/pm-handoff-gate.yml`（選用）。
+3. 新增 `project.yaml`。要強制每個 PR 都有規格與盲審時，開啟 `require_pr_spec` 與 `require_pr_review`。
 
-```
-python3 _pm_playbook/pm-gate/bin/pm_gate.py --repo . --config project.yaml --gate all
-```
+兩份流程都把本專案以釘選的提交雜湊簽出到 `_pm_playbook`，只使用 GitHub 內建的權杖，不需要設定任何機密。
 
-升級版本時，把範本裡的 `ref` 換成新的 40 碼提交雜湊。
+| 流程 | 執行時機 | 結果留言的標記 |
+| --- | --- | --- |
+| PR 檢查 | PR 開啟、編輯說明、推送、重新開啟、由草稿轉正式，以及送出審查。草稿不執行 | `<!-- pm-gate-summary -->` |
+| 交接白板 | Issue 開啟或編輯，以及新增留言。PR 的留言不執行 | `<!-- pm-handoff-gate -->` |
+
+每個 PR 與 Issue 只有一則結果留言，重跑時更新同一則。檢查失敗時，流程也會失敗。
+
+每次執行都把檢查紀錄存成 JSONL，保留 35 天，可在該次執行的 Artifacts 下載後交給 `weekly_audit.py`：PR 檢查是 `pm-gate-events-*`，交接白板是 `pm-handoff-events-*`。上傳失敗不影響檢查結果。
+
+使用時注意下列事項：
+
+- 盲審請用「送出審查」。一般 PR 留言會列入檢查，但不會觸發重跑，需要手動重跑。
+- 送出審查會產生另一次執行。先前由 PR 觸發的失敗紀錄仍顯示失敗時，手動重跑該次執行；重跑會讀取最新的說明與審查。
+- 來自外部分支（fork）的 PR 只有唯讀權限，不會出現結果留言。結果仍寫在執行摘要，檢查照常擋下。
+- 留言日期以 `Asia/Taipei` 換算後與白板比對。其他時區請修改流程檔的 `BOARD_TIMEZONE`。
+
+升級版本時，把兩份流程檔的 `ref` 換成新的 40 碼提交雜湊。
 
 ## gh_account_guard.py
 
