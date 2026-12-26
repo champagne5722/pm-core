@@ -15,7 +15,7 @@ Handoff (optional, --handoff): four-line whiteboard at the top of a ticket or ha
 PR layer (optional, --diff-files / --pr-body / --pr-comments): only changed specs and deliveries are checked, and
     gates.require_pr_spec / gates.require_pr_review make a spec and an independent review mandatory for the change.
 
-The gates judge outputs only. They know nothing about which skill, pack, or agent framework produced them.
+The gates judge outputs only. They know nothing about which method, tool, or agent framework produced them.
 """
 from __future__ import annotations
 
@@ -32,8 +32,6 @@ import sys
 import urllib.parse
 from pathlib import Path
 from typing import Any, NamedTuple
-
-DEFAULT_PACKS_DIR = Path(__file__).resolve().parent.parent / "packs"
 
 GATE_ALIASES = {"1": "a", "2": "b", "3": "c"}
 LOW_RISK_TIERS = ("feasibility", "usability-routine")
@@ -127,9 +125,10 @@ EMPTY_TABLE = "\0empty-table"
 HANDOFF_STATES = ("待評估", "等資訊", "AI 可自動執行", "待決策者拍板", "待你拍板", "不做")
 HANDOFF_STATE_RE = re.compile(r"待評估|等資訊|AI\s*可自動執行|待決策者拍板|待你拍板|不做")
 STAMP_RE = re.compile(r"(?<!\d)(\d{4}-\d{2}-\d{2})(?:(?:T|\s+)(\d{1,2}[:：]\d{2})(?!\d))?(?!\d)")
-STAMP_ONLY_RE = re.compile(r"(\d{4}-\d{2}-\d{2})(?:(?:T|\s+)(\d{1,2}[:：]\d{2})(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?")
+UNREAD_TIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}.*?\d{1,2}\s*[:：時點]\s*\d{2}")
+STAMP_ONLY_RE = re.compile(r"(\d{4}-\d{2}-\d{2})(?:(?:T|\s+)(\d{1,2}[:：]\d{2})(?::\d{2}(?:\.\d+)?)?)?")
 VERIFIED_ON_RE = re.compile(r"^[ \t>|*\-+]*(?:驗證日期|最後驗證(?:日期)?)[ \t]*[:：|][ \t]*(\d{4}-\d{2}-\d{2})(?!\d)", re.M)
-UPDATED_ON_RE = re.compile(r"更新日期[ \t]*[:：|][ \t]*(\d{4}-\d{2}-\d{2})(?!\d)")
+UPDATED_ON_RE = re.compile(r"^[ \t>|*\-+]*(?:最後)?更新日期[ \t]*[:：|][ \t]*(\d{4}-\d{2}-\d{2})(?!\d)", re.M)
 HANDOFF_LINES = (  # (line number, label pattern, human name)
     (2, r"目標", "目標與三個 P"),
     (3, r"已定案", "已定案決定"),
@@ -203,8 +202,7 @@ def _parse_scalar(val: str) -> Any:
     return val
 
 
-TOP_KEYS = {"project": str, "ssot_dirs": list, "skills": dict, "gates": dict}
-SKILLS_KEYS = {"packs": list, "extra": str}
+TOP_KEYS = {"project": str, "ssot_dirs": list, "gates": dict}
 GATES_KEYS = {
     "forbid_scratch": bool,
     "forbid_local_paths": bool,
@@ -233,17 +231,15 @@ def _schema(section: str, data: dict, allowed: dict[str, type]) -> list[str]:
 
 
 def check_config_schema(yaml_text: str) -> list[str]:
-    """Strict project.yaml schema: malformed YAML, tabs, unknown keys, wrong types, and legacy adapters all fail."""
+    """Strict project.yaml schema: malformed YAML, tabs, unknown or removed keys, and wrong types all fail."""
     try:
         cfg = parse_simple_yaml(yaml_text)
     except ValueError as exc:
         return [f"CFG-MALFORMED: project.yaml 無法解析（{exc}）"]
     findings: list[str] = []
-    if "adapters" in cfg or "slots" in cfg:
-        findings.append("CFG-LEGACY-ADAPTER-FORBIDDEN: 不可加入 adapters 或 slots 對照表，只用 skills.packs 清單")
+    if cfg.pop("skills", None) is not None:
+        findings.append("CFG-REMOVED-SKILLS: project.yaml 的 `skills` 這個設定已移除，請刪除整段")
     findings += _schema("", cfg, TOP_KEYS)
-    if isinstance(cfg.get("skills"), dict):
-        findings += _schema("skills.", cfg["skills"], SKILLS_KEYS)
     if isinstance(cfg.get("gates"), dict):
         findings += _schema("gates.", cfg["gates"], GATES_KEYS)
         ignore_globs = cfg["gates"].get("local_path_ignore_globs")
@@ -255,55 +251,6 @@ def check_config_schema(yaml_text: str) -> list[str]:
 def _gates(cfg: dict[str, Any]) -> dict[str, Any]:
     gates = cfg.get("gates")
     return gates if isinstance(gates, dict) else {}
-
-
-def resolve_skills(repo: Path, cfg: dict, packs_dir: Path | None = None) -> dict:
-    """Resolve optional skill packs by directory name only; the core knows no pack names."""
-    pdir = packs_dir or DEFAULT_PACKS_DIR
-    skills_cfg = cfg.get("skills") if isinstance(cfg.get("skills"), dict) else {}
-    packs = skills_cfg.get("packs", [])
-    extra = skills_cfg.get("extra", "")
-
-    errors: list[str] = []
-    pack_skills: dict[str, str] = {}
-    external_packs: list[str] = []
-    for pk in packs:
-        pk_skills_dir = pdir / pk / "skills"
-        pk_manifest = pdir / pk / "pack.yaml"
-        if not pk_skills_dir.is_dir() and not pk_manifest.is_file():
-            errors.append(f"SKILL-PACK-MISSING: pack {pk!r} not found under {pdir}")
-            continue
-        if pk_manifest.is_file():
-            external_packs.append(pk)
-        if pk_skills_dir.is_dir():
-            for item in sorted(pk_skills_dir.iterdir()):
-                sk_file = item / "SKILL.md"
-                if item.is_dir() and sk_file.is_file():
-                    size = len(sk_file.read_text(encoding="utf-8", errors="ignore").strip())
-                    if size < 80:
-                        errors.append(f"SKILL-STUB-FORBIDDEN: {pk}/{item.name}/SKILL.md is only {size} chars (min 80)")
-                    else:
-                        pack_skills[item.name] = pk
-
-    local_skills: list[str] = []
-    overrides: list[dict] = []
-    if extra and (repo / extra).is_dir():
-        for item in sorted((repo / extra).iterdir()):
-            if item.is_dir() and not item.name.startswith("."):
-                local_skills.append(item.name)
-                if item.name in pack_skills:
-                    overrides.append({"skill": item.name, "overrides_pack": pack_skills[item.name]})
-
-    return {
-        "ok": not errors,
-        "errors": errors,
-        "packs": packs,
-        "external_packs": external_packs,
-        "pack_skill_count": len(pack_skills),
-        "local_skill_count": len(local_skills),
-        "extra": local_skills,
-        "overrides": overrides,
-    }
 
 
 def check_ci_workflow_safety(workflow_text: str, **_ignored: Any) -> list[str]:
@@ -862,7 +809,8 @@ def parse_whiteboard(text: str) -> Whiteboard:
     board += [""] * (4 - len(board))
     states = set(re.sub(r"\s+", "", s) for s in HANDOFF_STATE_RE.findall(board[0]))
     stamp = parse_stamp(board[0])
-    valid = board[0].startswith("狀態") and len(states) == 1 and stamp is not None
+    unread_time = stamp is not None and stamp.time is None and bool(UNREAD_TIME_RE.search(board[0]))
+    valid = board[0].startswith("狀態") and len(states) == 1 and stamp is not None and not unread_time
     state = next(s for s in HANDOFF_STATES if re.sub(r"\s+", "", s) in states) if valid else ""
     missing = []
     for lineno, label, human in HANDOFF_LINES:
@@ -891,7 +839,7 @@ def check_whiteboard(board: Whiteboard, name: str, latest_comment_date: str = ""
     findings: list[str] = []
     if not board.state:
         findings.append(
-            f"HANDOFF-BAD-STATUS: {name} 第 1 行必須是「狀態：<狀態> YYYY-MM-DD HH:MM」（時間可省略），狀態只能是下列其中一個：{'、'.join(HANDOFF_STATES)}"
+            f"HANDOFF-BAD-STATUS: {name} 第 1 行必須是「狀態：<狀態> YYYY-MM-DD HH:MM」（時間可省略，日期與時間之間只用一個空白），狀態只能是下列其中一個：{'、'.join(HANDOFF_STATES)}"
         )
     if board.missing:
         findings.append(f"HANDOFF-INCOMPLETE: {name} 開頭四行白板缺少或未填：{'、'.join(board.missing)}（第 2 行要分別寫出 P1、P2、P3）")
@@ -899,7 +847,7 @@ def check_whiteboard(board: Whiteboard, name: str, latest_comment_date: str = ""
     if latest_comment_date:
         latest = parse_stamp(latest_comment_date, whole=True)
         if latest is None:
-            findings.append(f"HANDOFF-STALE: 無法判斷白板是否過期，--latest-comment-date 必須是 YYYY-MM-DD HH:MM 或 YYYY-MM-DD，收到 {latest_comment_date!r}")
+            findings.append(f"HANDOFF-STALE: 無法判斷白板是否過期，--latest-comment-date 必須是 YYYY-MM-DD HH:MM 或 YYYY-MM-DD，收到 {latest_comment_date!r}。帶 Z 或時區偏移的時間，要先換算成白板的時區再傳入")
         elif board.stamp is None or latest.newer_than(board.stamp):
             findings.append(
                 f"HANDOFF-STALE: {name} 的白板日期是 {board.stamp or '未填'}，最新留言是 {latest}。"
@@ -983,9 +931,9 @@ def render_handoff_summary(findings: list[str], repo: Path, latest_comment_date:
 
 def render_gate_summary(out: dict[str, Any], repo: Path) -> str:
     gate_b = out.get("gate_b")
-    hygiene = list(out.get("config_findings", [])) + list(out.get("skills", {}).get("errors", [])) + (gate_b["findings"] if gate_b else [])
+    hygiene = list(out.get("config_findings", [])) + (gate_b["findings"] if gate_b else [])
     sections = [
-        ("檔案衛生與設定", any(k in out for k in ("config_findings", "skills", "gate_b")), hygiene),
+        ("檔案衛生與設定", any(k in out for k in ("config_findings", "gate_b")), hygiene),
         ("三個 P 規格", "gate_a" in out, out.get("gate_a", [])),
         ("交付物與獨立盲審", "gate_c" in out, out.get("gate_c", [])),
         ("CI 安全", "ci_findings" in out, out.get("ci_findings", [])),
@@ -1051,7 +999,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lock", default="", help="Triangle Invalidation lockfile for a single --spec")
     ap.add_argument("--refresh-lock", action="store_true", help="Re-attest P1 and P2, then rewrite the lockfile")
     ap.add_argument("--handoff", default="", help="Handoff note or exported ticket text; checks its top 4-line whiteboard")
-    ap.add_argument("--latest-comment-date", default="", help="YYYY-MM-DD HH:MM (or YYYY-MM-DD) of the newest comment, already in the whiteboard's timezone; offsets are not converted")
+    ap.add_argument("--latest-comment-date", default="", help="YYYY-MM-DD HH:MM (or YYYY-MM-DD) of the newest comment, already in the whiteboard's timezone; a value with Z or an offset fails")
     ap.add_argument("--diff-files", default="", help="File with one changed repo path per line; limits spec, delivery and report globs to these files")
     ap.add_argument("--pr-body", default="", help="PR description text file, used by gates.require_pr_spec and gates.require_pr_review")
     ap.add_argument("--pr-comments", default="", help="Merged PR comments and reviews text file, without this gate's own comment")
@@ -1088,9 +1036,6 @@ def main(argv: list[str] | None = None) -> int:
     if gate in ("all", "b", "config"):
         out["config_findings"] = cfg_findings
         ok = ok and not cfg_findings
-    if gate in ("all", "config"):
-        out["skills"] = resolve_skills(repo, cfg)
-        ok = ok and out["skills"]["ok"]
 
     if gate in ("all", "a"):
         specs = [(Path(s), Path(args.lock) if args.lock and len(args.spec) == 1 else None) for s in args.spec]

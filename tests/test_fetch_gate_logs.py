@@ -104,13 +104,13 @@ class TestFetchGateLogs(unittest.TestCase):
         self.assertIn("3 筆", p.stdout)
         self.assertEqual(self.downloads(), ["1", "2"])
 
-    def test_identical_lines_are_kept_once(self):
-        a, b = event("A"), event("B")
-        self.artifact("pm-gate-events-10-1", [a, b, "", a])
-        self.artifact("pm-gate-events-10-2", [b])
+    def test_same_second_records_of_different_issues_are_all_counted(self):
+        a, b = event("HANDOFF-STALE", "catch"), event("B")
+        self.artifact("pm-handoff-events-10-1", [a, b, ""])
+        self.artifact("pm-handoff-events-11-1", [a])
         p = self.fetch()
-        self.assertEqual((p.returncode, self.lines()), (0, [a, b]))
-        self.assertIn("2 筆", p.stdout)
+        self.assertEqual((p.returncode, self.lines()), (0, [a, b, a]))
+        self.assertIn("3 筆", p.stdout)
 
     def test_reads_every_page_of_the_artifact_list(self):
         for i in range(230):
@@ -182,6 +182,17 @@ class TestFetchGateLogs(unittest.TestCase):
         (self.d / f"{bad}.zip").write_bytes(b"not a zip")
         self.assert_refused(self.fetch(), "pm-gate-events-2-1")
         self.assertEqual(self.out.read_text(encoding="utf-8"), "previous\n")
+
+    def test_damaged_compressed_data_is_refused(self):
+        num = self.artifact("pm-gate-events-1-1", [event("A")])
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("events.jsonl", event("A") * 50)
+        data = bytearray(buf.getvalue())
+        data[30 + len("events.jsonl")] = 0xFF  # first byte of the deflate stream: an invalid block type
+        (self.d / f"{num}.zip").write_bytes(bytes(data))
+        self.assert_refused(self.fetch(), "pm-gate-events-1-1", "損壞")
+        self.assertFalse(self.out.exists())
 
     def test_tokens_are_never_printed_and_the_account_is_never_switched(self):
         self.artifact("pm-gate-events-1-1", [event("A")])

@@ -226,7 +226,7 @@ class TestAgentsMdLimit(Gate2Case):
 
 class TestProjectYamlSchema(Gate2Case):
     GOOD = (
-        "project: demo\nssot_dirs:\n  - docs\nskills:\n  packs: []\n  extra: .agents/skills\n"
+        "project: demo\nssot_dirs:\n  - docs\n"
         "gates:\n  agents_max_lines: 150\n  forbid_scratch: true\n  spec_globs:\n    - specs/*.md\n"
         "  delivery_globs: [deliveries/*.md]\n  pm_report_globs:\n    - reports/*.html\n"
     )
@@ -244,7 +244,7 @@ class TestProjectYamlSchema(Gate2Case):
         self.assertEqual(ids(pm_gate.check_config_schema("gates:\n\tforbid_scratch: true\n")), {"CFG-MALFORMED"})
 
     def test_unknown_keys_rejected_at_every_level(self):
-        for bad in ("project: x\nowner: y\n", "gates:\n  forbid_scrach: true\n", "skills:\n  vendor: z\n"):
+        for bad in ("project: x\nowner: y\n", "gates:\n  forbid_scrach: true\n"):
             self.assertIn("CFG-UNKNOWN-KEYS", ids(pm_gate.check_config_schema(bad)), bad)
 
     def test_wrong_types_rejected(self):
@@ -258,9 +258,17 @@ class TestProjectYamlSchema(Gate2Case):
         for extra, expected in (("not-a-key-value-line\n", "CFG-MALFORMED"), ("owner: y\n", "CFG-UNKNOWN-KEYS"), ("    - 1\n", "CFG-BAD-TYPE")):
             self.assertEqual(ids(pm_gate.check_config_schema(long_cfg + extra)), {expected}, extra)
 
-    def test_legacy_adapters_and_slots_rejected(self):
+    def test_removed_skills_section_is_named_with_the_fix(self):
+        for old in ("skills:\n  packs: []\n  extra: .agents/skills\n", "skills:\n", "skills: x\n"):
+            found = pm_gate.check_config_schema("project: x\n" + old)
+            self.assertEqual(ids(found), {"CFG-REMOVED-SKILLS"}, old)
+            self.assertIn("這個設定已移除，請刪除整段", found[0])
+        self.write("project.yaml", "project: x\nskills:\n  packs: []\n")
+        self.assertEqual(run_gate("--repo", self.repo, "--gate", "all")[0], 1)
+
+    def test_adapters_and_slots_are_unknown_keys(self):
         for key in ("adapters", "slots"):
-            self.assertIn("CFG-LEGACY-ADAPTER-FORBIDDEN", ids(pm_gate.check_config_schema(f"project: x\n{key}:\n  a: b\n")), key)
+            self.assertEqual(ids(pm_gate.check_config_schema(f"project: x\n{key}:\n  a: b\n")), {"CFG-UNKNOWN-KEYS"}, key)
 
     def test_cli_gate_2_fails_on_bad_schema_and_on_malformed_yaml(self):
         self.write("project.yaml", "project: demo\ngates:\n  forbid_scrach: true\n")

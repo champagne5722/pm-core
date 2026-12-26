@@ -201,6 +201,12 @@ class TestP3BasisUpdatedAfterVerification(Gate1Case):
         self.assertEqual(self.found(spec_line="驗證日期：YYYY-MM-DD"), [])
         self.assertEqual(self.found(basis_line="更新日期：2026-13-45"), [])
 
+    def test_only_the_updated_on_label_at_line_start_counts(self):
+        for line in ("更新日期：2026-12-21", "最後更新日期：2026-12-21", "| 更新日期 | 2026-12-21 |", "> - 最後更新日期: 2026-12-21"):
+            self.assertEqual(ids(self.found(basis_line=line)), {self.ID}, line)
+        for line in ("下次預計更新日期：2026-12-21", "- 預計更新日期：2026-12-21", "規則見更新日期：2026-12-21"):
+            self.assertEqual(self.found(basis_line=line), [], line)
+
     def test_latest_of_several_dates_counts(self):
         self.assertEqual(self.found(spec_line="驗證日期：2026-12-01\n最後驗證：2026-12-22"), [])
         self.assertEqual(ids(self.found(basis_line="更新日期：2026-01-01\n更新日期：2026-12-21")), {self.ID})

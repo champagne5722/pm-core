@@ -4,19 +4,19 @@
 
 - 使用方專案釘選一個不可變的 40 碼提交雜湊來取用，不需要權杖、部署金鑰或任何機密。
 - 全部腳本只用 Python 3 標準函式庫，在各家代理工具、本機與 GitHub Actions 上的行為相同。
-- 閘門只檢查產出物的內容，不認任何技能包、指令名稱或代理框架。
-- 個人目標、共用技能、報告工具箱、專案登記表與私有錯誤紀錄不放在這裡，放在私有的 `champagne5722/pm-agent-playbook`（Home Repo）。共用技能只有 Home Repo 一份正本，本專案不附任何技能包。
+- 閘門只檢查產出物的內容，不看用了哪個方法、工具或 AI。
+- 流程規則的唯一正本是 [docs/workflow.md](docs/workflow.md)。本檔只說明工具的用法。
+- 個人目標、報告工具箱、專案登記表與私有錯誤紀錄不放在這裡，放在私有的 `champagne5722/pm-agent-playbook`（Home Repo）。
 
 ## 目錄
 
 ```
+docs/workflow.md                  流程規則的正本：每個變更交什麼、五類風險誰放行
 pm-gate/bin/pm_gate.py            閘門 1、2、3，加上設定檔與流程檔檢查
 pm-gate/bin/weekly_audit.py       閘門 4：每週防腐化健康稽核
 pm-gate/bin/fetch_gate_logs.py    取得雲端檢查紀錄，供每週稽核使用
 pm-gate/bin/gh_account_guard.py   帳號與專案擁有者不符時，拒絕對 GitHub 寫入
-pm-gate/bin/bootstrap_skill.py    載入核心技能：本機快取、公開下載、離線底線
 pm-gate/bin/init_project.py       用 starter-template 建立四道檢查全開的新專案
-pm-gate/skills/pm-core/SKILL.md   核心工作流程技能
 pm-gate/ci/caller-workflow-template.yml    PR 檢查的流程範本
 pm-gate/ci/handoff-workflow-template.yml   交接白板檢查的流程範本
 starter-template/                 新專案範本
@@ -47,7 +47,7 @@ python3 pm-gate/bin/pm_gate.py --repo . --config project.yaml --gate all --log-j
 | --- | --- |
 | `--gate 1` `--gate 2` `--gate 3` | 執行單一閘門。舊寫法 `--gate a` `--gate b` `--gate c` 完全等價 |
 | `--gate all` | 預設值。執行閘門 1、2、3，加上設定檔與流程檔檢查 |
-| `--gate config` `--gate ci` | 只檢查 `project.yaml` 與技能包，或只檢查流程檔是否釘選 40 碼提交雜湊 |
+| `--gate config` `--gate ci` | 只檢查 `project.yaml`，或只檢查流程檔是否釘選 40 碼提交雜湊 |
 | `--config` | `project.yaml` 的位置。省略時讀 `<repo>/project.yaml`，沒有這個檔就用預設值 |
 | `--spec` | 閘門 1 要檢查的規格檔，可重複。另外也會檢查 `gates.spec_globs` 比對到的檔案 |
 | `--lock` `--refresh-lock` | 三角失效鎖定檔。依據文件變動後閘門 1 會失敗，重新確認 P1 與 P2 後用 `--refresh-lock` 更新 |
@@ -74,16 +74,11 @@ python3 pm-gate/bin/pm_gate.py --repo . --config project.yaml --gate all --log-j
 | P3 內部 | 至少一個連到專案內依據文件的連結 | `[術語表](GLOSSARY.md)` |
 | P3 外部 | 業界基準、替代方案比較或事前驗屍、資料來源 | `外部基準` `External benchmark` |
 
-五級產品風險分流：
-
-| 風險分級 | 放行條件 |
-| --- | --- |
-| `feasibility`、`usability-routine` | 機器驗證加獨立盲審即可，不打斷決策者。規格標明 `變更核心範圍：是` 時仍需決策者核准 |
-| `usability-new-flow`、`value`、`viability-irreversible` | 開工前必須有決策者核准，並且要有外部基準段落 |
+五類產品風險各由誰放行，見 [工作流程](docs/workflow.md#五類產品風險由誰放行)。後三類缺少決策者核准或外部基準段落時，閘門 1 不通過。前兩類的規格標明 `變更核心範圍：是` 時，也需要決策者核准。
 
 三角失效：閘門 1 把規格引用的依據文件算成雜湊 `p3_hash` 存進鎖定檔。依據文件之後有變動，閘門 1 以 `GATE-A-TRIANGLE-INVALIDATED` 失敗，表示 P1 與 P2 必須重新確認。用 `gates.spec_globs` 時，鎖定檔是規格旁的 `<規格檔名>.p3lock.json`，需要提交進版本控制。
 
-不用鎖定檔時，也可以用日期判斷。規格寫 `驗證日期：YYYY-MM-DD` 或 `最後驗證：YYYY-MM-DD`，依據文件寫 `更新日期：YYYY-MM-DD`。`內部依據` 連到的文件更新日期晚於規格驗證日期時，閘門 1 以 `GATE-A-P3-NO-INTERNAL-BASIS`（三角連動失效）失敗。兩種日期都是選用，任何一邊沒寫就不比對。網址與專案外的路徑不讀取。
+不用鎖定檔時，也可以用日期判斷。規格寫 `驗證日期：YYYY-MM-DD` 或 `最後驗證：YYYY-MM-DD`，依據文件寫 `更新日期：YYYY-MM-DD` 或 `最後更新日期：YYYY-MM-DD`。標籤必須在行首，「下次預計更新日期」不列入。`內部依據` 連到的文件更新日期晚於規格驗證日期時，閘門 1 以 `GATE-A-P3-NO-INTERNAL-BASIS`（三角連動失效）失敗。兩種日期都是選用，任何一邊沒寫就不比對。網址與專案外的路徑不讀取。
 
 ### 閘門 3 認得的欄位
 
@@ -116,7 +111,7 @@ python3 pm-gate/bin/pm_gate.py --repo . --gate handoff --handoff ticket.md --lat
 
 | 行 | 規則 |
 | --- | --- |
-| 1 狀態 | 五種狀態擇一：`待評估`、`等資訊`、`AI 可自動執行`、`待決策者拍板`（也可寫 `待你拍板`）、`不做`，再加 `YYYY-MM-DD HH:MM` 日期時間。只寫日期也可以 |
+| 1 狀態 | 五種狀態擇一：`待評估`、`等資訊`、`AI 可自動執行`、`待決策者拍板`（也可寫 `待你拍板`）、`不做`，再加 `YYYY-MM-DD HH:MM` 日期時間。只寫日期也可以。日期後面有時間但中間夾了逗號或括號時，視為格式錯誤 |
 | 2 目標與三個 P | 分別寫出 P1、P2、P3 |
 | 3 已定案決定 | 還沒有決定時寫「無」 |
 | 4 下一步 | 不可留空或寫「待定」 |
@@ -128,7 +123,7 @@ python3 pm-gate/bin/pm_gate.py --repo . --gate handoff --handoff ticket.md --lat
 | 兩邊都有 `HH:MM` | 分鐘。同一天稍晚的留言也算過期 |
 | 任何一邊只有日期 | 日期。同一天的留言不算過期 |
 
-`--latest-comment-date` 也接受 `YYYY-MM-DDTHH:MM` 開頭的 ISO 8601 時間，但不換算時區。請先換算成白板所用的時區，不要直接傳入 GitHub 的 UTC 時間。
+`--latest-comment-date` 也接受 `YYYY-MM-DDTHH:MM` 的寫法。GitHub 的 UTC 時間要先換算成白板所用的時區；結尾帶 `Z` 或時區偏移時，檢查以 `HANDOFF-STALE` 不通過。
 
 最新留言比白板新時，以 `HANDOFF-STALE` 失敗：代理必須先依最新留言更新白板，並向決策者確認後才能繼續。不加 `--gate handoff` 而只加 `--handoff` 時，白板檢查會跟著其他閘門一起執行。
 
@@ -140,9 +135,6 @@ python3 pm-gate/bin/pm_gate.py --repo . --gate handoff --handoff ticket.md --lat
 project: demo
 ssot_dirs:
   - docs
-skills:
-  packs: []
-  extra: .agents/skills
 gates:
   agents_max_lines: 150       # AGENTS.md 行數上限，預設 150
   forbid_scratch: true
@@ -160,11 +152,9 @@ gates:
     - vendor/*
 ```
 
-`skills.packs` 可以省略或寫 `[]`。本專案不附技能包，列出找不到的名稱會以 `SKILL-PACK-MISSING` 失敗。共用技能請從 Home Repo 安裝，專案自己的技能用 `skills.extra` 指定。
-
 `gates.local_path_ignore_globs` 是檔案樣式的清單，比對從專案根目錄起算的相對路徑，`*` 也會比對到子目錄。符合的檔案不檢查本機使用者路徑，暫存檔與文件連結仍照常檢查。檔名以 `.min.js` 或 `.min.mjs` 結尾的壓縮檔自動略過，不用列出。
 
-閘門 2 檢查失效連結時，自動略過專案根目錄下的 `.claude/skills/` 與 `.agents/skills/`。這兩處放安裝進來的第三方技能，專案不應該為了通過檢查去修改它們。本機使用者路徑仍照常檢查。
+閘門 2 檢查失效連結時，自動略過專案根目錄下的 `.claude/skills/` 與 `.agents/skills/`。這兩處放別人裝的工具，專案不應該為了通過檢查去修改它們。本機使用者路徑仍照常檢查。
 
 檔案樣式含萬用字元時，固定資料夾底下的 `README.md` 是該資料夾的說明，不算規格或交付檔。例如 `docs/specs/**/*.md` 略過 `docs/specs/README.md`，但仍檢查 `docs/specs/checkout/README.md`。
 
@@ -206,7 +196,7 @@ python3 pm-gate/bin/weekly_audit.py --input /tmp/gate-log.jsonl
 
 ### 第一步：fetch_gate_logs.py
 
-這支工具找出名稱以 `pm-gate-events-` 或 `pm-handoff-events-` 開頭的執行附件，下載後合併成一個 JSONL 檔。完全相同的行只留一行。
+這支工具找出名稱以 `pm-gate-events-` 或 `pm-handoff-events-` 開頭的執行附件，下載後合併成一個 JSONL 檔。每個附件只讀一次，內容相同的紀錄全部保留。
 
 | 參數 | 說明 |
 | --- | --- |
@@ -310,7 +300,7 @@ python3 pm-gate/bin/init_project.py --target ../my-app --project my-app --pm-cor
 | 兩份流程檔的版本編號：`.github/workflows/pm-gate.yml` 與 `.github/workflows/pm-handoff-gate.yml` | 把 `ref` 換成 v4.2 的 40 碼提交雜湊 | 專案繼續使用舊版檢查 |
 | 交接白板流程檔 `.github/workflows/pm-handoff-gate.yml` 的全部內容 | 用 `pm-gate/ci/handoff-workflow-template.yml` 整份取代。專案改過 `BOARD_TIMEZONE` 時，取代後再改回來 | 留言時間只有日期，分鐘比對不會作用，也不會顯示錯誤 |
 | `.github/ISSUE_TEMPLATE/` 內的議題範本 | 把狀態行的 `YYYY-MM-DD` 改成 `YYYY-MM-DD HH:MM` | 新議題的白板只有日期，同一天稍晚的留言不算過期 |
-| `project.yaml` 的 `skills.packs` | 刪除已移除的技能包名稱，例如 `diagram-design`。清單空了就寫 `[]` | PR 檢查以 `SKILL-PACK-MISSING` 失敗 |
+| `project.yaml` 的 `skills` 設定 | 刪除整段 `skills` | PR 檢查以 `CFG-REMOVED-SKILLS` 失敗 |
 
 沒有使用交接白板流程的專案，略過該流程檔的兩項修改。
 
@@ -350,14 +340,17 @@ bin/gh_safe.sh <owner/repo> -- <指令...>
 
 ### 擋下帳號不符的 git push
 
-`gh_safe.sh` 只保護經過它執行的指令。要保護直接輸入的 `git push`，在各專案的 `.githooks/pre-push` 呼叫包裝指令：
+`gh_safe.sh` 只保護經過它執行的指令。要保護直接輸入的 `git push`，先在專案內執行 `git config --get core.hooksPath`，查看既有的掛鉤資料夾：
+
+- 有輸出：把下列呼叫加進該資料夾的 `pre-push`，不要改 `core.hooksPath`，否則原有的掛鉤會失效。
+- 沒有輸出：建立 `.githooks/pre-push`，內容如下。
 
 ```bash
 #!/usr/bin/env bash
 /path/to/pm-core/bin/git_pre_push_guard.sh "$@" || exit $?
 ```
 
-再執行 `chmod +x .githooks/pre-push` 與 `git config core.hooksPath .githooks`。
+執行 `chmod +x` 讓 `pre-push` 可以執行。使用 `.githooks` 時，再執行 `git config core.hooksPath .githooks`。這項設定存在本機，不會跟著版本控制走，每份新的複製（clone）都要設定一次。
 
 `check-push` 認得 HTTPS、SSH、`git@github.com:owner/repo` 三種寫法，也會解析 `~/.ssh/config` 的主機別名。帳號規則與 `check` 相同，不符就以結束碼 3 拒絕。其他主機與本機資料夾不檢查。
 
@@ -375,7 +368,10 @@ bin/gh_safe.sh <owner/repo> -- <指令...>
 
 已知限制：這項防護是本機的推送前掛鉤。推送時加 `--no-verify` 會略過它，雲端不會補做這項檢查。
 
-檢查的是 gh 目前登入的帳號。使用 SSH 金鑰推送時，實際身分由金鑰決定，這項檢查無法看到。
+檢查的是 gh 目前登入的帳號。下列情況的實際推送身分，這項檢查無法看到：
+
+- 使用 SSH 金鑰推送。實際身分由金鑰決定。
+- git 的憑證來自系統鑰匙圈，而不是 gh。實際身分由鑰匙圈內的憑證決定。
 
 ## 測試
 

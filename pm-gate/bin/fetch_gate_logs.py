@@ -2,7 +2,7 @@
 """Download the gate logs that CI kept as artifacts, for weekly_audit.py (Python 3 stdlib only, plus the gh CLI).
 
 Finds every artifact named pm-gate-events-* or pm-handoff-events-* created in the period, and merges their lines
-into one JSONL file. Identical lines are kept once. Expired artifacts are skipped and counted.
+into one JSONL file. Expired artifacts are skipped and counted.
 
 Usage:
   fetch_gate_logs.py --repo OWNER/NAME [--days 35] --out FILE.jsonl
@@ -21,6 +21,7 @@ import re
 import subprocess
 import sys
 import zipfile
+import zlib
 from pathlib import Path
 
 PREFIXES = ("pm-gate-events-", "pm-handoff-events-")
@@ -84,7 +85,7 @@ def read_lines(repo: str, artifact: dict) -> list[str]:
             text = "\n".join(z.read(n).decode("utf-8", "replace") for n in z.namelist() if n.endswith(".jsonl"))
     except FetchError as exc:
         raise FetchError(f"下載附件 {artifact['name']} 失敗。{exc}")
-    except (zipfile.BadZipFile, RuntimeError, NotImplementedError):
+    except (zipfile.BadZipFile, zlib.error, RuntimeError, NotImplementedError):
         raise FetchError(f"附件 {artifact['name']} 的壓縮檔損壞，無法讀取。")
     return [line for line in (raw.strip() for raw in text.split("\n")) if line]
 
@@ -114,10 +115,9 @@ def main(argv: list[str] | None = None) -> int:
                 fetched += 1
             except ArtifactExpired:
                 expired += 1
-        unique = list(dict.fromkeys(lines))
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text("".join(line + "\n" for line in unique), encoding="utf-8")
+        out.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
     except FetchError as exc:
         print(f"無法取得檢查紀錄：{exc}", file=sys.stderr)
         return 2
@@ -125,10 +125,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"無法寫入 {args.out}：{exc.strerror}", file=sys.stderr)
         return 2
 
-    if not unique:
+    if not lines:
         print(f"最近 {args.days} 天沒有紀錄。")
-    print(f"寫入 {len(unique)} 筆紀錄到 {args.out}。讀取附件 {fetched} 個，略過過期附件 {expired} 個，"
-          f"去除重複 {len(lines) - len(unique)} 行。")
+    print(f"寫入 {len(lines)} 筆紀錄到 {args.out}。讀取附件 {fetched} 個，略過過期附件 {expired} 個。")
     return 0
 
 

@@ -32,10 +32,10 @@
 
 ## 風險分級
 
-| 風險分級 | 意思 | 開工條件 |
-| --- | --- | --- |
-| `feasibility` | 做不做得出來 | 不需要決策者核准 |
-| `usability-routine` | 沿用既有操作方式 | 不需要決策者核准 |
-| `usability-new-flow` | 全新的操作流程 | 決策者核准，並附外部基準 |
-| `value` | 使用者要不要這個東西 | 決策者核准，並附外部基準 |
-| `viability-irreversible` | 對營運有不可逆的影響 | 決策者核准，並附外部基準 |
+下列五個值選一個，意思與放行條件見 [pm-core 工作流程](https://github.com/champagne5722/pm-core/blob/main/docs/workflow.md)：
+
+- `feasibility`
+- `usability-routine`
+- `usability-new-flow`
+- `value`
+- `viability-irreversible`

@@ -1,6 +1,5 @@
 """CLI contract (backward-compatible aliases, end-to-end CI command, event log) and core guardrails."""
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -65,7 +64,7 @@ class TestGateAliases(CliCase):
         self.write("project.yaml", "project: demo\n")
         code, out = run_gate("--repo", self.repo, "--config", self.repo / "project.yaml", "--gate", "all", "--ci", "--fail-on-broken-links")
         self.assertEqual(code, 0, out)
-        for key in ("config_findings", "skills", "gate_a", "gate_b", "gate_c", "ci_findings", "ok"):
+        for key in ("config_findings", "gate_a", "gate_b", "gate_c", "ci_findings", "ok"):
             self.assertIn(key, out)
 
     def test_config_is_optional_and_missing_explicit_config_fails_cleanly(self):
@@ -212,78 +211,47 @@ class TestCiWorkflowSafety(unittest.TestCase):
 
 
 class TestZeroLockInAndZeroLeak(unittest.TestCase):
-    SOURCES = ["pm-gate/bin/pm_gate.py", "pm-gate/bin/weekly_audit.py", "pm-gate/skills/pm-core/SKILL.md", "pm-gate/ci/caller-workflow-template.yml",
+    SOURCES = ["pm-gate/bin/pm_gate.py", "pm-gate/bin/weekly_audit.py", "docs/workflow.md", "pm-gate/ci/caller-workflow-template.yml",
                "pm-gate/ci/handoff-workflow-template.yml", "pm-gate/bin/init_project.py"]
 
-    def test_no_framework_or_pack_names_in_gates_skill_or_template(self):
+    def test_no_framework_or_pack_names_in_gates_docs_or_template(self):
         for rel in self.SOURCES:
             text = (ROOT / rel).read_text(encoding="utf-8").lower()
             for forbidden in ("matt", "pocock", "pstack", "grill-me", "diagram-design", "known_packs"):
                 self.assertNotIn(forbidden, text, f"{forbidden} leaked into {rel}")
 
-    def test_unseen_pack_plugs_in_with_zero_core_edits(self):
-        with tempfile.TemporaryDirectory() as packs, tempfile.TemporaryDirectory() as repo:
-            d = Path(packs) / "brand-new-pack" / "skills" / "unslop"
-            d.mkdir(parents=True)
-            (d / "SKILL.md").write_text("# Unslop Skill\n\nCut AI tells from writing with concrete rules and verifiable checks so it is never a 1-line stub.\n", encoding="utf-8")
-            res = pm_gate.resolve_skills(Path(repo), {"skills": {"packs": ["brand-new-pack"], "extra": ""}}, packs_dir=Path(packs))
-            self.assertTrue(res["ok"])
-            self.assertEqual(res["pack_skill_count"], 1)
+    def test_shipped_files_are_not_bound_to_any_skill(self):
+        # The only mentions left explain the skipped third-party folders and the removed setting.
+        allowed = re.compile(r"\.claude/skills/|\.agents/skills/|installed skills|third-party skills|CFG-REMOVED-SKILLS|`skills`|cfg\.pop\(")
+        rels = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-co", "--exclude-standard"], capture_output=True, text=True, check=True).stdout.split()
+        found = [f"{rel}: {line.strip()}" for rel in rels if not rel.startswith("tests/") and (ROOT / rel).is_file()
+                 for line in [rel, *(ROOT / rel).read_text(encoding="utf-8").splitlines()]
+                 if re.search("skill|技能", line, re.I) and not allowed.search(line)]
+        self.assertEqual(found, [])
 
-    def test_pack_resolution_isolation_overrides_and_missing_packs(self):
-        with tempfile.TemporaryDirectory() as packs, tempfile.TemporaryDirectory() as td:
-            for sk in ("charts", "pages"):
-                d = Path(packs) / "visual-pack" / "skills" / sk
-                d.mkdir(parents=True)
-                (d / "SKILL.md").write_text("# Real Skill\n\nThis is a real cross-platform skill body with enough content to pass the non-stub length check.\n", encoding="utf-8")
-            stub = Path(packs) / "stub-pack" / "skills" / "empty"
-            stub.mkdir(parents=True)
-            (stub / "SKILL.md").write_text("# stub\n", encoding="utf-8")
-            repo = init_repo(td)
-            for sk in ("pages", "backoffice-ui"):
-                (repo / ".agents" / "skills" / sk).mkdir(parents=True)
-            cfg = pm_gate.parse_simple_yaml("skills:\n  packs:\n    - visual-pack\n  extra: .agents/skills\n")
-            res = pm_gate.resolve_skills(repo, cfg, packs_dir=Path(packs))
-            self.assertTrue(res["ok"], res)
-            self.assertEqual((res["pack_skill_count"], res["extra"]), (2, ["backoffice-ui", "pages"]))
-            self.assertEqual(res["overrides"], [{"skill": "pages", "overrides_pack": "visual-pack"}])
-            self.assertIn("SKILL-PACK-MISSING", ids(pm_gate.resolve_skills(repo, {"skills": {"packs": ["unknown-vendor"]}}, packs_dir=Path(packs))["errors"]))
-            self.assertIn("SKILL-STUB-FORBIDDEN", ids(pm_gate.resolve_skills(repo, {"skills": {"packs": ["stub-pack"]}}, packs_dir=Path(packs))["errors"]))
-
-    def test_removed_vendor_pack_stays_removed(self):
-        removed = "matt" + "-pocock"
-        self.assertFalse((ROOT / "pm-gate" / "packs" / removed).exists())
-        res = pm_gate.resolve_skills(ROOT, {"skills": {"packs": [removed]}})
-        self.assertIn("SKILL-PACK-MISSING", ids(res["errors"]))
-
-    def test_core_ships_no_skill_pack(self):
-        # Shared skills live only in the user's Home Repo; a missing or empty packs folder is normal.
-        packs = ROOT / "pm-gate" / "packs"
-        self.assertEqual([p.name for p in packs.iterdir() if p.is_dir()] if packs.is_dir() else [], [])
-        self.assertEqual([p for p in ROOT.rglob("SKILL.md") if ".git" not in p.parts], [ROOT / "pm-gate/skills/pm-core/SKILL.md"])
-
-    def test_empty_or_omitted_packs_are_valid_without_a_packs_folder(self):
+    def test_installed_skills_never_change_the_result(self):
         with tempfile.TemporaryDirectory() as td:
-            empty = Path(td) / "empty"
-            empty.mkdir()
-            for pdir in (None, empty, Path(td) / "missing"):
-                for cfg in ({"skills": {"packs": []}}, {"skills": {"extra": ""}}, {}):
-                    res = pm_gate.resolve_skills(Path(td), cfg, packs_dir=pdir)
-                    self.assertEqual((res["ok"], res["errors"], res["pack_skill_count"]), (True, [], 0), (pdir, cfg))
+            repo = init_repo(td)
+            spec = make_spec(repo, guardrail="")
+            before = run_gate("--repo", repo, "--gate", "all", "--spec", spec)
+            (repo / ".claude/skills/any").mkdir(parents=True)
+            (repo / ".claude/skills/any/SKILL.md").write_text("# any\n[x](missing.md)\n", encoding="utf-8")
+            self.assertEqual(run_gate("--repo", repo, "--gate", "all", "--spec", spec), before)
+            self.assertEqual(before[0], 1)
 
     def test_scripts_are_stdlib_only(self):
         stdlib = {"__future__", "argparse", "collections", "datetime", "fnmatch", "hashlib", "html", "io", "json", "os", "pathlib", "re",
-                  "subprocess", "sys", "typing", "urllib", "zipfile", "zoneinfo"} | {p.stem for p in BIN.glob("*.py")}
+                  "subprocess", "sys", "typing", "urllib", "zipfile", "zlib", "zoneinfo"} | {p.stem for p in BIN.glob("*.py")}
         for script in sorted(BIN.glob("*.py")):
             mods = set(re.findall(r"^(?:from|import)\s+([a-zA-Z_]+)", script.read_text(encoding="utf-8"), re.M))
             self.assertLessEqual(mods, stdlib, script.name)
 
     def test_no_emoji_and_no_personal_handles_in_shipped_files(self):
         emoji = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F]")
-        for p in [ROOT / "README.md", TEMPLATE, *sorted(BIN.glob("*.py")), ROOT / "pm-gate/skills/pm-core/SKILL.md"]:
+        for p in [ROOT / "README.md", ROOT / "docs/workflow.md", TEMPLATE, *sorted(BIN.glob("*.py")), Path(__file__)]:
             text = p.read_text(encoding="utf-8")
             self.assertIsNone(emoji.search(text), p.name)
-            self.assertNotIn("/users/miles", text.lower(), p.name)
+            self.assertNotRegex(text, r"(?i)/(?:users|home)/[a-z]", p.name)
 
     def test_readme_states_the_role_and_documents_every_cli(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
@@ -292,32 +260,26 @@ class TestZeroLockInAndZeroLeak(unittest.TestCase):
                        "check-push", "git_pre_push_guard.sh", "fetch_gate_logs.py", "--no-verify", "init_project.py", "--diff-files", "--pr-body", "--pr-comments", "--summary-md", "require_pr_spec", "require_pr_review"):
             self.assertIn(needle, readme)
 
+    def test_readme_push_guard_states_keychain_limit_and_hook_setup(self):
+        section = (ROOT / "README.md").read_text(encoding="utf-8").split("### 擋下帳號不符的 git push", 1)[-1].split("\n## ", 1)[0]
+        for needle in ("系統鑰匙圈", "git config --get core.hooksPath", "每份新的複製"):
+            self.assertIn(needle, section)
+
     def test_readme_upgrade_section_names_all_four_changes(self):
         section = (ROOT / "README.md").read_text(encoding="utf-8").split("### 升級到 v4.2", 1)[-1].split("\n## ", 1)[0]
         for needle in ("pm-gate.yml", "pm-handoff-gate.yml", "handoff-workflow-template.yml", ".github/ISSUE_TEMPLATE/", "YYYY-MM-DD HH:MM",
-                       "skills.packs", "SKILL-PACK-MISSING", "不會顯示錯誤"):
+                       "`skills`", "CFG-REMOVED-SKILLS", "不會顯示錯誤"):
             self.assertIn(needle, section)
 
-    def test_skill_covers_v4_topics(self):
-        skill = (ROOT / "pm-gate/skills/pm-core/SKILL.md").read_text(encoding="utf-8")
-        for needle in ("P1", "P2", "P3", "三角失效", "外部", *pm_gate.RISK_TIERS, "事前驗屍", "盲審", "每週"):
-            self.assertIn(needle, skill)
-        self.assertGreaterEqual(len(skill.strip()), 80)
-
-
-class TestBootstrapSkill(unittest.TestCase):
-    def test_blank_cloud_env_never_silently_pretends(self):
-        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as repo:
-            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": home, "GH_CONFIG_DIR": str(Path(home) / "empty-gh")}
-            cmd = ["python3", str(BIN / "bootstrap_skill.py"), "--repo", repo, "--ref", "v1"]
-            boot = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30, check=False)
-            data = json.loads(boot.stdout)
-            self.assertIn(data["mode"], ("public-core", "offline-floor"))
-            self.assertEqual(data["floor_active"], data["mode"] == "offline-floor")
-
-            env["PM_PLAYBOOK_DIR"] = str(ROOT / "pm-gate")
-            boot = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30, check=False)
-            self.assertEqual((boot.returncode, json.loads(boot.stdout)["mode"]), (0, "pinned-core"))
+    def test_workflow_doc_is_the_only_copy_of_the_rules(self):
+        doc = (ROOT / "docs/workflow.md").read_text(encoding="utf-8")
+        for needle in ("P1", "P2", "P3", "三角失效", "外部", *pm_gate.RISK_TIERS, "事前驗屍", "盲審", "每週", "關卡 1", "關卡 2", "關卡 3", "關卡 4"):
+            self.assertIn(needle, doc)
+        self.assertFalse(doc.startswith("---"), "a plain document has no tool-specific header")
+        for rel in ("README.md", "starter-template/AGENTS.md", "starter-template/README.md", "starter-template/docs/specs/README.md"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("docs/workflow.md", text, rel)
+            self.assertNotRegex(text, r"(?m)^\| `(?:feasibility|value)`", f"{rel} repeats the risk table")
 
 
 if __name__ == "__main__":

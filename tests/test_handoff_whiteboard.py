@@ -113,7 +113,7 @@ class TestMinutePrecision(HandoffCase):
     AT = "狀態：AI 可自動執行 2026-12-27 14:05"
 
     def test_same_day_newer_comment_is_stale_and_shows_both_values(self):
-        for latest in ("2026-12-27 14:20", "2026-12-27T14:20", "2026-12-27T14:20:33+08:00", "2026-12-27 14:06"):
+        for latest in ("2026-12-27 14:20", "2026-12-27T14:20", "2026-12-27T14:20:33", "2026-12-27 14:06"):
             found = self.check(board(status=self.AT), latest=latest)
             self.assertEqual(ids(found), {"HANDOFF-STALE"}, latest)
             self.assertIn("2026-12-27 14:05", found[0])
@@ -122,6 +122,18 @@ class TestMinutePrecision(HandoffCase):
     def test_same_minute_or_older_comment_is_fresh(self):
         for latest in ("2026-12-27 14:05", "2026-12-27T14:05:59", "2026-12-27 09:00", "2026-12-26 23:59"):
             self.assertEqual(self.check(board(status=self.AT), latest=latest), [], latest)
+
+    def test_comment_time_with_a_timezone_is_refused_with_a_hint(self):
+        for latest in ("2026-12-27T06:20:33Z", "2026-12-27T14:20:33+08:00", "2026-12-27 01:00Z", "2026-12-27T01:00-0500"):
+            found = self.check(board(status=self.AT), latest=latest)
+            self.assertEqual(ids(found), {"HANDOFF-STALE"}, latest)
+            self.assertIn("先換算成白板的時區", found[0])
+
+    def test_unread_time_after_the_date_is_a_format_error(self):
+        for tail in ("，14:05", ", 14:05", "（14:05）", " (14:05)", " 下午 2：05", " 14:055", " 14 時 05 分"):
+            found = self.check(board(status=f"狀態：待評估 2026-12-27{tail}"), latest="2026-12-27 14:00")
+            self.assertEqual(ids(found), {"HANDOFF-BAD-STATUS"}, tail)
+        self.assertEqual(self.check(board(status="狀態：待評估 2026-12-27，第 2 版")), [])
 
     def test_whiteboard_accepts_iso_and_bracketed_time(self):
         for status in ("狀態：待評估 2026-12-27T14:05", "狀態：待評估（2026-12-27 14:05）", "狀態：待評估 2026-12-27T14:05:00+08:00"):
@@ -151,7 +163,8 @@ class TestMinutePrecision(HandoffCase):
     def test_workflows_send_minutes_and_issue_template_asks_for_them(self):
         for rel in ("pm-gate/ci/handoff-workflow-template.yml", "starter-template/.github/workflows/pm-handoff-gate.yml"):
             text = (ROOT / rel).read_text(encoding="utf-8")
-            for needle in ("'en-CA'", "'en-GB'", "hour: '2-digit', minute: '2-digit', hour12: false", "BOARD_TIMEZONE: Asia/Taipei"):
+            for needle in ("'en-CA'", "'en-GB'", "hour: '2-digit', minute: '2-digit', hour12: false", "BOARD_TIMEZONE: Asia/Taipei",
+                           "`${day(new Date(latest))} ${clock(new Date(latest))}`", "core.setOutput('latest_comment_date', stamp)"):
                 self.assertIn(needle, text, rel)
         self.assertIn("狀態：待評估 YYYY-MM-DD HH:MM\n", (ROOT / "starter-template/.github/ISSUE_TEMPLATE/work-item.md").read_text(encoding="utf-8"))
 
