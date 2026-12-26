@@ -1,4 +1,4 @@
-"""Gate 3: independent cross-model blind review, evidence reconciliation, PM-report diagram."""
+"""Gate 3 on delivery files and PM reports: evidence reconciliation, closing record, diagram. The review itself belongs to the PR."""
 import re
 import tempfile
 import unittest
@@ -21,16 +21,12 @@ EVIDENCE_MD = """
 SENIOR = "\n資深產品經理會多看的一點：舊客折扣用完後的回訪率。\n"
 
 
-def delivery_md(builder="model-alpha-1", reviewer="model-beta-2", evidence=EVIDENCE_MD, body="本次交付結帳流程調整。", closing=CLOSING):
-    head = "# 交付報告\n\n"
-    head += f"- 建置者：{builder}\n" if builder is not None else ""
-    head += f"- 獨立盲審者：{reviewer}\n" if reviewer is not None else ""
-    return head + "\n" + body + "\n" + evidence + closing
+def delivery_md(evidence=EVIDENCE_MD, body="本次交付結帳流程調整。", closing=CLOSING):
+    return "# 交付報告\n\n" + body + "\n" + evidence + closing
 
 
-def pm_html(builder="model-alpha-1", reviewer="model-beta-2", svg=True, body="<p>結帳步驟由 5 步減為 3 步。</p>", evidence=True, senior="舊客折扣用完後，回訪率會不會掉回原點。"):
+def pm_html(svg=True, body="<p>結帳步驟由 5 步減為 3 步。</p>", evidence=True, senior="舊客折扣用完後，回訪率會不會掉回原點。"):
     parts = ["<html><head></head><body>", "<h1>結帳流程調整成果</h1>"]
-    parts.append(f"<p>建置者：{builder}</p><p>獨立盲審者：{reviewer}</p>")
     parts.append(body)
     if senior is not None:
         parts.append(f"<p>資深產品經理會多看的一點：{senior}</p>")
@@ -62,39 +58,21 @@ class Gate3Case(unittest.TestCase):
         return ids(pm_gate.check_gate_c(p, is_pm_report=True))
 
 
-class TestBlindReviewAttestation(Gate3Case):
-    def test_distinct_reviewer_with_evidence_table_passes(self):
-        self.assertEqual(self.delivery(delivery_md()), set())
+class TestDeliveryFile(Gate3Case):
+    def test_a_file_is_not_a_source_of_the_review(self):
+        for names in ("", "- 建置者：model-alpha-1\n- 獨立盲審者：model-alpha-1\n"):
+            self.assertEqual(self.delivery(names + delivery_md()), set(), names)
 
-    def test_same_builder_and_reviewer_rejected(self):
-        self.assertEqual(self.delivery(delivery_md(reviewer="model-alpha-1")), {"GATE-C-SELF-REVIEW"})
-
-    def test_self_review_disguised_by_formatting_rejected(self):
-        for disguise in ("Model Alpha 1", "MODEL_ALPHA_1", "model-alpha-1（第二次對話）", "model-alpha-1 (fresh session)"):
-            self.assertEqual(self.delivery(delivery_md(reviewer=disguise)), {"GATE-C-SELF-REVIEW"}, disguise)
-
-    def test_missing_or_placeholder_reviewer_rejected(self):
-        for reviewer in (None, "待定", "N/A", ""):
-            self.assertEqual(self.delivery(delivery_md(reviewer=reviewer)), {"GATE-C-NO-BLIND-REVIEW"}, reviewer)
-
-    def test_a_blank_builder_never_borrows_the_reviewer_line(self):
-        self.assertEqual(self.delivery(delivery_md(builder="")), {"GATE-C-NO-BLIND-REVIEW"})
-
-    def test_missing_builder_rejected(self):
-        self.assertEqual(self.delivery(delivery_md(builder=None)), {"GATE-C-NO-BLIND-REVIEW"})
-
-    def test_english_labels_and_html_meta_accepted(self):
-        text = ("# Delivery\n\nBuilt by: model-alpha-1\nReviewed by: model-beta-2\n\n## Evidence\n- Checkout flow verified against 28 sample orders\n\nGaps: none\n\n"
+    def test_english_labels_and_html_accepted(self):
+        text = ("# Delivery\n\n## Evidence\n- Checkout flow verified against 28 sample orders\n\nGaps: none\n\n"
                 "Confusion count: 0\nUser-caught count: 1\nIntervention rounds: 2\nUnclear points: 0\nBusiness chain: revenue comes from returning buyers\n")
         self.assertEqual(self.delivery(text), set())
-        meta = (
-            '<html><head><meta name="builder" content="model-alpha-1"><meta name="reviewer" content="model-beta-2"></head><body>'
-            "<h2>證據</h2><ul><li>28 筆樣本訂單逐筆比對通過</li></ul><p>缺口：無</p>"
+        page = (
+            "<html><body><h2>證據</h2><ul><li>28 筆樣本訂單逐筆比對通過</li></ul><p>缺口：無</p>"
             "<table><tr><td>看不懂次數</td><td>0</td></tr><tr><td>親自抓漏次數</td><td>0</td></tr><tr><td>介入回合數</td><td>1</td></tr>"
             "<tr><td>沒講清楚的卡點數</td><td>0</td></tr></table><h2>商業回推鏈</h2><p>營收來自回訪客戶，所以先減步驟</p></body></html>"
         )
-        self.assertEqual(self.delivery(meta, "d.html"), set())
-        self.assertEqual(self.delivery(meta.replace("model-beta-2", "model-alpha-1"), "d.html"), {"GATE-C-SELF-REVIEW"})
+        self.assertEqual(self.delivery(page, "d.html"), set())
 
 
 class TestEvidenceReconciliation(Gate3Case):
@@ -143,7 +121,7 @@ class TestPmReportOnlyChecks(Gate3Case):
 
     def test_legacy_bad_pm_html_still_caught(self):
         found = self.report("<html><body><p>已幫你跑完 webhook 跟 smoke test，JSON 沒錯。</p></body></html>")
-        self.assertLessEqual({"GATE-C-NO-DIAGRAM", "GATE-C-NO-BLIND-REVIEW", "GATE-C-NO-EVIDENCE"}, found)
+        self.assertLessEqual({"GATE-C-NO-DIAGRAM", "GATE-C-NO-EVIDENCE"}, found)
 
     def test_markdown_pm_report_needs_no_svg(self):
         self.assertEqual(self.report(delivery_md(body=SENIOR), "report.md"), set())

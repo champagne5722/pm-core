@@ -9,14 +9,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import BIN, CLOSING, EXTERNAL_SECTION, REAL_HOME, ROOT, ids, init_repo, make_spec, run_cli, run_gate, spec_text
+from helpers import BIN, CLOSING, EXTERNAL_SECTION, REAL_HOME, ROOT, ids, init_repo, make_spec, review, reviews_json, run_cli, run_gate, spec_text
 
 import pm_gate
 import weekly_audit
 
 TEMPLATE = ROOT / "pm-gate" / "ci" / "caller-workflow-template.yml"
 GOOD_DELIVERY = (
-    "# 交付報告\n\n- 建置者：model-alpha-1\n- 獨立盲審者：model-beta-2\n\n"
+    "# 交付報告\n\n"
     "## 證據對照\n\n| 完成聲明 | 證據 | 缺口 |\n| --- | --- | --- |\n| 步驟減為 3 步 | 測試紀錄第 12 筆 | 無 |\n" + CLOSING
 )
 
@@ -50,7 +50,7 @@ class TestGateAliases(CliCase):
 
     def test_each_alias_fails_on_its_own_violation_only(self):
         self.write("project.yaml", "project: demo\ngates:\n  delivery_globs:\n    - deliveries/*.md\n")
-        self.write("deliveries/d1.md", GOOD_DELIVERY.replace("model-beta-2", "model-alpha-1"))
+        self.write("deliveries/d1.md", GOOD_DELIVERY.replace("缺口", "備註"))
         self.write("notes.md", f"at {REAL_HOME}\n")
         self.write("GLOSSARY.md", "# 術語表\n")
         bad_spec = self.write("spec.md", spec_text(tier="value"))
@@ -59,7 +59,7 @@ class TestGateAliases(CliCase):
         self.assertEqual((code, ids(out["gate_b"]["findings"])), (1, {"GATE-B-LOCAL-PATH"}))
         self.assertNotIn("gate_c", out)
         code, out = run_gate("--repo", self.repo, "--gate", "c")
-        self.assertEqual((code, ids(out["gate_c"])), (1, {"GATE-C-SELF-REVIEW"}))
+        self.assertEqual((code, ids(out["gate_c"])), (1, {"GATE-C-NO-GAP-STATEMENT"}))
         self.assertNotIn("gate_b", out)
 
     def test_gate_all_runs_everything_and_pre_v4_flags_are_accepted(self):
@@ -119,7 +119,7 @@ class TestEndToEndCiCommand(CliCase):
         proc = subprocess.run(cmd, cwd=self.repo, capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 1)
         found = ids(json.loads(proc.stdout)["gate_c"])
-        self.assertLessEqual({"GATE-C-NO-DIAGRAM", "GATE-C-NO-BLIND-REVIEW", "GATE-C-NO-EVIDENCE", "GATE-C-NO-SENIOR-NOTE"}, found)
+        self.assertLessEqual({"GATE-C-NO-DIAGRAM", "GATE-C-NO-EVIDENCE", "GATE-C-NO-SENIOR-NOTE"}, found)
 
 
 class TestEventLog(CliCase):
@@ -127,7 +127,7 @@ class TestEventLog(CliCase):
         log = self.repo.parent / (self.repo.name + "-log") / "gate.jsonl"
         self.addCleanup(shutil.rmtree, log.parent, True)
         self.write("project.yaml", "project: demo\ngates:\n  delivery_globs:\n    - deliveries/*.md\n")
-        self.write("deliveries/d1.md", GOOD_DELIVERY.replace("model-beta-2", "model-alpha-1"))
+        self.write("deliveries/d1.md", GOOD_DELIVERY.replace("缺口", "備註"))
         spec = make_spec(self.repo, tier="value", approval="產品負責人，2026-12-20", external=EXTERNAL_SECTION, guardrail="")
         code, _ = run_gate("--repo", self.repo, "--gate", "all", "--spec", spec, "--log-jsonl", log)
         self.assertEqual(code, 1)
@@ -135,13 +135,13 @@ class TestEventLog(CliCase):
         by_id = {r["check_id"]: r for r in rows if "check_id" in r}
         gate_checks = {cid for cid, (gate, _cat) in pm_gate.CHECKS.items() if gate in ("1", "2", "3")}
         self.assertEqual(set(by_id), gate_checks, "every registered check of an executed gate logs catch or pass")
-        self.assertEqual({cid for cid, r in by_id.items() if r["result"] == "catch"}, {"GATE-A-P1-NO-GUARDRAIL", "GATE-C-SELF-REVIEW"})
+        self.assertEqual({cid for cid, r in by_id.items() if r["result"] == "catch"}, {"GATE-A-P1-NO-GUARDRAIL", "GATE-C-NO-GAP-STATEMENT"})
         self.assertEqual(by_id["GATE-A-P1-NO-GUARDRAIL"]["category"], "P1")
         spec_rows = [r for r in rows if r.get("event") == "spec"]
         self.assertEqual([(r["risk_tier"], r["escalated"]) for r in spec_rows], [("value", True)])
 
         self.assertEqual([{k: v for k, v in r.items() if k != "ts"} for r in rows if r.get("event") == "delivery"], [
-            {"project": "demo", "gate": "3", "event": "delivery", "delivery": "deliveries/d1.md", "builder": "model-alpha-1", "reviewer": "model-alpha-1",
+            {"project": "demo", "gate": "3", "event": "delivery", "delivery": "deliveries/d1.md", "builder": "", "reviewer": "",
              "confusion_count": 1, "user_caught_count": 0, "intervention_rounds": 2, "unclear_points": 0}])
 
         p = run_cli("weekly_audit.py", "--input", log, "--json")
@@ -153,10 +153,10 @@ class TestEventLog(CliCase):
     def test_pr_text_logs_the_closing_record_with_a_key_per_pr(self):
         self.write("project.yaml", "project: demo\ngates:\n  require_pr_review: true\n")
         body = self.write("in/body.md", "- 建置者：Model Alpha 1（主要）\n" + CLOSING.replace("- 介入回合數：2 回合\n", ""))
-        review = self.write("in/review.md", "獨立盲審者：model-beta-2\n")
+        reviews = self.write("in/reviews.json", reviews_json(review()))
         log = self.repo / "out" / "gate.jsonl"
         with mock.patch.dict(os.environ, {"GITHUB_REF": "refs/pull/7/merge"}):
-            run_gate("--repo", self.repo, "--gate", "3", "--pr-body", body, "--pr-comments", review, "--log-jsonl", log)
+            run_gate("--repo", self.repo, "--gate", "3", "--pr-body", body, "--pr-reviews", reviews, "--log-jsonl", log)
         row = next(r for r in map(json.loads, log.read_text(encoding="utf-8").splitlines()) if r.get("event") == "delivery")
         self.assertEqual((row["delivery"], row["builder"], row["reviewer"]), ("refs/pull/7/merge", "Model Alpha 1", "model-beta-2"))
         self.assertEqual((row["confusion_count"], row["intervention_rounds"]), (1, None), "a missing number is null, never zero")
@@ -310,7 +310,7 @@ class TestZeroLockInAndZeroLeak(unittest.TestCase):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertNotIn("封存", readme)
         for needle in ("pm-agent-playbook", "40", "--gate 1", "--gate a", "--gate all", "weekly_audit.py", "gh_account_guard.py", "--log-jsonl",
-                       "check-push", "git_pre_push_guard.sh", "fetch_gate_logs.py", "--no-verify", "init_project.py", "--existing", "--check", "--repos", "--gate 4", "error_log", "--diff-files", "--pr-body", "--pr-comments", "--summary-md", "require_pr_spec", "require_pr_review"):
+                       "check-push", "git_pre_push_guard.sh", "fetch_gate_logs.py", "--no-verify", "init_project.py", "--existing", "--check", "--repos", "--gate 4", "error_log", "--diff-files", "--pr-body", "--pr-reviews", "--summary-md", "require_pr_spec", "require_pr_review"):
             self.assertIn(needle, readme)
 
     def test_workflow_doc_is_the_only_copy_of_the_rules(self):

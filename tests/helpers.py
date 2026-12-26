@@ -59,6 +59,19 @@ TOP_THREE_SECTION = """
 # Everything an escalation tier must add on top of an ordinary spec.
 EXTERNAL_SECTION = EXTERNAL_ONLY + PREMORTEM_SECTION + TOP_THREE_SECTION
 
+HEAD_SHA, OLD_SHA = "a" * 40, "b" * 40
+VERDICT = "獨立盲審者：model-beta-2\n審查結論：通過\n"
+
+
+def review(body=VERDICT, commit=HEAD_SHA, permission="write", state="COMMENTED", at="2026-12-20T10:00:00Z") -> dict:
+    """One formal PR review, in the form the PR workflow writes it."""
+    return {"body": body, "commit_id": commit, "permission": permission, "state": state, "submitted_at": at}
+
+
+def reviews_json(*reviews) -> str:
+    return json.dumps({"head_sha": HEAD_SHA, "reviews": reviews}, ensure_ascii=False)
+
+
 NUMBERS = "- 看不懂次數：1\n- 親自抓漏次數：0\n- 介入回合數：2 回合\n- 沒講清楚的卡點數：0\n"
 CHAIN = "- 商業回推鏈：營收來自回訪客戶，回訪客戶卡在結帳步驟，所以先減步驟\n"
 CLOSING = "\n## 結案紀錄\n\n" + NUMBERS + CHAIN

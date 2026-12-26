@@ -9,15 +9,15 @@ Gate 1 (alias a): Three Ps input completeness of a spec.
     outside practices and one pivot alternative.
 Gate 2 (alias b): project hygiene. Tracked .scratch/, real local user paths, broken markdown links
     (installed skills are skipped), AGENTS.md line limit (default 150), strict project.yaml schema.
-Gate 3 (alias c): delivery artifacts. Independent cross-model blind review attestation, evidence and gap
-    reconciliation, four closing numbers and the business chain; PM reports need the senior PM note, and an
-    inline diagram when they are HTML. Plain wording is judged by the blind reviewer.
+Gate 3 (alias c): delivery artifacts. Evidence and gap reconciliation, four closing numbers and the business chain;
+    PM reports need the senior PM note, and an inline diagram when they are HTML. Plain wording is judged by the
+    blind reviewer.
 Gate 4 (alias d): the project's error log (default docs/error-log.md). Every row is complete, and a category that
     happens again names an existing check file each time. Only the first time may be just recorded.
 Handoff (optional, --handoff): four-line whiteboard at the top of a ticket or handoff note, plus a staleness
     check against the newest comment date. Reads text only; never depends on tracker labels.
-PR layer (optional, --diff-files / --pr-body / --pr-comments): only changed specs and deliveries are checked, plus
-    the lock of every spec that cites a changed file;
+PR layer (optional, --diff-files / --pr-body / --pr-reviews): only changed specs and deliveries are checked, plus
+    the lock of every spec that cites a changed file. A change to the gate settings needs decision-maker approval.
     gates.require_pr_spec / gates.require_pr_review make a spec and an independent review mandatory for the change.
 
 The gates judge outputs only. They know nothing about which method, tool, or agent framework produced them.
@@ -121,6 +121,7 @@ L_INTERNAL = r"內部依據|internal basis"
 L_EXTERNAL = r"外部基準|外部對標|外部背景|外部知識|external benchmark|external p3|outside[- ]in"
 L_BUILDER = r"建置者|製作者|執行者|產出者|builder|built[- ]by|author[- ]model"
 L_REVIEWER = r"盲審者|審查者|獨立審查|獨立盲審|reviewer|reviewed[- ]by|blind[- ]review"
+L_VERDICT = r"(?:獨立)?審查結論|review verdict"
 L_EVIDENCE = r"證據|佐證|驗證結果|evidence|verification"
 L_UNKNOWNS = r"(?<!三大)(?<!3大)(?<!3 大)未知(?:的)?(?:風險|清單|事項|未知)|(?<!three )(?<!top 3 )unknowns?\b"
 L_P3 = r"P3|背景知識|依據|\bbasis\b|" + L_EXTERNAL
@@ -156,6 +157,10 @@ CLAIM_RE = re.compile(r"全部完成|全部通過|全數通過|都沒問題|一�
 YES_RE = re.compile(r"^\W*(?:是(?!否)|(?:yes|true|y)\b)", re.I)
 VERDICT_RE = re.compile(r"^(?:已?通過|已?完成|是|否|yes|no|ok|pass(?:ed)?|approved?|lgtm|done)$", re.I)
 PR_NAME = "PR 說明"
+PASS_RE = re.compile(r"通過|pass(?:ed)?|approved?", re.I)  # the whole verdict, so "不通過" or "修好後通過" is not a pass
+WRITE_PERMISSIONS = ("admin", "write")  # as GitHub reports them; maintain counts as write
+PR_WORKFLOW, HANDOFF_WORKFLOW = ".github/workflows/pm-gate.yml", ".github/workflows/pm-handoff-gate.yml"
+GATE_SETTINGS = ("project.yaml", PR_WORKFLOW, HANDOFF_WORKFLOW)  # a PR that changes these changes its own checks
 ERROR_LOG_DEFAULT = "docs/error-log.md"
 ERROR_LOG_COLUMNS = (("日期", "日期"), ("類別", "類別"), ("觸發條件", "觸發"), ("根本原因", "原因"), ("補了什麼檢查", "檢查"))  # (name, word in the header)
 # A setting or a document does not stop a mistake; a program or a CI workflow can.
@@ -537,6 +542,21 @@ def _escalation_sections(text: str, name: str, tier: str) -> list[str]:
     return findings
 
 
+def _approved(text: str) -> bool:
+    """True when the decision-maker approval names a person and a date, and does not say it was refused or is pending."""
+    approval = field(text, L_APPROVAL)
+    return bool(approval and DATE_RE.search(approval) and len(APPROVAL_WORDS_RE.sub("", approval)) >= 2
+                and not NOT_APPROVED_RE.search(approval) and not REFUSED_RE.search(approval))
+
+
+def check_settings_change(changed: set[str], pr_body: str) -> list[str]:
+    """The PR is checked with its own version of these files, so changing them always needs an approval in the PR text."""
+    touched = [path for path in GATE_SETTINGS if path in changed]
+    if not touched or _approved(_drop_empty_fields(_drop_comments(pr_body))):
+        return []
+    return [f"GATE-A-P2-NO-DECISION-APPROVAL: 本次變更改到把關設定（{'、'.join(touched)}），PR 說明必須寫「決策者核准：核准人，日期」，例如「決策者核准：王小明，2026-12-20」"]
+
+
 def analyze_spec(spec_path: Path, repo: Path, lock_path: Path | None = None, refresh_lock: bool = False) -> dict[str, Any]:
     """Gate 1 on one spec file. Returns findings plus the declared risk tier and whether a decision-maker was involved."""
     if not spec_path.is_file():
@@ -579,10 +599,7 @@ def analyze_spec_text(text: str, name: str, base: Path, repo: Path, lock_path: P
     else:
         tier = tiers[0]
     res["risk_tier"] = tier
-    approval = field(text, L_APPROVAL)
-    approved = bool(approval and DATE_RE.search(approval) and len(APPROVAL_WORDS_RE.sub("", approval)) >= 2
-                    and not NOT_APPROVED_RE.search(approval) and not REFUSED_RE.search(approval))
-    res["escalated"] = approved
+    approved = res["escalated"] = _approved(text)
     override = field(text, L_OVERRIDE)
     core_override = bool(override and YES_RE.match(override))
     if not approved and (tier in ESCALATION_TIERS or core_override):
@@ -746,19 +763,6 @@ def _visible_text(path: Path, raw: str) -> str:
     return html.unescape(re.sub(r"<[^>]+>", " ", t))
 
 
-def _identity(raw: str, visible: str, label: str, meta_names: tuple[str, ...]) -> str:
-    """Builder / reviewer name: visible label first, then <meta name=...>. Compare names with _norm()."""
-    value = field(visible, label, mode="inline") or ""
-    if not value:
-        for name in meta_names:
-            m = re.search(r"<meta\s+name=[\"']" + name + r"[\"']\s+content=[\"']([^\"']*)[\"']", raw, re.I)
-            if m:
-                value = m.group(1)
-                break
-    value = re.sub(r"[（(][^）)]*[）)]", "", value.splitlines()[0] if value else "")
-    return "" if PLACEHOLDER_RE.match(value) else value.strip("*_`| \t")
-
-
 def _norm(identity: str) -> str:
     return re.sub(r"[\W_]+", "", identity.lower())
 
@@ -789,27 +793,25 @@ def _evidence_items(visible: str) -> int:
     return len([l for l in rows if len(l.strip()) >= 8])
 
 
-def analyze_delivery(path: Path, name: str, is_pm_report: bool, is_delivery: bool) -> tuple[list[str], dict[str, Any]]:
-    """Gate 3 on one file: findings, plus the closing record for the event log."""
+def analyze_delivery(path: Path, is_pm_report: bool, is_delivery: bool) -> tuple[list[str], dict[str, int | None]]:
+    """Gate 3 on one file: findings, plus the closing numbers for the event log. The review belongs to the PR, not to a file."""
     raw = _drop_comments(_read(path))
     visible = _drop_empty_fields(_visible_text(path, raw))
-    builder = _identity(raw, visible, L_BUILDER, ("builder", "built-by"))
-    reviewer = _identity(raw, visible, L_REVIEWER, ("reviewer", "reviewed-by", "blind-reviewer"))
-    findings = _delivery_findings(path.name, visible, builder, reviewer, _evidence_items(visible))
+    findings = _proof_findings(path.name, visible)
     if is_pm_report:
         if path.suffix.lower() in (".html", ".htm") and "<svg" not in raw:
             findings.append(f"GATE-C-NO-DIAGRAM: {path.name} 沒有內嵌 SVG 圖")
         if not _filled(_labelled(visible, L_SENIOR_NOTE).values()):
             findings.append(f"GATE-C-NO-SENIOR-NOTE: {path.name} 沒有寫「資深產品經理會多看的一點」")
     closing, record = _closing(path.name, visible)
-    return findings + (closing if is_delivery else []), {"delivery": name, "builder": builder, "reviewer": reviewer, **record}
+    return findings + (closing if is_delivery else []), record
 
 
 def check_gate_c(report_path: Path, is_pm_report: bool, is_delivery: bool = False) -> list[str]:
     """Gate 3. Files that are neither a declared delivery artifact nor a PM report are never flagged."""
     if not (is_pm_report or is_delivery):
         return []
-    return analyze_delivery(report_path, report_path.name, is_pm_report, is_delivery)[0]
+    return analyze_delivery(report_path, is_pm_report, is_delivery)[0]
 
 
 def _closing(name: str, visible: str) -> tuple[list[str], dict[str, int | None]]:
@@ -827,15 +829,10 @@ def _closing(name: str, visible: str) -> tuple[list[str], dict[str, int | None]]
     return ([f"GATE-C-CLOSING-INCOMPLETE: {name} 缺少或未填：{'、'.join(missing)}（次數寫 0 或正整數，沒有發生就寫 0）"] if missing else []), record
 
 
-def _delivery_findings(name: str, visible: str, builder: str, reviewer: str, items: int) -> list[str]:
-    """Blind review, evidence and gap rules shared by delivery files and PR text."""
+def _proof_findings(name: str, visible: str) -> list[str]:
+    """Evidence and gap rules shared by delivery files, PM reports and the PR description."""
     findings: list[str] = []
-    if not _norm(builder) or not _norm(reviewer):
-        findings.append(f"GATE-C-NO-BLIND-REVIEW: {name} 沒有同時寫明建置者與獨立盲審者（各自的模型或人員識別）")
-    elif _norm(builder) == _norm(reviewer):
-        findings.append(f"GATE-C-SELF-REVIEW: {name} 的盲審者與建置者相同，自己審自己不算獨立盲審")
-
-    if items < 1:
+    if _evidence_items(visible) < 1:
         claim = "宣稱完成或全部通過，但" if CLAIM_RE.search(visible) else ""
         findings.append(f"GATE-C-NO-EVIDENCE: {name} {claim}沒有證據對照段落或表格（每項完成聲明要對到一筆證據）")
     if not GAP_RE.search(visible):
@@ -843,19 +840,17 @@ def _delivery_findings(name: str, visible: str, builder: str, reviewer: str, ite
     return findings
 
 
+def _declared(text: str, label: str) -> list[str]:
+    """Every value written after a label that starts its line, one per line. Prose such as 'Reviewer notes: ...' does not match."""
+    rx = re.compile(r"^[\s>|*_\-+\d.#]*(?:" + label + r")\s*(?:[（(][^）)]*[）)]|模型|識別|model)?[\s*_]*[:：|](.*)$", re.I)
+    return [m.group(1).strip("*_`| \t。") for m in map(rx.match, text.splitlines()) if m]
+
+
 def _pr_identities(text: str, label: str) -> list[str]:
-    """Every builder or reviewer declared in PR text, one per line. Prose such as 'Reviewer notes: ...' is not an identity."""
-    rx = re.compile(r"^[\s>|*_\-+\d.#]*[^:：|\n]{0,20}?(?:" + label + r")\s*(?:[（(][^）)]*[）)]|模型|識別|model)?[\s*_]*[:：|](.*)$", re.I)
-    found: list[str] = []
-    for line in text.splitlines():
-        m = rx.match(line)
-        if not m:
-            continue
-        value = re.sub(r"[（(][^）)]*[）)]", "", m.group(1))
-        ident = _norm(value)
-        if ident and not PLACEHOLDER_RE.match(value) and not NOT_APPROVED_RE.search(value) and not VERDICT_RE.match(ident):
-            found.append(value.strip("*_`| \t"))
-    return found
+    """Every builder or reviewer declared in PR text. A blank, a placeholder or a verdict is not an identity."""
+    label = r"[^:：|\n]{0,20}?(?:" + label + ")"  # words before the label are fine, as in '本次建置者'
+    names = (re.sub(r"[（(][^）)]*[）)]", "", value).strip("*_`| \t") for value in _declared(text, label))
+    return [n for n in names if _norm(n) and not PLACEHOLDER_RE.match(n) and not NOT_APPROVED_RE.search(n) and not VERDICT_RE.match(_norm(n))]
 
 
 def _drop_empty_fields(text: str) -> str:
@@ -894,20 +889,37 @@ def _pr_key() -> str:
     return os.environ.get("GITHUB_REF") or PR_NAME
 
 
-def check_pr_review(pr_body: str, pr_comments: str = "", closing_only: bool = False) -> tuple[list[str], dict[str, Any]]:
-    """Gate 3 on the PR itself. The builder writes the body; the reviewer may attest in a review or comment.
+def check_pr_review(pr_body: str, pr_reviews: str) -> tuple[list[str], dict[str, str]]:
+    """The one definition of an independent review, plus who built and who reviewed.
 
-    closing_only: a changed report already carries the review, so the PR text only has to close the work item.
+    It is the latest formal PR review by an account that can write to the repo. It must be about the current commit,
+    say that it passed, and name another model than the builder, who is named in the PR description.
+    pr_reviews is JSON: {"head_sha", "reviews": [{"body", "state", "commit_id", "submitted_at", "permission"}]}.
     """
-    body, comments = _drop_empty_fields(_drop_comments(pr_body)), _drop_empty_fields(_drop_comments(pr_comments))
-    builders = _pr_identities(body, L_BUILDER) or _pr_identities(comments, L_BUILDER)
-    reviewers = _pr_identities(body, L_REVIEWER) + _pr_identities(comments, L_REVIEWER)
-    independent = [r for r in reviewers if _norm(r) not in map(_norm, builders)]
-    builder, reviewer = (builders or [""])[0], (independent or reviewers or [""])[0]
-    text = body + "\n\n" + comments
-    findings = [] if closing_only else _delivery_findings(PR_NAME, text, builder, reviewer, max(_evidence_items(body), _evidence_items(comments)))
-    closing, record = _closing(PR_NAME, text)
-    return findings + closing, {"delivery": _pr_key(), "builder": builder, "reviewer": reviewer, **record}
+    data = json.loads(pr_reviews or "{}")
+    # A reply to a line comment is a review without text. It decides nothing, and neither does a withdrawn review.
+    submitted = [r for r in data.get("reviews", []) if r["state"] == "CHANGES_REQUESTED" or (r["body"].strip() and r["state"] not in ("PENDING", "DISMISSED"))]
+    counted = sorted((r for r in submitted if r["permission"] in WRITE_PERMISSIONS), key=lambda r: r["submitted_at"])
+    latest = counted[-1] if counted else None
+    text = re.sub(r"(?m)^\s*>.*$", "", _drop_comments(latest["body"])) if latest else ""  # a quoted verdict is not this verdict
+    builders, reviewers = _pr_identities(_drop_comments(pr_body), L_BUILDER), _pr_identities(text, L_REVIEWER)
+    verdicts = _declared(text, L_VERDICT)
+
+    problems = [] if builders else ["PR 說明沒有寫明建置者"]
+    if latest is None:
+        problems.append("沒有獨立盲審。請由另一個模型用 PR 的「送出審查」寫明獨立盲審者與審查結論"
+                        + ("。已送出的審查來自沒有寫入權限的帳號，不算" if submitted else ""))
+    elif latest["commit_id"] != data["head_sha"]:
+        problems.append("審查的是舊版本，請對目前版本重新審查")
+    else:
+        if latest["state"] == "CHANGES_REQUESTED" or not verdicts or not all(PASS_RE.fullmatch(v) for v in verdicts):
+            problems.append("最新一則審查的結論不是通過。通過時，審查內文要有獨立的一行「審查結論：通過」")
+        if not reviewers:
+            problems.append("最新一則審查沒有寫明獨立盲審者（模型或人員識別）")
+    findings = [f"GATE-C-NO-BLIND-REVIEW: {problem}" for problem in problems]
+    if set(map(_norm, reviewers)) & set(map(_norm, builders)):
+        findings.append("GATE-C-SELF-REVIEW: 盲審者與建置者相同，自己審自己不算獨立盲審")
+    return findings, {"builder": (builders or [""])[0], "reviewer": (reviewers or [""])[0]}
 
 
 # ---------------------------------------------------------------- Gate 4
@@ -1178,8 +1190,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--handoff", default="", help="Handoff note or exported ticket text; checks its top 4-line whiteboard")
     ap.add_argument("--latest-comment-date", default="", help="YYYY-MM-DD HH:MM (or YYYY-MM-DD) of the newest comment, already in the whiteboard's timezone; a value with Z or an offset fails")
     ap.add_argument("--diff-files", default="", help="File with one changed repo path per line; limits spec, delivery and report globs to these files")
-    ap.add_argument("--pr-body", default="", help="PR description text file, used by gates.require_pr_spec and gates.require_pr_review")
-    ap.add_argument("--pr-comments", default="", help="Merged PR comments and reviews text file, without this gate's own comment")
+    ap.add_argument("--pr-body", default="", help="PR description text file, used by gates.require_pr_spec, gates.require_pr_review and approvals of gate settings")
+    ap.add_argument("--pr-reviews", default="", help="JSON file with the PR's head commit and its formal reviews; format in check_pr_review")
     ap.add_argument("--summary-md", default="", help="Write a plain-language Markdown summary for one sticky comment")
     ap.add_argument("--log-jsonl", default="", help="Append structured check events for weekly_audit.py")
     ap.add_argument("--fail-on-broken-links", action="store_true", help="Accepted for pre-v4 callers; broken links always fail in v4")
@@ -1194,7 +1206,7 @@ def main(argv: list[str] | None = None) -> int:
         return _finish(args, {"gate": gate, "config_findings": [f"CFG-MISSING: 找不到設定檔 {args.config}"]}, repo, False)
     # A missing input file must fail. Treating it as empty would silently skip the PR checks.
     missing_inputs = [f"CFG-MISSING: 找不到 {flag} 指定的檔案 {value}" for flag, value in
-                      (("--diff-files", args.diff_files), ("--pr-body", args.pr_body), ("--pr-comments", args.pr_comments))
+                      (("--diff-files", args.diff_files), ("--pr-body", args.pr_body), ("--pr-reviews", args.pr_reviews))
                       if value and not Path(value).is_file()]
     if missing_inputs:
         return _finish(args, {"gate": gate, "config_findings": missing_inputs}, repo, False)
@@ -1232,10 +1244,11 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 missing_spec = ["GATE-A-MISSING-SPEC: 本次變更缺少符合三個 P 的規格文件（請在設定的規格資料夾新增規格，或在變更說明中連結既有規格檔）"]
         stale = stale_specs([p for p in _glob_files(repo, gates.get("spec_globs")) if p not in spec_files], repo, changed) if changed else []
-        out["gate_a"] = missing_spec + [f for r in results for f in r["findings"]] + stale
+        settings = check_settings_change(changed or set(), pr_body)
+        out["gate_a"] = missing_spec + [f for r in results for f in r["findings"]] + stale + settings
         out["gate_a_specs"] = [{"spec": r["spec"], "risk_tier": r["risk_tier"], "findings": len(r["findings"])} for r in results]
         ok = ok and not out["gate_a"]
-        if results or missing_spec or stale:
+        if results or out["gate_a"]:
             _log_events(args.log_jsonl, project, "1", out["gate_a"], [
                 {"event": "spec", "spec": key, "risk_tier": r["risk_tier"], "escalated": r["escalated"]}
                 for r, key in zip(results, [os.path.relpath(p.resolve(), repo).replace(os.sep, "/") for p, _ in specs] or [_pr_key()])
@@ -1250,17 +1263,20 @@ def main(argv: list[str] | None = None) -> int:
     if gate in ("all", "c"):
         pm_reports = _glob_files(repo, gates.get("pm_report_globs"), changed)
         deliveries = _glob_files(repo, gates.get("delivery_globs"), changed)
-        gate_c: list[str] = []
+        review_pr = gates.get("require_pr_review") is True and bool(args.pr_body)
+        gate_c, people = [], {"builder": "", "reviewer": ""}
+        if review_pr:
+            gate_c, people = check_pr_review(pr_body, _read(Path(args.pr_reviews)) if args.pr_reviews else "")
         records: list[dict[str, Any]] = []
         for p in dict.fromkeys(pm_reports + deliveries):
-            found, record = analyze_delivery(p, p.relative_to(repo).as_posix(), p in pm_reports, p in deliveries)
+            found, numbers = analyze_delivery(p, p in pm_reports, p in deliveries)
             gate_c += found
-            records += [record] if p in deliveries else []
-        review_pr = gates.get("require_pr_review") is True and bool(args.pr_body) and not deliveries
-        if review_pr:
-            found, record = check_pr_review(pr_body, _read(Path(args.pr_comments)) if args.pr_comments else "", closing_only=bool(pm_reports))
-            gate_c += found
-            records.append(record)
+            records += [{"delivery": p.relative_to(repo).as_posix(), **people, **numbers}] if p in deliveries else []
+        if review_pr and not deliveries:  # the description stands in for the delivery file
+            text = _drop_empty_fields(_drop_comments(pr_body))
+            found, numbers = _closing(PR_NAME, text)
+            gate_c += ([] if pm_reports else _proof_findings(PR_NAME, text)) + found
+            records.append({"delivery": _pr_key(), **people, **numbers})
         out["gate_c"] = gate_c
         ok = ok and not gate_c
         if pm_reports or deliveries or review_pr:

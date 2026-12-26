@@ -3,7 +3,7 @@ on:
   pull_request:
     types: [opened, edited, synchronize, reopened, ready_for_review]
   pull_request_review:
-    types: [submitted]
+    types: [submitted, edited, dismissed]
 permissions:
   contents: read
   pull-requests: write # only for the single result comment
@@ -31,8 +31,8 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           git fetch --no-tags --quiet origin "$BASE_SHA" "$HEAD_SHA"
-          git -c core.quotePath=false diff --name-only "$BASE_SHA...$HEAD_SHA" > /tmp/pm-diff-files.txt
-      - name: 讀取 PR 說明、留言與審查
+          git -c core.quotePath=false diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA" > /tmp/pm-diff-files.txt
+      - name: 讀取 PR 說明與正式審查
         uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
         with:
           script: |
@@ -40,19 +40,27 @@ jobs:
             const fs = require('fs');
             const pr = { ...context.repo, pull_number: context.payload.pull_request.number };
             const { data: pull } = await github.rest.pulls.get(pr);
-            const comments = await github.paginate(github.rest.issues.listComments, { ...context.repo, issue_number: pr.pull_number, per_page: 100 });
             const reviews = await github.paginate(github.rest.pulls.listReviews, { ...pr, per_page: 100 });
-            const texts = [...comments, ...reviews.filter(r => r.state !== 'DISMISSED')]
-              .filter(c => c.body && c.user?.login !== 'github-actions[bot]' && !c.body.includes('<!-- pm-gate-summary -->'))
-              .map(c => c.body);
+            // What each reviewer may do in this repo. GitHub answers 404 for an account that no longer exists.
+            const permissions = new Map();
+            for (const login of new Set(reviews.map(r => r.user?.login).filter(Boolean))) {
+              permissions.set(login, await github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, username: login })
+                .then(r => r.data.permission, e => { if (e.status === 404) return 'none'; throw e; }));
+            }
             fs.writeFileSync('/tmp/pm-pr-body.md', pull.body || '');
-            fs.writeFileSync('/tmp/pm-pr-comments.md', texts.join('\n\n'));
+            fs.writeFileSync('/tmp/pm-pr-reviews.json', JSON.stringify({
+              head_sha: context.payload.pull_request.head.sha, // the commit checked out above
+              reviews: reviews.map(r => ({
+                body: r.body || '', state: r.state, commit_id: r.commit_id, submitted_at: r.submitted_at || '',
+                permission: permissions.get(r.user?.login) || 'none',
+              })),
+            }));
       - name: 執行檢查
         id: gate
         run: |
           set +e
           python3 _pm_playbook/pm-gate/bin/pm_gate.py --repo . --config project.yaml --gate all \
-            --diff-files /tmp/pm-diff-files.txt --pr-body /tmp/pm-pr-body.md --pr-comments /tmp/pm-pr-comments.md \
+            --diff-files /tmp/pm-diff-files.txt --pr-body /tmp/pm-pr-body.md --pr-reviews /tmp/pm-pr-reviews.json \
             --summary-md /tmp/pm-gate-summary.md --log-jsonl /tmp/pm-gate-events.jsonl
           echo "exit_code=$?" >> "$GITHUB_OUTPUT"
           if [ -f /tmp/pm-gate-summary.md ]; then cat /tmp/pm-gate-summary.md >> "$GITHUB_STEP_SUMMARY"; fi

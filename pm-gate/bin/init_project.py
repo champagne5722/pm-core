@@ -26,11 +26,11 @@ from gh_account_guard import push_owner
 
 CORE_DIR = Path(__file__).resolve().parent.parent.parent
 TEMPLATE_DIR = CORE_DIR / "starter-template"
-PR_WORKFLOW, HANDOFF_WORKFLOW = ".github/workflows/pm-gate.yml", ".github/workflows/pm-handoff-gate.yml"
+PR_WORKFLOW, HANDOFF_WORKFLOW = pm_gate.PR_WORKFLOW, pm_gate.HANDOFF_WORKFLOW
 PR_TEMPLATE, ISSUE_TEMPLATE = ".github/PULL_REQUEST_TEMPLATE.md", ".github/ISSUE_TEMPLATE/work-item.md"
 EXISTING_FILES = ("project.yaml", PR_WORKFLOW, HANDOFF_WORKFLOW, ISSUE_TEMPLATE, PR_TEMPLATE, pm_gate.ERROR_LOG_DEFAULT)
 # Without these the workflow still runs, but a gate silently has nothing to check.
-WORKFLOW_NEEDS = {PR_WORKFLOW: ("--diff-files", "--pr-body", "--pr-comments"), HANDOFF_WORKFLOW: ("minute: '2-digit'", "--latest-comment-date")}
+WORKFLOW_NEEDS = {PR_WORKFLOW: ("--diff-files", "--pr-body", "--pr-reviews"), HANDOFF_WORKFLOW: ("minute: '2-digit'", "--latest-comment-date")}
 REQUIRED_CHECK = "pm-gate"  # the job name in the PR workflow
 CHECK_PROGRAM = "pm-gate/bin/pm_gate.py"
 PLACEHOLDER = "__PROJECT_NAME__"

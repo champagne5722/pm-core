@@ -77,7 +77,7 @@ class TestInitProject(InitCase):
     def test_untouched_templates_prove_nothing(self):
         self.init()
         spec, delivery = self.template("specs"), self.template("deliveries")
-        self.assertEqual(self.gates(spec, delivery), (self.LOW, {"GATE-C-NO-BLIND-REVIEW", "GATE-C-NO-EVIDENCE", "GATE-C-NO-GAP-STATEMENT", "GATE-C-CLOSING-INCOMPLETE"}))
+        self.assertEqual(self.gates(spec, delivery), (self.LOW, {"GATE-C-NO-EVIDENCE", "GATE-C-NO-GAP-STATEMENT", "GATE-C-CLOSING-INCOMPLETE"}))
         self.assertEqual(self.gates(spec.replace("風險分級：", "風險分級：value"))[0], self.LOW - {"GATE-A-P2-NO-RISK-TIER"} | self.HIGH)
 
     def fill(self, text, values, tables):
@@ -99,7 +99,7 @@ class TestInitProject(InitCase):
         spec = re.sub(r"(## 未知風險\n(?:<!--.*-->\n)?)- *\n", r"\1- 折價券能不能疊加\n", spec)
         spec = re.sub(r"(### 換賽道替代方案\n(?:<!--.*-->\n)?)- *\n", r"\1- 改成每月自動出貨的訂閱制\n", spec)
         delivery = self.fill(self.template("deliveries"), {
-            "建置者": "model-alpha-1", "獨立盲審者": "model-beta-2", "看不懂次數": "0", "親自抓漏次數": "0", "介入回合數": "1", "沒講清楚的卡點數": "0",
+            "看不懂次數": "0", "親自抓漏次數": "0", "介入回合數": "1", "沒講清楚的卡點數": "0",
             "商業回推鏈": "營收來自回訪客戶，所以先減步驟"}, ["| 步驟減為 3 步 | 測試紀錄第 12 筆 | 無 |\n"])
         self.assertEqual(self.gates(spec, delivery), (set(), set()))
         low = spec.split("## 高風險", 1)[0]
@@ -256,7 +256,7 @@ class TestSelfCheck(CoreCase):
         self.assertEqual(self.failed()[0], set())
 
     def test_a_workflow_that_only_changed_its_pin_is_not_connected(self):
-        for name, item, needles in (("pm-gate.yml", "PR 檢查流程檔", ("--pr-body", "--pr-comments", "--diff-files")),
+        for name, item, needles in (("pm-gate.yml", "PR 檢查流程檔", ("--pr-body", "--pr-reviews", "--diff-files")),
                                     ("pm-handoff-gate.yml", "交接白板流程檔", ("minute: '2-digit'", "--latest-comment-date"))):
             path = self.target / ".github/workflows" / name
             good = path.read_text(encoding="utf-8")
