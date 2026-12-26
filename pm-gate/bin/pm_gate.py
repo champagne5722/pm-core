@@ -9,6 +9,8 @@ Gate 2 (alias b): project hygiene. Tracked .scratch/, real local user paths, bro
     AGENTS.md line limit, strict project.yaml schema.
 Gate 3 (alias c): delivery artifacts. Independent cross-model blind review attestation, evidence and gap
     reconciliation; PM reports additionally need an inline diagram and zero engineering jargon.
+Handoff (optional, --handoff): four-line whiteboard at the top of a ticket or handoff note, plus a staleness
+    check against the newest comment date. Reads text only; never depends on tracker labels.
 
 The gates judge outputs only. They know nothing about which skill, pack, or agent framework produced them.
 """
@@ -62,6 +64,10 @@ CHECKS: dict[str, tuple[str, str]] = {
     "GATE-C-UNBACKED-CLAIM": ("3", "report"),
     "GATE-C-NO-DIAGRAM": ("3", "report"),
     "GATE-C-PM-JARGON": ("3", "report"),
+    "HANDOFF-MISSING": ("handoff", "other"),
+    "HANDOFF-BAD-STATUS": ("handoff", "other"),
+    "HANDOFF-INCOMPLETE": ("handoff", "other"),
+    "HANDOFF-STALE": ("handoff", "other"),
 }
 
 ACTIVE_EXTS = {".json", ".yaml", ".yml", ".sh", ".py", ".mjs", ".js", ".ts", ".tsx", ".md"}
@@ -104,6 +110,14 @@ EXT_SOURCE_RE = re.compile(r"https?://|來源|出處|source", re.I)
 GAP_RE = re.compile(r"缺口|未驗證|尚未驗證|未完成|未涵蓋|\bgaps?\b|unverified|not verified", re.I)
 CLAIM_RE = re.compile(r"全部完成|全部通過|全數通過|都沒問題|一切正常|沒有問題|all good|all done|all passed|\bLGTM\b|100\s*%\s*完成", re.I)
 YES_RE = re.compile(r"^\W*(是|yes|true|y)\b", re.I)
+HANDOFF_STATES = ("待評估", "等資訊", "AI 可自動執行", "待決策者拍板", "待你拍板", "不做")
+HANDOFF_STATE_RE = re.compile(r"待評估|等資訊|AI\s*可自動執行|待決策者拍板|待你拍板|不做")
+ISO_DATE_RE = re.compile(r"(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)")
+HANDOFF_LINES = (  # (line number, label pattern, human name)
+    (2, r"目標", "目標與三個 P"),
+    (3, r"已定案", "已定案決定"),
+    (4, r"下一步", "下一步"),
+)
 
 
 # ---------------------------------------------------------------- config
@@ -611,6 +625,61 @@ def check_gate_c(report_path: Path, is_pm_report: bool, is_delivery: bool | None
     return findings
 
 
+# ---------------------------------------------------------------- handoff whiteboard
+
+def _iso_date(text: str) -> dt.date | None:
+    m = ISO_DATE_RE.search(text or "")
+    try:
+        return dt.date.fromisoformat(m.group(1)) if m else None
+    except ValueError:
+        return None
+
+
+def check_handoff(path: Path, latest_comment_date: str = "") -> list[str]:
+    """Four-line handoff whiteboard at the top of a ticket or handoff note. Reads text only, never labels.
+
+    Line 1 狀態: one of five plain states + ISO date. Line 2 目標與三個 P. Line 3 已定案決定. Line 4 下一步.
+    A comment newer than the whiteboard date makes the whiteboard stale.
+    """
+    name = path.name
+    if not path.is_file():
+        return [f"HANDOFF-MISSING: 找不到交接白板 {path}"]
+    board = [re.sub(r"^[\s>*\-+]*(?:\d+[.)、]\s*)?", "", l).replace("**", "").strip()
+             for l in _read(path).splitlines() if l.strip() and not l.lstrip().startswith("#")][:4]
+    board += [""] * (4 - len(board))
+    findings: list[str] = []
+
+    status = board[0]
+    states = set(re.sub(r"\s+", "", s) for s in HANDOFF_STATE_RE.findall(status))
+    board_date = _iso_date(status)
+    if not status.startswith("狀態") or len(states) != 1 or board_date is None:
+        findings.append(
+            f"HANDOFF-BAD-STATUS: {name} 第 1 行必須是「狀態：<狀態> YYYY-MM-DD」，狀態只能是下列其中一個：{'、'.join(HANDOFF_STATES)}"
+        )
+    missing = []
+    for lineno, label, human in HANDOFF_LINES:
+        line = board[lineno - 1]
+        content = re.split(r"[:：]", line, 1)[1].strip() if re.search(r"[:：]", line) else ""
+        ok = bool(re.match(label, line)) and (content.rstrip("。. ") == "無" or not PLACEHOLDER_RE.match(content))
+        if ok and lineno == 2:
+            ok = all(p in line for p in ("P1", "P2", "P3"))
+        if not ok:
+            missing.append(f"第 {lineno} 行 {human}")
+    if missing:
+        findings.append(f"HANDOFF-INCOMPLETE: {name} 開頭四行白板缺少或未填：{'、'.join(missing)}（第 2 行要分別寫出 P1、P2、P3）")
+
+    if latest_comment_date:
+        latest = _iso_date(latest_comment_date)
+        if latest is None or latest_comment_date.strip() != latest.isoformat():
+            findings.append(f"HANDOFF-STALE: 無法判斷白板是否過期，--latest-comment-date 必須是 YYYY-MM-DD，收到 {latest_comment_date!r}")
+        elif board_date is None or latest > board_date:
+            findings.append(
+                f"HANDOFF-STALE: {name} 的白板日期是 {board_date or '未填'}，最新留言是 {latest}。"
+                "白板已過期：先依最新留言更新四行白板，並向決策者確認後才能繼續"
+            )
+    return findings
+
+
 # ---------------------------------------------------------------- CLI
 
 def _glob_files(repo: Path, globs: Any) -> list[Path]:
@@ -648,10 +717,12 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="pm-gate v4: cross-project hard-gate engine")
     ap.add_argument("--repo", required=True)
     ap.add_argument("--config", default="", help="project.yaml path (default: <repo>/project.yaml when present)")
-    ap.add_argument("--gate", choices=["all", "a", "b", "c", "1", "2", "3", "ci", "config"], default="all")
+    ap.add_argument("--gate", choices=["all", "a", "b", "c", "1", "2", "3", "ci", "config", "handoff"], default="all")
     ap.add_argument("--spec", action="append", default=[], help="Spec file for Gate 1 (repeatable); adds to gates.spec_globs")
     ap.add_argument("--lock", default="", help="Triangle Invalidation lockfile for a single --spec")
     ap.add_argument("--refresh-lock", action="store_true", help="Re-attest P1 and P2, then rewrite the lockfile")
+    ap.add_argument("--handoff", default="", help="Handoff note or exported ticket text; checks its top 4-line whiteboard")
+    ap.add_argument("--latest-comment-date", default="", help="YYYY-MM-DD of the newest comment; a newer comment makes the whiteboard stale")
     ap.add_argument("--log-jsonl", default="", help="Append structured check events for weekly_audit.py")
     ap.add_argument("--fail-on-broken-links", action="store_true", help="Accepted for pre-v4 callers; broken links always fail in v4")
     ap.add_argument("--ci", action="store_true", help="Accepted for pre-v4 callers; no effect")
@@ -724,6 +795,12 @@ def main(argv: list[str] | None = None) -> int:
                 ci_findings += check_ci_workflow_safety(txt)
         out["ci_findings"] = ci_findings
         ok = ok and not ci_findings
+
+    if args.handoff or gate == "handoff":
+        handoff = check_handoff(Path(args.handoff), args.latest_comment_date) if args.handoff else ["HANDOFF-MISSING: --gate handoff 需要搭配 --handoff <檔案>"]
+        out["handoff"] = handoff
+        ok = ok and not handoff
+        _log_events(args.log_jsonl, project, "handoff", handoff)
 
     out["ok"] = ok
     print(json.dumps(out, ensure_ascii=False, indent=2))

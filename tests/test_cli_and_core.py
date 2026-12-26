@@ -119,7 +119,8 @@ class TestEventLog(CliCase):
         self.assertEqual(code, 1)
         rows = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()]
         by_id = {r["check_id"]: r for r in rows if "check_id" in r}
-        self.assertEqual(set(by_id), set(pm_gate.CHECKS), "every registered check logs catch or pass")
+        gate_checks = {cid for cid, (gate, _cat) in pm_gate.CHECKS.items() if gate in ("1", "2", "3")}
+        self.assertEqual(set(by_id), gate_checks, "every registered check of an executed gate logs catch or pass")
         self.assertEqual({cid for cid, r in by_id.items() if r["result"] == "catch"}, {"GATE-A-P1-NO-GUARDRAIL", "GATE-C-SELF-REVIEW"})
         self.assertEqual(by_id["GATE-A-P1-NO-GUARDRAIL"]["category"], "P1")
         spec_rows = [r for r in rows if r.get("event") == "spec"]
@@ -129,7 +130,7 @@ class TestEventLog(CliCase):
         rep = json.loads(p.stdout)
         self.assertEqual((rep["failure_distribution"]["P1"], rep["failure_distribution"]["report"]), (1, 1))
         self.assertEqual(rep["attention_bill"]["by_tier"]["value"], 1)
-        self.assertEqual(rep["check_total"], len(pm_gate.CHECKS))
+        self.assertEqual(rep["check_total"], len(gate_checks))
 
     def test_gates_without_inputs_log_nothing(self):
         log = self.repo / "out" / "gate.jsonl"

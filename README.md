@@ -47,6 +47,7 @@ python3 pm-gate/bin/pm_gate.py --repo . --config project.yaml --gate all --log-j
 | `--config` | `project.yaml` 的位置。省略時讀 `<repo>/project.yaml`，沒有這個檔就用預設值 |
 | `--spec` | 閘門 1 要檢查的規格檔，可重複。另外也會檢查 `gates.spec_globs` 比對到的檔案 |
 | `--lock` `--refresh-lock` | 三角失效鎖定檔。依據文件變動後閘門 1 會失敗，重新確認 P1 與 P2 後用 `--refresh-lock` 更新 |
+| `--handoff` `--latest-comment-date` | 選用。檢查交接白板與是否過期，見下方「交接白板」 |
 | `--log-jsonl` | 把每項檢查的結果附加到 JSONL 檔，供 `weekly_audit.py` 讀取 |
 
 結果以 JSON 印出。全部通過時結束碼是 0，任何一項失敗時是 1。
@@ -85,6 +86,31 @@ python3 pm-gate/bin/pm_gate.py --repo . --config project.yaml --gate all --log-j
 | 缺口說明，沒有缺口也要寫 | `缺口：無` `Gaps: none` |
 
 `gates.pm_report_globs` 比對到的檔案另外檢查工程術語，HTML 報告還要有內嵌 SVG 圖。`gates.delivery_globs` 比對到的檔案只檢查盲審與證據。兩者都沒列到的檔案不檢查。
+
+### 交接白板（選用）
+
+```
+python3 pm-gate/bin/pm_gate.py --repo . --gate handoff --handoff ticket.md
+python3 pm-gate/bin/pm_gate.py --repo . --gate handoff --handoff ticket.md --latest-comment-date 2026-12-21
+```
+
+議題或交接筆記的開頭四行就是白板。檢查只讀這四行文字，不看也不需要任何 GitHub 標籤。標題行與空白行不算在四行內。
+
+```
+狀態：AI 可自動執行 2026-12-20
+目標與三個 P：P1 結帳完成率 >= 92%；P2 回訪客戶三步內完成結帳；P3 docs/checkout.md 與同業基準
+已定案決定：不改付款方式；折扣只給回訪客戶
+下一步：AI 補齊外部基準後交獨立盲審
+```
+
+| 行 | 規則 |
+| --- | --- |
+| 1 狀態 | 五種狀態擇一：`待評估`、`等資訊`、`AI 可自動執行`、`待決策者拍板`（也可寫 `待你拍板`）、`不做`，再加 `YYYY-MM-DD` 日期 |
+| 2 目標與三個 P | 分別寫出 P1、P2、P3 |
+| 3 已定案決定 | 還沒有決定時寫「無」 |
+| 4 下一步 | 不可留空或寫「待定」 |
+
+`--latest-comment-date` 比白板日期新時，以 `HANDOFF-STALE` 失敗：代理必須先依最新留言更新白板，並向決策者確認後才能繼續。不加 `--gate handoff` 而只加 `--handoff` 時，白板檢查會跟著其他閘門一起執行。
 
 ### project.yaml
 
@@ -159,10 +185,32 @@ python3 _pm_playbook/pm-gate/bin/pm_gate.py --repo . --config project.yaml --gat
 python3 pm-gate/bin/gh_account_guard.py active
 python3 pm-gate/bin/gh_account_guard.py check <owner/repo>
 python3 pm-gate/bin/gh_account_guard.py run <owner/repo> -- <指令...>
+python3 pm-gate/bin/gh_account_guard.py --config <路徑> check <owner/repo>
 bin/gh_safe.sh <owner/repo> -- <指令...>
 ```
 
-目前登入的 gh 帳號符合該擁有者的規則時結束碼是 0。帳號不符或擁有者沒有規則時，在任何寫入之前以結束碼 3 拒絕。
+「哪個擁有者要用哪個 gh 帳號」的規則放在本機的 JSON 檔，不放在這個專案裡。依下列順序找規則檔：
+
+1. `--config <路徑>`
+2. 環境變數 `PM_ACCOUNT_GUARD_CONFIG`
+3. `~/.config/pm-core/accounts.json`
+
+```json
+{
+  "default_account": "personal-user",
+  "owners": {
+    "personal-user": "personal-user",
+    "acme-org": "work-user"
+  }
+}
+```
+
+| 情況 | 結果 |
+| --- | --- |
+| 目前登入的 gh 帳號符合該擁有者的規則 | 結束碼 0 |
+| 帳號不符、擁有者沒有規則、找不到規則檔、規則檔格式錯誤 | 在任何寫入之前以結束碼 3 拒絕 |
+
+`bin/gh_safe.sh` 等同 `run --switch`：擁有者需要的帳號不是 `default_account` 時，先切換過去，執行完一定切回 `default_account`。擁有者需要的就是 `default_account` 時不會自動切換，帳號不符就拒絕。
 
 ## 測試
 
