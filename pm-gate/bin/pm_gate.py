@@ -104,7 +104,8 @@ HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
 METRIC_RE = re.compile(r"(?<!第)(?<!第 )(?<![\dA-Za-z.])\d+(?:\.\d+)?\s*(?:[%％]|秒|ms|分|小時|天|週|元|倍|次|件|項|筆|人|個|題|頁|張|步|回合|USD|TWD|\$)|(?:<=|>=|[<>≤≥＜＞])\s*\d", re.I)
 PLACEHOLDER_RE = re.compile(r"^\W*(?:無|沒有|none|n/?a|tbd|todo|待定|待補|待確認|尚未決定|pending)?\W*$", re.I)
 NOT_APPROVED_RE = re.compile(r"(尚未|未核准|待核准|待定|待確認|待補|pending|tbd|todo)", re.I)
-REFUSED_RE = re.compile(r"不(?:予)?(?:核准|核可|同意|批准|通過)|未(?:獲)?(?:同意|核可|批准|通過)|駁回|拒絕|否決|reject|refuse|denied|not approved", re.I)
+# An approval is a name and a date, so any word of negation in it means that nobody approved.
+REFUSED_RE = re.compile(r"[不未沒無免毋]|駁回|拒絕|否決|reject|refuse|denied|\b(?:not|no)\b", re.I)
 DATE_RE = re.compile(r"(?<!\d)20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}(?!\d)")
 # What an approval says besides the name; whatever is left after removing it is the approver.
 APPROVAL_WORDS_RE = re.compile(r"\d+\s*[年月日時分]|[\d\W_]|核准人|核准|核可|簽核|同意|批准|通過|日期|已|於|是|\b(?:approved|approval|by|on|date|yes|ok)\b", re.I)
@@ -157,6 +158,8 @@ CLAIM_RE = re.compile(r"全部完成|全部通過|全數通過|都沒問題|一�
 YES_RE = re.compile(r"^\W*(?:是(?!否)|(?:yes|true|y)\b)", re.I)
 VERDICT_RE = re.compile(r"^(?:已?通過|已?完成|是|否|yes|no|ok|pass(?:ed)?|approved?|lgtm|done)$", re.I)
 PR_NAME = "PR 說明"
+APPROVAL_HINT = "只寫核准人與日期，含有「不、未、沒、無、免」這類否定字、駁回或待定都不算核准"
+NAME_HINT = "寫人名或模型名稱與版本，不要放在括號裡，括號內的字不算名稱"
 PASS_RE = re.compile(r"通過|pass(?:ed)?|approved?", re.I)  # the whole verdict, so "不通過" or "修好後通過" is not a pass
 WRITE_PERMISSIONS = ("admin", "write")  # as GitHub reports them; maintain counts as write
 PR_WORKFLOW, HANDOFF_WORKFLOW = ".github/workflows/pm-gate.yml", ".github/workflows/pm-handoff-gate.yml"
@@ -554,7 +557,7 @@ def check_settings_change(changed: set[str], pr_body: str) -> list[str]:
     touched = [path for path in GATE_SETTINGS if path in changed]
     if not touched or _approved(_drop_empty_fields(_drop_comments(pr_body))):
         return []
-    return [f"GATE-A-P2-NO-DECISION-APPROVAL: 本次變更改到把關設定（{'、'.join(touched)}），PR 說明必須寫「決策者核准：核准人，日期」，例如「決策者核准：王小明，2026-12-20」"]
+    return [f"GATE-A-P2-NO-DECISION-APPROVAL: 本次變更改到把關設定（{'、'.join(touched)}），PR 說明必須寫「決策者核准：核准人，日期」，例如「決策者核准：王小明，2026-12-20」。{APPROVAL_HINT}"]
 
 
 def analyze_spec(spec_path: Path, repo: Path, lock_path: Path | None = None, refresh_lock: bool = False) -> dict[str, Any]:
@@ -604,7 +607,7 @@ def analyze_spec_text(text: str, name: str, base: Path, repo: Path, lock_path: P
     core_override = bool(override and YES_RE.match(override))
     if not approved and (tier in ESCALATION_TIERS or core_override):
         reason = f"風險分級 {tier}" if tier in ESCALATION_TIERS else "變更核心範圍或資料結構"
-        findings.append(f"GATE-A-P2-NO-DECISION-APPROVAL: {name} 屬於{reason}，開工前必須有決策者核准（只寫核准人與日期，例如「王小明，2026-12-20」；寫明不核准、駁回或待定都不算）")
+        findings.append(f"GATE-A-P2-NO-DECISION-APPROVAL: {name} 屬於{reason}，開工前必須有決策者核准，例如「王小明，2026-12-20」。{APPROVAL_HINT}")
 
     # P3 內部背景知識：依據連結存在 + 三角失效雜湊
     basis = _basis(original, base, repo, inside_only)
@@ -846,6 +849,20 @@ def _declared(text: str, label: str) -> list[str]:
     return [m.group(1).strip("*_`| \t。") for m in map(rx.match, text.splitlines()) if m]
 
 
+def _verdicts(text: str) -> list[str]:
+    """What follows every mention of the verdict, wherever it is in the line. A bare heading takes the next line, unless that line has its own label."""
+    mention = re.compile(L_VERDICT, re.I)
+    lines = [line for line in text.splitlines() if re.search(r"\w", line) and (mention.search(line) or not _pr_identities(line, L_REVIEWER))]
+    values = []
+    for line, following in zip(lines, lines[1:] + [""]):
+        m = mention.search(line)
+        if m:
+            value = re.sub(r"^\s*[（(][^）)]*[）)]", "", line[m.end():]).strip("*_`|:： \t。")
+            if value or not mention.search(following):
+                values.append(value or following.strip("*_`|:：-+ \t。"))
+    return values
+
+
 def _pr_identities(text: str, label: str) -> list[str]:
     """Every builder or reviewer declared in PR text. A blank, a placeholder or a verdict is not an identity."""
     label = r"[^:：|\n]{0,20}?(?:" + label + ")"  # words before the label are fine, as in '本次建置者'
@@ -903,22 +920,22 @@ def check_pr_review(pr_body: str, pr_reviews: str) -> tuple[list[str], dict[str,
     latest = counted[-1] if counted else None
     text = re.sub(r"(?m)^\s*>.*$", "", _drop_comments(latest["body"])) if latest else ""  # a quoted verdict is not this verdict
     builders, reviewers = _pr_identities(_drop_comments(pr_body), L_BUILDER), _pr_identities(text, L_REVIEWER)
-    verdicts = _declared(text, L_VERDICT)
+    passed = any(map(PASS_RE.fullmatch, _declared(text, L_VERDICT))) and all(map(PASS_RE.fullmatch, _verdicts(text)))
 
-    problems = [] if builders else ["PR 說明沒有寫明建置者"]
+    problems = [] if builders else [f"PR 說明沒有寫明建置者（{NAME_HINT}）"]
     if latest is None:
         problems.append("沒有獨立盲審。請由另一個模型用 PR 的「送出審查」寫明獨立盲審者與審查結論"
                         + ("。已送出的審查來自沒有寫入權限的帳號，不算" if submitted else ""))
     elif latest["commit_id"] != data["head_sha"]:
         problems.append("審查的是舊版本，請對目前版本重新審查")
     else:
-        if latest["state"] == "CHANGES_REQUESTED" or not verdicts or not all(PASS_RE.fullmatch(v) for v in verdicts):
-            problems.append("最新一則審查的結論不是通過。通過時，審查內文要有獨立的一行「審查結論：通過」")
+        if latest["state"] == "CHANGES_REQUESTED" or not passed:
+            problems.append("最新一則審查的結論不是通過。通過時，審查內文要有獨立的一行「審查結論：通過」，其他提到「審查結論」的地方也只能寫通過")
         if not reviewers:
-            problems.append("最新一則審查沒有寫明獨立盲審者（模型或人員識別）")
+            problems.append(f"最新一則審查沒有寫明獨立盲審者（{NAME_HINT}）")
     findings = [f"GATE-C-NO-BLIND-REVIEW: {problem}" for problem in problems]
     if set(map(_norm, reviewers)) & set(map(_norm, builders)):
-        findings.append("GATE-C-SELF-REVIEW: 盲審者與建置者相同，自己審自己不算獨立盲審")
+        findings.append(f"GATE-C-SELF-REVIEW: 盲審者與建置者相同，自己審自己不算獨立盲審。兩者其實不同時，{NAME_HINT}")
     return findings, {"builder": (builders or [""])[0], "reviewer": (reviewers or [""])[0]}
 
 

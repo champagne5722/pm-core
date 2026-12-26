@@ -74,7 +74,7 @@ python3 pm-gate/bin/pm_gate.py --repo . --config project.yaml --gate all --log-j
 | P1 | 不做範圍或停損 | `不做範圍` `停損` `Out-of-scope` `Stop-loss` |
 | P2 正確的方向 | 目標重述 | `目標重述` `Restated goal` |
 | P2 | 風險分級，五選一 | `風險分級` `Risk tier` |
-| P2 | 決策者核准，只寫核准人與日期。寫明不核准、駁回或待定時不算 | `決策者核准` `Approved by` |
+| P2 | 決策者核准，只寫核准人與日期。含有「不、未、沒、無、免」這類否定字、駁回或待定時不算 | `決策者核准` `Approved by` |
 | P3 內部 | 至少一個連到專案內依據文件的連結 | `[術語表](GLOSSARY.md)` |
 | P3 | 未知風險，至少一項。沒有時寫「無」並附原因 | `未知風險` `Unknowns` |
 | P3，後三類 | 事前驗屍，四個角色各有內容：`一線反對者`、`極端例外`、`現況衝突`、`商業護欄` | `事前驗屍` `Pre-mortem` |
@@ -224,9 +224,9 @@ gates:
 | --- | --- |
 | 沒有審查，或 PR 說明沒有寫明建置者 | `GATE-C-NO-BLIND-REVIEW` |
 | 對應的提交不是目前最新的提交 | `GATE-C-NO-BLIND-REVIEW`，訊息是「審查的是舊版本，請對目前版本重新審查」 |
-| 沒有寫 `審查結論：通過`，或用「要求修改」送出 | `GATE-C-NO-BLIND-REVIEW` |
-| 沒有寫 `獨立盲審者：識別` | `GATE-C-NO-BLIND-REVIEW` |
-| 盲審者與建置者相同 | `GATE-C-SELF-REVIEW` |
+| 沒有寫 `審查結論：通過`、內文另一處的審查結論不是通過，或用「要求修改」送出 | `GATE-C-NO-BLIND-REVIEW` |
+| 沒有寫 `獨立盲審者：模型名稱與版本`，或把名稱放在括號裡 | `GATE-C-NO-BLIND-REVIEW` |
+| 盲審者與建置者相同。括號內的字不比對 | `GATE-C-SELF-REVIEW` |
 | 以上都沒有 | 通過 |
 
 下列內容不當成審查，也不影響結果：

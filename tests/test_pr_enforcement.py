@@ -178,6 +178,15 @@ class TestRequirePrReview(PrCase):
             self.assertEqual(self.found(BODY, review(name + verdict)), {self.NO_REVIEW}, verdict)
         self.assertEqual(self.found(BODY, review(state="CHANGES_REQUESTED")), {self.NO_REVIEW})
 
+    def test_a_second_verdict_that_is_not_a_pass_blocks_wherever_it_is_written(self):
+        for other in ("最終審查結論：不通過", "第二輪審查結論：不通過", "1) 審查結論：不通過", "## 審查結論\n\n不通過", "## 審查結論\n---\n- 要修改",
+                      "審查結論（第二輪）：不通過", "審查結論是不通過", "Final review verdict: rejected"):
+            for body in (VERDICT + other + "\n", other + "\n\n" + VERDICT):
+                self.assertEqual(self.found(BODY, review(body)), {self.NO_REVIEW}, body)
+        for body in ("## 審查結論\n\n" + VERDICT, "## 審查結論\n\n審查結論：通過\n獨立盲審者：model-beta-2\n", VERDICT + "\n## 最終審查結論\n\n**通過**\n",
+                     VERDICT + "審查結論（第二輪）：通過\n", VERDICT + "\n看過結帳頁，不通過的項目都已修好。\n"):
+            self.assertEqual(self.found(BODY, review(body)), set(), body)
+
     def test_only_the_latest_review_decides(self):
         late = {"at": "2026-12-20T11:00:00Z"}
         for body in (VERDICT.replace("通過", "不通過"), "結帳頁還有錯，先不要合併"):
@@ -208,6 +217,15 @@ class TestRequirePrReview(PrCase):
             body = BODY.replace("- 建置者：model-alpha-1\n", builder)
             self.assertEqual(self.found(body, review("建置者：model-alpha-1\n" + VERDICT)), {self.NO_REVIEW}, "the builder is named in the description only")
 
+    def test_a_name_inside_brackets_is_blocked_with_the_way_to_fix_it(self):
+        in_brackets = BODY.replace("model-alpha-1", "模型甲（1.0）")
+        for body, reviewer, want in ((BODY, "（model-beta-2）", self.NO_REVIEW), (in_brackets, "模型甲（2.0）", self.SELF),
+                                     (BODY.replace("model-alpha-1", "（model-alpha-1）"), "model-beta-2", self.NO_REVIEW)):
+            found = self.gate_c(body, review(f"獨立盲審者：{reviewer}\n審查結論：通過\n"))
+            self.assertEqual(ids(found), {want}, reviewer)
+            self.assertIn("不要放在括號裡", found[0])
+        self.assertEqual(self.found(BODY.replace("model-alpha-1", "模型甲 1.0"), review("獨立盲審者：模型甲 2.0\n審查結論：通過\n")), set())
+
     def test_unfilled_pr_template_proves_nothing(self):
         want = {self.NO_REVIEW, "GATE-C-NO-EVIDENCE", "GATE-C-NO-GAP-STATEMENT", "GATE-C-CLOSING-INCOMPLETE"}
         for body in (PR_TEMPLATE, PR_TEMPLATE.replace("\n", "\r\n"), ""):
@@ -231,7 +249,9 @@ class TestRequirePrReview(PrCase):
             m = re.search(r"^ *獨立盲審者：.+\n *審查結論：通過$", text, re.M)
             self.assertIsNotNone(m, rel)
             self.assertEqual(self.found(BODY, review(m.group(0))), {self.NO_REVIEW}, "copied without a name")
-            self.assertEqual(self.found(BODY, review(m.group(0).replace("（模型名稱與版本）", "model-beta-2"))), set(), rel)
+            self.assertEqual(self.found(BODY, review(m.group(0).replace("待補", "model-beta-2"))), set(), rel)
+            self.assertNotRegex(m.group(0), "[（(]", "a bracketed example invites a bracketed name")
+            self.assertIn("不要放在括號裡", text, rel)
 
     def test_a_report_alone_does_not_skip_the_closing_record(self):
         self.write("docs/reports/r.html", "<p>資深產品經理會多看的一點：折扣用完後的回訪率</p><h2>證據</h2><ul><li>28 筆樣本訂單逐筆比對</li></ul><p>缺口：無</p><svg></svg>")
@@ -259,7 +279,8 @@ class TestGateSettingsNeedApproval(PrCase):
 
     def test_settings_and_gate_workflows_need_a_name_and_a_date(self):
         for path in ("project.yaml", ".github/workflows/pm-gate.yml", ".github/workflows/pm-handoff-gate.yml"):
-            for body in (None, "", "調整設定", "- 決策者核准：\n- 規格：無", "- 決策者核准：王小明", "- 決策者核准：王小明 2026-12-20 不核准", f"<!-- {self.OK} -->", PR_TEMPLATE):
+            for body in (None, "", "調整設定", "- 決策者核准：\n- 規格：無", "- 決策者核准：王小明", "- 決策者核准：王小明 2026-12-20 不核准",
+                         "- 決策者核准：還沒拿到，2026-12-27 送出", "- 決策者核准：不需要，2026-12-20", f"<!-- {self.OK} -->", PR_TEMPLATE):
                 found = self.found(["src/app.py", path], body)
                 self.assertEqual(ids(found), {self.ID}, (path, body))
                 self.assertIn(path, found[0])

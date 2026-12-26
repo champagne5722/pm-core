@@ -132,6 +132,11 @@ class TestP2RiskTriage(Gate1Case):
         for text in ("王小明不核准，2026-12-27", "王小明，已駁回 2026-12-27", "王小明不同意 2026-12-27", "王小明拒絕，2026-12-27", "Rejected by Jason, 2026-12-27"):
             self.assertFalse(self.approved(text), text)
 
+    def test_saying_there_is_no_approval_is_not_an_approval(self):
+        for text in ("還沒拿到，2026-12-27 送出", "王小明還沒回覆，2026-12-27", "沒有核准，2026-12-27", "不需要，2026-12-20", "不用核准，2026-12-20", "免核准，2026-12-20",
+                     "無需核准，2026-12-20", "無人核准，2026-12-20", "毋須核准，2026-12-20", "未取得，2026-12-20", "Not required, 2026-12-20", "No approval needed, 2026-12-20"):
+            self.assertFalse(self.approved(text), text)
+
     def test_missing_unknown_or_multiple_tiers_rejected(self):
         for tier in ("", "medium", "feasibility / value"):
             self.assertIn("GATE-A-P2-NO-RISK-TIER", self.gate(tier=tier), tier)
