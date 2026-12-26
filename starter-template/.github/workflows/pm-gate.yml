@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
         with:
           repository: champagne5722/pm-core # public zero-secret core; needs no extra credential
-          ref: cda5209ed0d539fbf2413468c17822c992373b41 # immutable 40-char commit SHA of champagne5722/pm-core
+          ref: 322c09cdac2b38006705ffd68d1b24f5a3275910 # immutable 40-char commit SHA of champagne5722/pm-core
           path: _pm_playbook
       - name: 列出本次變更的檔案
         env:
