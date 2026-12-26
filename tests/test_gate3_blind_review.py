@@ -1,4 +1,4 @@
-"""Gate 3: independent cross-model blind review, evidence reconciliation, PM-report wording."""
+"""Gate 3: independent cross-model blind review, evidence reconciliation, PM-report diagram."""
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,11 +25,11 @@ def delivery_md(builder="model-alpha-1", reviewer="model-beta-2", evidence=EVIDE
 
 
 def pm_html(builder="model-alpha-1", reviewer="model-beta-2", svg=True, body="<p>結帳步驟由 5 步減為 3 步。</p>", evidence=True):
-    parts = ["<html><head><style>.cli{color:red}</style></head><body>", "<h1>結帳流程調整成果</h1>"]
+    parts = ["<html><head></head><body>", "<h1>結帳流程調整成果</h1>"]
     parts.append(f"<p>建置者：{builder}</p><p>獨立盲審者：{reviewer}</p>")
     parts.append(body)
     if svg:
-        parts.append('<svg role="img" aria-label="流程圖"><title>流程圖</title><text>JSON</text></svg>')
+        parts.append('<svg role="img" aria-label="流程圖"><title>流程圖</title></svg>')
     if evidence:
         parts.append(
             "<h2>證據對照</h2><table><tr><th>完成聲明</th><th>證據</th><th>缺口</th></tr>"
@@ -116,27 +116,21 @@ class TestPmReportOnlyChecks(Gate3Case):
     def test_good_pm_html_report_passes(self):
         self.assertEqual(self.report(pm_html()), set())
 
-    def test_jargon_in_pm_report_rejected(self):
-        found = self.report(pm_html(body="<p>已幫你跑完 webhook 跟 smoke test，JSON 沒錯。</p>"))
-        self.assertEqual(found, {"GATE-C-PM-JARGON"})
+    def test_technical_words_in_pm_report_prose_pass(self):
+        # Plain wording is judged by the blind reviewer, not by a word list.
+        prose = "客戶可以用 OAuth 登入，並把訂單匯出成 JSON 檔。"
+        self.assertEqual(self.report(pm_html(body=f"<p>{prose}</p>")), set())
+        self.assertEqual(self.report(delivery_md(body=prose), "report.md"), set())
 
     def test_pm_html_without_svg_rejected(self):
         self.assertEqual(self.report(pm_html(svg=False)), {"GATE-C-NO-DIAGRAM"})
 
     def test_legacy_bad_pm_html_still_caught(self):
         found = self.report("<html><body><p>已幫你跑完 webhook 跟 smoke test，JSON 沒錯。</p></body></html>")
-        self.assertLessEqual({"GATE-C-NO-DIAGRAM", "GATE-C-PM-JARGON", "GATE-C-NO-BLIND-REVIEW", "GATE-C-NO-EVIDENCE"}, found)
+        self.assertLessEqual({"GATE-C-NO-DIAGRAM", "GATE-C-NO-BLIND-REVIEW", "GATE-C-NO-EVIDENCE"}, found)
 
-    def test_no_false_positive_from_style_script_svg_or_model_names(self):
-        # "cli" in CSS, "JSON" inside the SVG, and a reviewer id ending in "-cli" are not prose jargon.
-        self.assertEqual(self.report(pm_html(reviewer="reviewer-cli-2")), set())
-
-    def test_markdown_pm_report_needs_no_svg_but_still_no_jargon(self):
+    def test_markdown_pm_report_needs_no_svg(self):
         self.assertEqual(self.report(delivery_md(), "report.md"), set())
-        self.assertEqual(self.report(delivery_md(body="我們接好了 OAuth。"), "report.md"), {"GATE-C-PM-JARGON"})
-
-    def test_engineering_delivery_may_use_jargon(self):
-        self.assertEqual(self.delivery(delivery_md(body="Uses a webhook and JSON payload; CLI only.")), set())
 
     def test_undeclared_engineering_spec_is_never_flagged(self):
         spec = self.dir / "eng-spec.md"

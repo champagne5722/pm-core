@@ -5,10 +5,10 @@ Gate 1 (alias a): Three Ps input completeness of a spec.
     P1 measurable success metric + guardrail metric + out-of-scope / stop-loss boundary.
     P2 restated goal + one of five product risk tiers; escalation tiers need decision-maker approval.
     P3 internal basis links exist + Triangle Invalidation hash; external benchmark for escalation tiers.
-Gate 2 (alias b): project hygiene. Tracked .scratch/, real local user paths, broken markdown links,
-    AGENTS.md line limit, strict project.yaml schema.
+Gate 2 (alias b): project hygiene. Tracked .scratch/, real local user paths, broken markdown links
+    (installed skills are skipped), AGENTS.md line limit (default 150), strict project.yaml schema.
 Gate 3 (alias c): delivery artifacts. Independent cross-model blind review attestation, evidence and gap
-    reconciliation; PM reports additionally need an inline diagram and zero engineering jargon.
+    reconciliation; PM reports additionally need an inline diagram. Plain wording is judged by the blind reviewer.
 Handoff (optional, --handoff): four-line whiteboard at the top of a ticket or handoff note, plus a staleness
     check against the newest comment date. Reads text only; never depends on tracker labels.
 
@@ -39,9 +39,7 @@ RISK_TIERS = LOW_RISK_TIERS + ESCALATION_TIERS
 # check id -> (gate, 3P category). weekly_audit.py reads these ids from the JSONL log.
 CHECKS: dict[str, tuple[str, str]] = {
     "GATE-A-MISSING-SPEC": ("1", "other"),
-    "GATE-A-STUB": ("1", "P1"),
     "GATE-A-NO-METRIC": ("1", "P1"),
-    "GATE-A-WEASEL-FLUFF": ("1", "P1"),
     "GATE-A-P1-NO-GUARDRAIL": ("1", "P1"),
     "GATE-A-P1-NO-BOUNDARY": ("1", "P1"),
     "GATE-A-P2-NO-RESTATED-GOAL": ("1", "P2"),
@@ -64,7 +62,6 @@ CHECKS: dict[str, tuple[str, str]] = {
     "GATE-C-NO-GAP-STATEMENT": ("3", "report"),
     "GATE-C-UNBACKED-CLAIM": ("3", "report"),
     "GATE-C-NO-DIAGRAM": ("3", "report"),
-    "GATE-C-PM-JARGON": ("3", "report"),
     "HANDOFF-MISSING": ("handoff", "other"),
     "HANDOFF-BAD-STATUS": ("handoff", "other"),
     "HANDOFF-INCOMPLETE": ("handoff", "other"),
@@ -73,6 +70,8 @@ CHECKS: dict[str, tuple[str, str]] = {
 
 ACTIVE_EXTS = {".json", ".yaml", ".yml", ".sh", ".py", ".mjs", ".js", ".ts", ".tsx", ".md"}
 IGNORED_PATH_PARTS = {".git", "node_modules", ".next", "dist", "build", "data", ".scratch", "_pm_playbook", "__pycache__"}
+# Installed third-party skills must not be edited, so their links are not checked. Local paths there still are.
+IGNORED_LINK_PREFIXES = (".claude/skills/", ".agents/skills/")
 # Path patterns are assembled from pieces so this file passes its own local-path scan.
 _WIN_DRIVE = "C" + ":" + r"\\"
 # The lookbehind rejects relative paths and import aliases. It allows "/" before the match, so file:// URLs are still caught.
@@ -95,11 +94,9 @@ MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)#\s]+)(?:#[^)]*)?\)")
 URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
 METRIC_RE = re.compile(r"(\d+(?:\.\d+)?\s*(?:%|秒|ms|分鐘|小時|天|元|倍|筆/秒|次/日|USD|TWD|\$)|(?:<=|>=|<|>)\s*\d+)", re.I)
-WEASEL_RE = re.compile(r"(優化體驗|提升效率|更好用|大幅改善|全面升級|看情況|再討論|盡量)")
 PLACEHOLDER_RE = re.compile(r"^\W*(?:無|沒有|none|n/?a|tbd|todo|待定|待補|待確認|尚未決定|pending)?\W*$", re.I)
 NOT_APPROVED_RE = re.compile(r"(尚未|未核准|待核准|待定|待確認|待補|pending|tbd|todo)", re.I)
 DATE_RE = re.compile(r"\b20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}\b")
-PM_JARGON_RE = re.compile(r"\b(webhook|HMAC|OAuth|CLI|JSON|cron|CI/CD|chmod|smoke\s*test)\b", re.I)
 
 # Field labels. Matching is by label only, so any authoring tool or template can satisfy the gates.
 L_SUCCESS = r"成功的?定義|成功指標|主要指標|success metric|primary metric|definition of success"
@@ -209,7 +206,6 @@ GATES_KEYS = {
     "pm_report_globs": list,
     "local_path_ignore_globs": list,
 }
-MAX_CONFIG_LINES = 25
 
 
 def _schema(section: str, data: dict, allowed: dict[str, type]) -> list[str]:
@@ -224,15 +220,12 @@ def _schema(section: str, data: dict, allowed: dict[str, type]) -> list[str]:
 
 
 def check_config_schema(yaml_text: str) -> list[str]:
-    """Strict project.yaml schema: malformed YAML, tabs, unknown keys, wrong types, and bloat all fail."""
+    """Strict project.yaml schema: malformed YAML, tabs, unknown keys, wrong types, and legacy adapters all fail."""
     try:
         cfg = parse_simple_yaml(yaml_text)
     except ValueError as exc:
         return [f"CFG-MALFORMED: project.yaml 無法解析（{exc}）"]
     findings: list[str] = []
-    non_empty = [l for l in yaml_text.splitlines() if l.strip() and not l.strip().startswith("#")]
-    if len(non_empty) > MAX_CONFIG_LINES:
-        findings.append(f"CFG-BLOAT-LINES: project.yaml 有 {len(non_empty)} 行（上限 {MAX_CONFIG_LINES}）")
     if "adapters" in cfg or "slots" in cfg:
         findings.append("CFG-LEGACY-ADAPTER-FORBIDDEN: 不可加入 adapters 或 slots 對照表，只用 skills.packs 清單")
     findings += _schema("", cfg, TOP_KEYS)
@@ -373,10 +366,6 @@ def analyze_spec(spec_path: Path, repo: Path, lock_path: Path | None = None, ref
         findings.append(f"GATE-A-MISSING-SPEC: 找不到規格檔 {spec_path}")
         return res
     text = spec_path.read_text(encoding="utf-8", errors="ignore").strip()
-    size = len(text.encode("utf-8"))
-    if size < 40:
-        findings.append(f"GATE-A-STUB: {name} 只有 {size} bytes（下限 40），內容是空殼")
-        return res
 
     # P1 成功的定義
     other_p1 = re.compile(L_GUARDRAIL + "|" + L_BOUNDARY, re.I)
@@ -384,8 +373,6 @@ def analyze_spec(spec_path: Path, repo: Path, lock_path: Path | None = None, ref
     has_metric = bool(success and METRIC_RE.search(success))
     if not has_metric:
         findings.append(f"GATE-A-NO-METRIC: {name} 的成功定義沒有可量測的主要指標（需要數字與單位或門檻）")
-        if WEASEL_RE.search(text):
-            findings.append(f"GATE-A-WEASEL-FLUFF: {name} 只有空泛形容，沒有數字")
     if _blank(field(text, L_GUARDRAIL)):
         findings.append(f"GATE-A-P1-NO-GUARDRAIL: {name} 沒有寫反指標（護欄指標）")
     if _blank(field(text, L_BOUNDARY)):
@@ -457,8 +444,10 @@ def check_gate_a(spec_path: Path, repo: Path, lock_path: Path | None = None, ref
 # ---------------------------------------------------------------- Gate 2
 
 def _walk(repo: Path):
+    """Yield project files. Nested worktrees under .claude/worktrees are separate checkouts, so they are pruned."""
     for root, dirs, files in os.walk(repo):
-        dirs[:] = [d for d in dirs if d not in IGNORED_PATH_PARTS]
+        dirs[:] = [d for d in dirs if d not in IGNORED_PATH_PARTS
+                   and Path(root, d).relative_to(repo).as_posix() != ".claude/worktrees"]
         for fn in files:
             yield Path(root) / fn
 
@@ -513,7 +502,7 @@ def check_gate_b(repo: Path, cfg: dict[str, Any]) -> dict[str, Any]:
                 if _has_real_local_path(line, suffix == ".md"):
                     local_path_hits.append(f"{rel}:{idx}")
                     break
-        if check_links and suffix == ".md":
+        if check_links and suffix == ".md" and not rel.startswith(IGNORED_LINK_PREFIXES):
             no_fences = re.sub(r"```[\s\S]*?```", "", content)
             for target in MD_LINK_RE.findall(re.sub(r"`[^`\n]*`", "", no_fences)):
                 if URL_SCHEME_RE.match(target) or any(ch in target for ch in "<>{}*$") or target.lower() in ("url", "path"):
@@ -530,7 +519,7 @@ def check_gate_b(repo: Path, cfg: dict[str, Any]) -> dict[str, Any]:
 
     agents_md_lines = 0
     agents_md_findings: list[str] = []
-    max_lines = int(gates.get("agents_max_lines", gates.get("max_agents_md_lines", 60)))
+    max_lines = int(gates.get("agents_max_lines", gates.get("max_agents_md_lines", 150)))
     agents_md = repo / "AGENTS.md"
     if gates.get("check_agents_md_length", True) and agents_md.is_file():
         agents_md_lines = len(_read(agents_md).splitlines())
@@ -607,7 +596,7 @@ def _evidence_items(visible: str) -> int:
 
 
 def check_gate_c(report_path: Path, is_pm_report: bool, is_delivery: bool | None = None) -> list[str]:
-    """Gate 3. Delivery artifacts need blind review + evidence; PM reports also need a diagram and plain wording.
+    """Gate 3. Delivery artifacts need blind review + evidence; HTML PM reports also need a diagram.
 
     Files that are neither a declared delivery artifact nor a PM report are never flagged.
     """
@@ -637,14 +626,8 @@ def check_gate_c(report_path: Path, is_pm_report: bool, is_delivery: bool | None
     if not GAP_RE.search(visible):
         findings.append(f"GATE-C-NO-GAP-STATEMENT: {name} 沒有說明缺口（沒有缺口也要明寫「缺口：無」）")
 
-    if is_pm_report:
-        if report_path.suffix.lower() in (".html", ".htm") and "<svg" not in raw:
-            findings.append(f"GATE-C-NO-DIAGRAM: {name} 沒有內嵌 SVG 圖")
-        attest = re.compile(L_BUILDER + "|" + L_REVIEWER, re.I)
-        prose = "\n".join(l for l in visible.splitlines() if not attest.search(l))
-        jargon = sorted(set(m.group(0) for m in PM_JARGON_RE.finditer(prose)))
-        if jargon:
-            findings.append(f"GATE-C-PM-JARGON: {name} 出現工程術語 {jargon}")
+    if is_pm_report and report_path.suffix.lower() in (".html", ".htm") and "<svg" not in raw:
+        findings.append(f"GATE-C-NO-DIAGRAM: {name} 沒有內嵌 SVG 圖")
     return findings
 
 

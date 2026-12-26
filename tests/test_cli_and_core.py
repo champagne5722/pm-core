@@ -105,7 +105,7 @@ class TestEndToEndCiCommand(CliCase):
         proc = subprocess.run(cmd, cwd=self.repo, capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 1)
         found = ids(json.loads(proc.stdout)["gate_c"])
-        self.assertLessEqual({"GATE-C-PM-JARGON", "GATE-C-NO-DIAGRAM", "GATE-C-NO-BLIND-REVIEW", "GATE-C-UNBACKED-CLAIM"}, found)
+        self.assertLessEqual({"GATE-C-NO-DIAGRAM", "GATE-C-NO-BLIND-REVIEW", "GATE-C-NO-EVIDENCE", "GATE-C-UNBACKED-CLAIM"}, found)
 
 
 class TestEventLog(CliCase):

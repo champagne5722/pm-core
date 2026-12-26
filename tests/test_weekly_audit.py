@@ -37,11 +37,11 @@ SAMPLE = [
     rec(35, check_id="GATE-B-SCRATCH-TRACKED", result="pass"),
     rec(10, check_id="GATE-B-SCRATCH-TRACKED", result="pass"),
     # Noisy check: more false positives than real catches.
-    rec(9, check_id="GATE-C-PM-JARGON", result="catch"),
-    rec(8, check_id="GATE-C-PM-JARGON", result="catch"),
-    rec(8, check_id="GATE-C-PM-JARGON", result="catch"),
-    rec(7, check_id="GATE-C-PM-JARGON", result="false_positive"),
-    rec(7, check_id="GATE-C-PM-JARGON", result="false_positive"),
+    rec(9, check_id="GATE-C-NO-DIAGRAM", result="catch"),
+    rec(8, check_id="GATE-C-NO-DIAGRAM", result="catch"),
+    rec(8, check_id="GATE-C-NO-DIAGRAM", result="catch"),
+    rec(7, check_id="GATE-C-NO-DIAGRAM", result="false_positive"),
+    rec(7, check_id="GATE-C-NO-DIAGRAM", result="false_positive"),
     # New check: only 3 days of history, zero catches so far.
     rec(3, check_id="GATE-A-P3-NO-EXTERNAL", result="pass"),
     # Other categories.
@@ -64,7 +64,7 @@ SAMPLE = [
     rec(3, escalated=True, risk_tier="usability-routine"),
     rec(3, escalated=True),
     # Outside the window: must not count.
-    rec(60, check_id="GATE-A-STUB", result="catch"),
+    rec(60, check_id="GATE-A-P1-NO-BOUNDARY", result="catch"),
     rec(60, result="error", error_class="只發生一次的錯"),
     rec(60, escalated=True, risk_tier="value"),
 ]
@@ -83,9 +83,9 @@ class TestAudit(unittest.TestCase):
     def test_per_check_roi(self):
         c = self.check("GATE-A-NO-METRIC")
         self.assertEqual((c["catches"], c["false_positives"], c["real_catches"], c["net_value"]), (3, 1, 2, 1))
-        c = self.check("GATE-C-PM-JARGON")
+        c = self.check("GATE-C-NO-DIAGRAM")
         self.assertEqual((c["catches"], c["false_positives"], c["real_catches"], c["net_value"]), (3, 2, 1, -1))
-        self.assertNotIn("GATE-A-STUB", [c["check_id"] for c in self.rep["checks"]], "records outside the window are excluded")
+        self.assertNotIn("GATE-A-P1-NO-BOUNDARY", [c["check_id"] for c in self.rep["checks"]], "records outside the window are excluded")
 
     def test_attention_bill_groups_by_tier_and_flags_low_risk_over_escalation(self):
         bill = self.rep["attention_bill"]
@@ -103,8 +103,8 @@ class TestAudit(unittest.TestCase):
 
     def test_false_positives_above_real_catches_is_pruning_candidate(self):
         cand = {p["check_id"]: p for p in self.rep["pruning_candidates"]}
-        self.assertIn("GATE-C-PM-JARGON", cand)
-        self.assertIn("誤判", cand["GATE-C-PM-JARGON"]["reason"])
+        self.assertIn("GATE-C-NO-DIAGRAM", cand)
+        self.assertIn("誤判", cand["GATE-C-NO-DIAGRAM"]["reason"])
 
     def test_useful_and_too_new_checks_are_not_pruning_candidates(self):
         cand = {p["check_id"] for p in self.rep["pruning_candidates"]}
@@ -120,11 +120,11 @@ class TestAudit(unittest.TestCase):
         self.assertEqual(rep["failure_distribution"]["P1"], 1)
         self.assertEqual(rep["hardening_candidates"], [])
         rep = run_audit(SAMPLE, window_days=90)
-        self.assertIn("GATE-A-STUB", [c["check_id"] for c in rep["checks"]])
+        self.assertIn("GATE-A-P1-NO-BOUNDARY", [c["check_id"] for c in rep["checks"]])
 
     def test_category_is_derived_from_check_id(self):
         expected = {
-            "GATE-A-P1-NO-GUARDRAIL": "P1", "GATE-A-WEASEL-FLUFF": "P1", "GATE-A-P2-NO-DECISION-APPROVAL": "P2",
+            "GATE-A-P1-NO-GUARDRAIL": "P1", "GATE-A-NO-METRIC": "P1", "GATE-A-P2-NO-DECISION-APPROVAL": "P2",
             "GATE-A-MISSING-BASIS": "P3-internal", "GATE-A-P3-NO-INTERNAL-BASIS": "P3-internal",
             "GATE-A-P3-NO-EXTERNAL": "P3-external", "GATE-C-SELF-REVIEW": "report", "GATE-B-BROKEN-LINK": "other", "": "other",
         }
