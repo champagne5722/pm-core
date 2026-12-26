@@ -9,7 +9,7 @@ Usage:
 
 Exit 0: done, including when there are no records. Exit 2: bad arguments, gh missing or not logged in, the repo is
 unreadable, or a download failed; --out is then left untouched, because a partial log would give wrong audit numbers.
-Read-only. Uses the active gh account or GH_TOKEN; never switches accounts and never prints a token.
+This command only reads. Uses the active gh account or GH_TOKEN; never switches accounts and never prints a token.
 """
 from __future__ import annotations
 
@@ -39,9 +39,11 @@ class ArtifactExpired(Exception):
     pass
 
 
-def gh_api(path: str) -> bytes:
+def gh_api(path: str, send: dict | None = None) -> bytes:
+    """GET, or POST when there is something to send. Raises FetchError."""
+    command = ["gh", "api", path] + (["--method", "POST", "--input", "-"] if send is not None else [])
     try:
-        proc = subprocess.run(["gh", "api", path], capture_output=True, timeout=TIMEOUT_SECONDS, check=False)
+        proc = subprocess.run(command, input=json.dumps(send).encode() if send is not None else None, capture_output=True, timeout=TIMEOUT_SECONDS, check=False)
     except FileNotFoundError:
         raise FetchError("找不到 gh。請先安裝 GitHub CLI。")
     except subprocess.TimeoutExpired:
@@ -55,6 +57,8 @@ def gh_api(path: str) -> bytes:
         raise ArtifactExpired
     if proc.returncode == 4 or code == "401":
         raise FetchError(f"gh 未登入，或登入已失效。gh 的訊息：{message}")
+    if code in ("403", "404") and send is not None:
+        raise FetchError(f"GitHub 拒絕這次寫入。gh 的訊息：{message}")
     if code in ("403", "404"):
         raise FetchError(f"目前的 gh 帳號讀不到這個 repo 或附件。gh 的訊息：{message}")
     raise FetchError(f"gh 執行失敗。gh 的訊息：{message or '無'}")

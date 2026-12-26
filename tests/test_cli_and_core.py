@@ -204,7 +204,6 @@ class TestCiWorkflowSafety(unittest.TestCase):
         self.assertIn("repository: champagne5722/pm-core", tpl)
         self.assertIsNotNone(re.search(r"^on:\s*\n\s+pull_request:", tpl, re.M))
         self.assertIsNone(re.search(r"^\s+push:", tpl, re.M))
-        self.assertIn("draft == false", tpl)
         for forbidden in ("secrets.", "DEPLOY_KEY", "ssh-key", "token:"):
             self.assertNotIn(forbidden, tpl)
         for action_ref in re.findall(r"uses:\s*\S+@(\S+)", tpl):
@@ -266,7 +265,7 @@ class TestCiWorkflowSafety(unittest.TestCase):
 
 class TestZeroLockInAndZeroLeak(unittest.TestCase):
     SOURCES = ["pm-gate/bin/pm_gate.py", "pm-gate/bin/weekly_audit.py", "docs/workflow.md", "pm-gate/ci/caller-workflow-template.yml",
-               "pm-gate/ci/handoff-workflow-template.yml", "pm-gate/bin/init_project.py"]
+               "pm-gate/ci/handoff-workflow-template.yml", "pm-gate/ci/review-workflow-template.yml", "pm-gate/bin/init_project.py"]
 
     def test_no_framework_or_pack_names_in_gates_docs_or_template(self):
         for rel in self.SOURCES:
@@ -311,7 +310,7 @@ class TestZeroLockInAndZeroLeak(unittest.TestCase):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertNotIn("封存", readme)
         for needle in ("pm-agent-playbook", "40", "--gate 1", "--gate a", "--gate all", "weekly_audit.py", "gh_account_guard.py", "--log-jsonl",
-                       "check-push", "git_pre_push_guard.sh", "fetch_gate_logs.py", "--no-verify", "init_project.py", "--existing", "--check", "--repos", "--gate 4", "error_log", "--diff-files", "--pr-body", "--pr-reviews", "--summary-md", "require_pr_spec", "require_pr_review"):
+                       "check-push", "git_pre_push_guard.sh", "fetch_gate_logs.py", "--no-verify", "init_project.py", "--existing", "--check", "--require-check", "--base", "--repos", "--gate 4", "error_log", "--diff-files", "--pr-body", "--pr-reviews", "--summary-md", "require_pr_spec", "require_pr_review"):
             self.assertIn(needle, readme)
 
     def test_workflow_doc_is_the_only_copy_of_the_rules(self):

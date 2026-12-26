@@ -180,6 +180,30 @@ class TestModelSplitAndWeeklyNumbers(unittest.TestCase):
         self.assertIn("小修 3 件", wa.render_md(rep))
 
 
+class TestCatchesPerPullRequest(unittest.TestCase):
+    ID = "GATE-C-NO-BLIND-REVIEW"
+
+    def row(self, *records):
+        rep = run_audit(records)
+        return rep, next(c for c in rep["checks"] if c["check_id"] == self.ID)
+
+    def test_waiting_for_a_review_is_not_a_catch(self):
+        rep, check = self.row(*(rec(2, check_id=self.ID, result="waiting", change=f"refs/pull/{n}/merge") for n in range(3)))
+        self.assertEqual((check["catches"], check["real_catches"], check["waiting"], rep["failure_distribution"]["report"]), (0, 0, 3, 0))
+        rep, _ = self.row(rec(30, check_id=self.ID, result="pass"), rec(2, check_id=self.ID, result="waiting"))
+        self.assertIn("另有 1 次是正常等待審查", rep["pruning_candidates"][0]["reason"])
+
+    def test_one_pr_counts_once_per_check(self):
+        same = [rec(d, check_id=self.ID, result="catch", project="p", change="refs/pull/1/merge") for d in (3, 2, 1)]
+        rep, check = self.row(*same, rec(1, check_id=self.ID, result="catch", project="p", change="refs/pull/2/merge"),
+                              rec(1, check_id="GATE-A-NO-METRIC", result="catch", project="p", change="refs/pull/1/merge"))
+        self.assertEqual((check["catches"], rep["failure_distribution"]["report"], rep["failure_distribution"]["P1"]), (2, 2, 1))
+        _, check = self.row(*({**same[0], "repo": r} for r in ("a/x", "a/y")))
+        self.assertEqual(check["catches"], 2, "the same number in two repos")
+        _, check = self.row(*(rec(1, check_id=self.ID, result="catch") for _ in range(2)))
+        self.assertEqual(check["catches"], 2, "records without a PR cannot be told apart")
+
+
 class TestProposals(unittest.TestCase):
     def test_test_data_gives_exactly_one_removal_and_one_new_check_proposal(self):
         rows = [rec(d, check_id="GATE-B-SCRATCH-TRACKED", result="pass") for d in (29, 21, 14, 7, 1)]

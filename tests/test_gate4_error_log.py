@@ -1,5 +1,6 @@
 """Gate 4: a mistake that happens again must leave a check behind. The first time is only recorded."""
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -33,6 +34,83 @@ class Gate4Case(unittest.TestCase):
         self.assertEqual(code, 1 if out["gate_d"] else 0)
         self.assertLessEqual(ids(out["gate_d"]), {ID})
         return out["gate_d"]
+
+
+class TestRepeatNeedsANewCheck(Gate4Case):
+    """With the list of changed files, a repeat added by this change must name a check that this change adds or edits."""
+
+    def commit(self):
+        git = ["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-qm", "x", "--allow-empty"], check=True)
+        return subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+
+    def base(self, *rows, rel="docs/error-log.md"):
+        self.write("tests/test_old.py", "")
+        self.write(".github/workflows/pm-gate.yml", "name: x\n")
+        self.write(rel, HEAD + "".join(rows))
+        self.sha = self.commit()
+
+    def change(self, *rows, files=(), rel="docs/error-log.md", base=True):
+        self.write(rel, HEAD + "".join(rows))
+        listed = Path(self._td.name) / ".git/changed.txt"
+        listed.write_text("\n".join([rel, *files]) + "\n", encoding="utf-8")
+        code, out = run_gate("--repo", self.repo, "--gate", "4", "--diff-files", listed, *(["--base", self.sha] if base else []))
+        self.assertEqual(code, 1 if out["gate_d"] else 0)
+        return out["gate_d"]
+
+    def test_a_file_that_was_already_there_is_not_a_new_check(self):
+        self.base(row())
+        for check in ("tests/test_old.py", ".github/workflows/pm-gate.yml"):
+            found = self.change(row(), row(check=check))
+            self.assertEqual(ids(found), {ID}, check)
+            self.assertIn("這次變更新增或修改", found[0])
+            self.assertEqual(self.change(row(), row(check=check), files=[check]), [], "edited in this change")
+        self.write("tests/test_new.py", "")
+        self.assertEqual(self.change(row(), row(check="tests/test_new.py"), files=["tests/test_new.py"]), [])
+
+    def test_older_rows_are_not_asked_again(self):
+        old = [row(), row(check="tests/test_old.py")]
+        self.base(*old)
+        self.assertEqual(self.change(*old, row(category="連結失效")), [], "another category, for the first time")
+        self.assertEqual(self.change(old[0].replace("沒有標單位", "沒有標示單位"), old[1]), [], "a typo in an old row is not a new mistake")
+        third = row(check="tests/test_old.py", date="2026-12-28")
+        self.assertEqual(len(self.change(*old, third)), 1, "the third time needs a change to the check as well")
+        self.assertEqual(self.change(*old, third, files=["tests/test_old.py"]), [])
+
+    def test_the_first_time_is_known_from_the_main_branch(self):
+        self.base(row(check="tests/test_old.py"))
+        self.assertEqual(len(self.change(row(check="tests/test_old.py"), row())), 1, "the repeat may not go back to a note")
+        self.base()
+        self.assertEqual(self.change(row()), [])
+        self.assertEqual(self.change(row(check="tests/test_old.py")), [], "the first time is free")
+        self.assertEqual(len(self.change(row(), row())), 1)
+        self.assertEqual(len(self.change(row(), row(check="tests/test_old.py"))), 1)
+
+    def test_an_unchanged_log_and_a_moved_log_add_nothing(self):
+        rows = [row(), row(check="tests/test_old.py")]
+        self.base(*rows)
+        listed = Path(self._td.name) / ".git/changed.txt"
+        listed.write_text("src/a.py\n", encoding="utf-8")
+        self.assertEqual(run_gate("--repo", self.repo, "--gate", "4", "--diff-files", listed)[0], 0)
+        self.write("project.yaml", "project: demo\ngates:\n  error_log: notes/log.md\n")
+        self.assertEqual(self.change(*rows, rel="notes/log.md", files=["project.yaml"]), [])
+
+    def test_without_the_base_every_row_counts_as_new_and_a_wrong_base_fails(self):
+        self.base(row())
+        self.assertEqual(len(self.change(row(), row(check="tests/test_old.py"), base=False)), 1)
+        code, out = run_gate("--repo", self.repo, "--gate", "4", "--base", "0" * 40)
+        self.assertEqual((code, ids(out["config_findings"])), (1, {"CFG-MISSING"}))
+
+    def test_commits_made_on_main_in_the_meantime_do_not_count(self):
+        self.base(row())
+        fork = self.sha
+        git = ["git", "-C", str(self.repo)]
+        self.write("docs/error-log.md", HEAD + row() + row(category="別的") + row(category="別的", check="tests/test_old.py"))
+        newer = self.commit()
+        subprocess.run([*git, "checkout", "-q", fork], check=True)
+        self.sha = newer
+        self.assertEqual(len(self.change(row(), row(check="tests/test_old.py"))), 1)
 
 
 class TestErrorLog(Gate4Case):

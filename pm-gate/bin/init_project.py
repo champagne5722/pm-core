@@ -5,10 +5,12 @@
     init_project.py --target ../my-app --project my-app --existing     existing project, only the missing gate files
     init_project.py --target ../my-app --check                         self-check, reads only
 
+--require-check, with either of the first two, also makes pm-gate a required check of the main branch on GitHub.
 New project: nothing is written when any file conflicts, unless --force is given. Identical files are skipped.
-Existing project: never overwrites; ends with the list of changes the project still has to make itself.
-Self-check: five results, each failure with the next step. Uses the active gh account and never switches accounts.
-Exit codes: 0 done (or a clean dry run, or every result passed), 1 conflicts or a failed result, 2 invalid arguments.
+Existing project: never overwrites; adds the missing section to AGENTS.md, and ends with the list of changes the project
+still has to make itself.
+Self-check: six results, each failure with the next step. Uses the active gh account and never switches accounts.
+Exit codes: 0 done (or a clean dry run, or every result passed), 1 conflicts, a failed result or a check that could not be required, 2 invalid arguments.
 """
 from __future__ import annotations
 
@@ -26,11 +28,16 @@ from gh_account_guard import push_owner
 
 CORE_DIR = Path(__file__).resolve().parent.parent.parent
 TEMPLATE_DIR = CORE_DIR / "starter-template"
-PR_WORKFLOW, HANDOFF_WORKFLOW = pm_gate.PR_WORKFLOW, pm_gate.HANDOFF_WORKFLOW
+PR_WORKFLOW, REVIEW_WORKFLOW, HANDOFF_WORKFLOW = pm_gate.PR_WORKFLOW, pm_gate.REVIEW_WORKFLOW, pm_gate.HANDOFF_WORKFLOW
 PR_TEMPLATE, ISSUE_TEMPLATE = ".github/PULL_REQUEST_TEMPLATE.md", ".github/ISSUE_TEMPLATE/work-item.md"
-EXISTING_FILES = ("project.yaml", PR_WORKFLOW, HANDOFF_WORKFLOW, ISSUE_TEMPLATE, PR_TEMPLATE, pm_gate.ERROR_LOG_DEFAULT)
+ENTRY, ENTRY_SECTION = "AGENTS.md", r"每個變更要交(?:出)?什麼"
+EXISTING_FILES = (ENTRY, "project.yaml", PR_WORKFLOW, REVIEW_WORKFLOW, HANDOFF_WORKFLOW, ISSUE_TEMPLATE, PR_TEMPLATE, pm_gate.ERROR_LOG_DEFAULT)
 # Without these the workflow still runs, but a gate silently has nothing to check.
-WORKFLOW_NEEDS = {PR_WORKFLOW: ("--diff-files", "--pr-body", "--pr-reviews"), HANDOFF_WORKFLOW: ("minute: '2-digit'", "--latest-comment-date")}
+WORKFLOW_NEEDS = {PR_WORKFLOW: ("--diff-files", "--base", "--pr-body", "--pr-reviews"), REVIEW_WORKFLOW: ("pull_request_review:", "actions: write", "reRunWorkflow"),
+                  HANDOFF_WORKFLOW: ("minute: '2-digit'", "--latest-comment-date")}
+# An older PR workflow reported a second check from the review event, and let drafts pass as skipped.
+WORKFLOW_OUTDATED = {PR_WORKFLOW: ("pull_request_review:", "pull_request.draft")}
+STARTER_URL = "https://github.com/champagne5722/pm-core/blob/main/starter-template/"
 REQUIRED_CHECK = "pm-gate"  # the job name in the PR workflow
 CHECK_PROGRAM = "pm-gate/bin/pm_gate.py"
 PLACEHOLDER = "__PROJECT_NAME__"
@@ -38,9 +45,10 @@ SHA_RE = re.compile(r"[0-9a-f]{40}")
 PINNED_REF_RE = re.compile(r"(?m)^(\s*ref:\s*)[0-9a-f]{40}\b")
 # The name lands in YAML and Markdown, so it must stay a plain string in both.
 PROJECT_RE = re.compile(r"(?!\d+$)(?!(?:true|false|null|yes|no|on|off)$)\w[\w.-]{0,99}", re.I)
+URL_RE = pm_gate.URL_SCHEME_RE
 IGNORED_NAMES = {".DS_Store"}
 
-CREATE, SKIP, OVERWRITE, CONFLICT, KEEP = "建立", "跳過（內容相同）", "覆寫", "衝突（檔案已存在）", "保留既有檔案"
+CREATE, SKIP, OVERWRITE, CONFLICT, KEEP, EXTEND = "建立", "跳過（內容相同）", "覆寫", "衝突（檔案已存在）", "保留既有檔案", "在檔尾補上段落"
 BLOCKED = "無法寫入（位置被資料夾或外部連結占用）"
 
 
@@ -80,6 +88,24 @@ def _gates(target: Path) -> dict:
         return {}
 
 
+def _entry(target: Path, template: str) -> tuple[str, bytes]:
+    """(action, content) of AGENTS.md in an existing project: the whole file, or only the section that says what each change delivers."""
+    def link(m: re.Match) -> str:  # guides that this mode does not add to the project are read in the template
+        rel = m.group(1)
+        return m.group(0) if URL_RE.match(rel) or (target / rel).exists() or (rel == pm_gate.ERROR_LOG_DEFAULT and not _gates(target).get("error_log")) else f"]({STARTER_URL}{rel})"
+    template = re.sub(r"\]\(([^)#\s]+)\)", link, template)
+    dest = target / ENTRY
+    if not _taken(ENTRY, target):
+        return (BLOCKED if _blocked(dest, target) else CREATE), template.encode("utf-8")
+    if not dest.is_file() or dest.is_symlink():
+        return KEEP, b""
+    old = dest.read_bytes()
+    if pm_gate.field(old.decode("utf-8", "ignore"), ENTRY_SECTION, mode="heading") is not None:
+        return KEEP, old
+    section = re.search(r"(?ms)^## 每個變更要交什麼\n.*?(?=^## |\Z)", template).group(0)
+    return EXTEND, old.rstrip(b"\n") + b"\n\n" + section.rstrip("\n").encode("utf-8") + b"\n"
+
+
 def plan(target: Path, project: str, ref: str = "", force: bool = False, existing: bool = False) -> list[tuple[str, str, bytes]]:
     """(action, relative path, content) for every template file, or only the gate files. Reads only."""
     items = []
@@ -89,7 +115,9 @@ def plan(target: Path, project: str, ref: str = "", force: bool = False, existin
             continue
         content = render(rel, src.read_text(encoding="utf-8"), project, ref).encode("utf-8")
         dest = target / rel
-        if existing and _taken(rel, target):
+        if existing and rel == ENTRY:
+            action, content = _entry(target, content.decode("utf-8"))
+        elif existing and _taken(rel, target):
             action = SKIP if dest.is_file() and dest.read_bytes() == content else KEEP
         elif _blocked(dest, target):
             action = BLOCKED
@@ -132,18 +160,24 @@ def _check_workflow(target: Path, rel: str) -> tuple[str, str]:
     if not path.is_file():
         return f"找不到 {rel}", "用 --existing 補上流程檔"
     text = path.read_text(encoding="utf-8", errors="ignore")
+    active = re.sub(r"(?m)(?:^|\s)#.*$", "", text)
+    missing = [need for need in WORKFLOW_NEEDS[rel] if need not in active]
+    outdated = [old for old in WORKFLOW_OUTDATED.get(rel, ()) if old in active]
+    replace = "用 pm-gate/ci/ 的範本整份取代"
+    if rel == REVIEW_WORKFLOW:  # it uses nothing from pm-core, so there is no version to compare
+        return (f"{rel} 的內容不完整，缺少 {'、'.join(missing)}，審查通過後不會自動重跑檢查", replace) if missing else ("", "")
     blocks = [b for b in re.split(r"(?m)^(?=\s*-\s+)", text) if re.search(r"(?m)^\s*repository:\s*['\"]?champagne5722/pm-core\b", b)]
     if not blocks:
-        return f"{rel} 沒有取用 pm-core 的檢查程式", "用 pm-gate/ci/ 的範本整份取代"
+        return f"{rel} 沒有取用 pm-core 的檢查程式", replace
     head = (_git(CORE_DIR, "rev-parse", "HEAD") or b"").decode().strip()
     repin = f"先更新本機的 pm-core，再把 ref 改成檢查程式目前的版本 {head or '（這份 pm-core 沒有版本紀錄，請改用 git clone 取得）'}"
     problems = pm_gate.check_ci_workflow_safety(text)
     if problems:
         return "；".join(problems), repin
-    active = re.sub(r"(?m)(?:^|\s)#.*$", "", text)
-    missing = [need for need in WORKFLOW_NEEDS[rel] if need not in active]
     if missing:
-        return f"{rel} 的內容是舊版，缺少 {'、'.join(missing)}，對應的檢查不會作用", "用 pm-gate/ci/ 的範本整份取代"
+        return f"{rel} 的內容是舊版，缺少 {'、'.join(missing)}，對應的檢查不會作用", replace
+    if outdated:
+        return f"{rel} 的內容是舊版，含有 {'、'.join(outdated)}：審查通過後合併仍會被鎖住，或草稿會被當成通過", replace
     # Same program = same version. Comparing commit hashes would fail after every change to a document.
     current = (CORE_DIR / CHECK_PROGRAM).read_bytes()
     for ref in re.findall(r"(?m)^\s*ref:\s*([0-9a-f]{40})\b", "\n".join(blocks)):
@@ -156,38 +190,94 @@ def _check_workflow(target: Path, rel: str) -> tuple[str, str]:
 
 
 def _check_entry(target: Path) -> tuple[str, str]:
-    path = target / "AGENTS.md"
-    body = pm_gate.field(path.read_text(encoding="utf-8", errors="ignore"), r"每個變更要交(?:出)?什麼", mode="heading") if path.is_file() else None
+    path = target / ENTRY
+    body = pm_gate.field(path.read_text(encoding="utf-8", errors="ignore"), ENTRY_SECTION, mode="heading") if path.is_file() else None
     if pm_gate._filled((body or "").splitlines()):
         return "", ""
     return ("AGENTS.md 沒有寫「每個變更要交什麼」" if path.is_file() else "找不到 AGENTS.md",
             "在 AGENTS.md 加上標題「每個變更要交什麼」與內容，可參考 starter-template/AGENTS.md，連結改成專案內的實際位置")
 
 
-def _check_required(target: Path) -> tuple[str, str]:
+def _repo(target: Path) -> str:
+    """OWNER/NAME of the GitHub remote, or empty."""
     url = (_git(target, "remote", "get-url", "origin") or b"").decode().strip()
     m = re.search(r"[/:]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", url)
-    if not m or not push_owner(url):
-        return "查不到：這個資料夾沒有連到 GitHub 的 origin", "建立 GitHub repo 並推送後再執行一次"
-    repo = m.group(1)
-    try:
-        branch = json.loads(gh_api(f"repos/{repo}"))["default_branch"]
-        data = json.loads(gh_api(f"repos/{repo}/branches/{quote(branch, safe='')}"))
-        required = set(((data.get("protection") or {}).get("required_status_checks") or {}).get("contexts") or [])
-        if REQUIRED_CHECK not in required:
-            for rule in json.loads(gh_api(f"repos/{repo}/rules/branches/{quote(branch, safe='')}")):
-                if rule["type"] == "required_status_checks":
-                    required |= {c["context"] for c in rule["parameters"]["required_status_checks"]}
-    except FetchError as exc:
-        if "Upgrade to GitHub" in str(exc):
-            return ("主線沒有設定必過檢查，而且目前的方案不支援：免費方案的私有 repo 不能設定",
-                    "改用付費方案或把 repo 改成公開。都不做時，檢查只會顯示結果，擋不住合併")
+    return m.group(1) if m and push_owner(url) else ""
+
+
+NO_REMOTE = "這個資料夾沒有連到 GitHub 的 origin", "建立 GitHub repo 並設定 origin 後再執行一次"
+LOOKUP_ERRORS = (FetchError, ArtifactExpired, ValueError, KeyError, TypeError, AttributeError)
+
+
+def _lookup_problem(exc: Exception) -> tuple[str, str]:
+    if "Upgrade to GitHub" in str(exc):
+        return ("目前的方案不支援必過檢查：免費方案的私有 repo 不能設定",
+                "改用付費方案或把 repo 改成公開。都不做時，檢查只會顯示結果，擋不住合併")
+    if isinstance(exc, FetchError):
         return f"查不到。{' '.join(str(exc).split())}", "確認目前的 gh 帳號能讀這個 repo，再執行一次"
-    except (ValueError, KeyError, TypeError, AttributeError, ArtifactExpired):
-        return "查不到：GitHub 回傳的內容無法解析", "稍後再執行一次"
-    if REQUIRED_CHECK in required:
+    return "查不到：GitHub 回傳的內容無法解析", "稍後再執行一次"
+
+
+def _required_checks(repo: str) -> tuple[str, set[str], set[str]]:
+    """(main branch, checks required of everyone, checks that administrators may skip), from branch protection and rulesets."""
+    branch = json.loads(gh_api(f"repos/{repo}"))["default_branch"]
+    try:
+        data = json.loads(gh_api(f"repos/{repo}/branches/{quote(branch, safe='')}"))
+    except FetchError as exc:
+        if "HTTP 404" not in str(exc):
+            raise
+        data = {}  # no commit yet; a ruleset can already apply
+    protection = (data.get("protection") or {}).get("required_status_checks") or {}
+    everyone, spared = set(protection.get("contexts") or []), set()
+    if protection.get("enforcement_level") == "non_admins":
+        everyone, spared = spared, everyone
+    if REQUIRED_CHECK not in everyone:
+        for rule in json.loads(gh_api(f"repos/{repo}/rules/branches/{quote(branch, safe='')}?per_page=100")):
+            if rule["type"] == "required_status_checks":
+                everyone |= {c["context"] for c in rule["parameters"]["required_status_checks"]}
+    return branch, everyone, spared
+
+
+def _check_required(target: Path) -> tuple[str, str]:
+    repo = _repo(target)
+    if not repo:
+        return NO_REMOTE
+    try:
+        branch, everyone, spared = _required_checks(repo)
+    except LOOKUP_ERRORS as exc:
+        return _lookup_problem(exc)
+    if REQUIRED_CHECK in everyone:
         return "", ""
-    return (f"主線 {branch} 的必過檢查沒有 {REQUIRED_CHECK}", f"在 GitHub 的分支保護規則，把 {REQUIRED_CHECK} 設為 {branch} 的必要檢查")
+    return (f"主線 {branch} 的必過檢查有 {REQUIRED_CHECK}，但管理者可以略過" if REQUIRED_CHECK in spared else f"主線 {branch} 的必過檢查沒有 {REQUIRED_CHECK}",
+            f"執行接上專案的指令並加上 --require-check，或在 GitHub 把 {REQUIRED_CHECK} 設為 {branch} 的必要檢查，對管理者也生效")
+
+
+def require_check(target: Path) -> tuple[str, str, str]:
+    """(what was done, problem, next step). Adds a ruleset of its own, so checks that are already required stay as they are.
+
+    Rulesets and branch protection apply side by side. The list of people who may bypass this one is empty, administrators included.
+    """
+    repo = _repo(target)
+    if not repo:
+        return "", *NO_REMOTE
+    try:
+        branch, everyone, _ = _required_checks(repo)
+        if REQUIRED_CHECK in everyone:
+            return f"主線 {branch} 已經要求 {REQUIRED_CHECK} 通過，沒有更動 GitHub 的設定。", "", ""
+    except LOOKUP_ERRORS as exc:
+        return "", *_lookup_problem(exc)
+    try:
+        gh_api(f"repos/{repo}/rulesets", {
+            "name": f"{REQUIRED_CHECK} required", "target": "branch", "enforcement": "active", "bypass_actors": [],
+            "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+            "rules": [{"type": "required_status_checks", "parameters": {
+                "required_status_checks": [{"context": REQUIRED_CHECK}], "strict_required_status_checks_policy": False,
+                "do_not_enforce_on_create": True}}]})  # so the first push to an empty repo can create the branch
+    except LOOKUP_ERRORS as exc:
+        if "HTTP 404" in str(exc) or "HTTP 403" in str(exc) and "Upgrade to GitHub" not in str(exc):
+            return "", f"目前的 gh 帳號沒有這個 repo 的管理者權限。{' '.join(str(exc).split())}", "請 repo 的管理者執行同一個指令"
+        return "", *_lookup_problem(exc)
+    return f"已在 GitHub 新增規則集，主線 {branch} 必須通過 {REQUIRED_CHECK} 才能合併，管理者也一樣。原有的必過檢查沒有更動。", "", ""
 
 
 def self_check(target: Path) -> list[tuple[str, str, str]]:
@@ -195,16 +285,27 @@ def self_check(target: Path) -> list[tuple[str, str, str]]:
     return [
         ("設定檔", *_check_config(target)),
         ("PR 檢查流程檔", *_check_workflow(target, PR_WORKFLOW)),
+        ("審查後重跑流程檔", *_check_workflow(target, REVIEW_WORKFLOW)),
         ("交接白板流程檔", *_check_workflow(target, HANDOFF_WORKFLOW)),
         ("入口檔", *_check_entry(target)),
         ("主線必過檢查", *_check_required(target)),
     ]
 
 
+def print_self_check(target: Path) -> int:
+    """Prints every result. Returns the number that failed."""
+    results = self_check(target)
+    for item, problem, step in results:
+        print(f"不通過：{item}。{problem}。下一步：{step}。" if problem else f"通過：{item}")
+    failed = sum(bool(problem) for _, problem, _ in results)
+    print(f"結果：{len(results) - failed} 項通過，{failed} 項不通過。")
+    return failed
+
+
 def remaining_changes(target: Path, items: list[tuple[str, str, bytes]]) -> list[str]:
     """What --existing cannot do for the project: kept files, failed self-check items, and old files the gates may block."""
     todo = [f"{rel}：保留了專案原本的內容，對照 starter-template/{rel} 補上缺的欄位" for action, rel, _ in items
-            if action == KEEP and rel not in (PR_WORKFLOW, HANDOFF_WORKFLOW)]
+            if action == KEEP and rel not in (ENTRY, PR_WORKFLOW, REVIEW_WORKFLOW, HANDOFF_WORKFLOW)]
     if any(action == CREATE and rel == "project.yaml" for action, rel, _ in items):
         todo.append("project.yaml：把 spec_globs、delivery_globs、pm_report_globs 改成專案實際放規格、交付與報告的位置")
     todo += [f"{item}：{problem}。下一步：{step}" for item, problem, step in self_check(target) if problem]
@@ -220,19 +321,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dry-run", action="store_true", help="List what would happen without writing")
     ap.add_argument("--force", action="store_true", help="Overwrite existing files")
     ap.add_argument("--existing", action="store_true", help="Add only the missing gate files to an existing project; never overwrites")
+    ap.add_argument("--require-check", action="store_true", help=f"Also make {REQUIRED_CHECK} a required check of the main branch on GitHub; adds to what is already required")
     ap.add_argument("--check", action="store_true", help="Self-check: report whether the project is connected correctly; reads only")
     args = ap.parse_args(argv)
 
     if args.check:
+        if args.require_check:
+            ap.error("--check 只讀取，不能和 --require-check 一起用")
         target = Path(args.target).resolve()
         if not target.is_dir():
             ap.error("--target 必須是既有的資料夾")
-        results = self_check(target)
-        for item, problem, step in results:
-            print(f"不通過：{item}。{problem}。下一步：{step}。" if problem else f"通過：{item}")
-        failed = sum(bool(problem) for _, problem, _ in results)
-        print(f"結果：{len(results) - failed} 項通過，{failed} 項不通過。")
-        return 1 if failed else 0
+        return 1 if print_self_check(target) else 0
     if args.existing and args.force:
         ap.error("--existing 不覆寫任何檔案，不能和 --force 一起用")
     if not PROJECT_RE.fullmatch(args.project):
@@ -252,21 +351,28 @@ def main(argv: list[str] | None = None) -> int:
     if refused:
         print(f"結果：有 {len(refused)} 個檔案衝突，沒有寫入任何檔案。確認可以覆寫後加上 --force；無法寫入的位置要先手動處理。")
         return 1
-    count = sum(action in (CREATE, OVERWRITE) for action, _, _ in items)
+    count = sum(action in (CREATE, OVERWRITE, EXTEND) for action, _, _ in items)
     if args.dry_run:
-        print(f"結果：預覽模式，沒有寫入任何檔案。正式執行會寫入 {count} 個檔案。")
+        print(f"結果：預覽模式，沒有寫入任何檔案。正式執行會寫入 {count} 個檔案。"
+              + (f"也會在 GitHub 把 {REQUIRED_CHECK} 加進主線的必過檢查。" if args.require_check else ""))
         return 0
     for action, rel, content in items:
-        if action in (CREATE, OVERWRITE):
+        if action in (CREATE, OVERWRITE, EXTEND):
             dest = target / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(content)
     print(f"結果：已寫入 {count} 個檔案。")
+    problem = ""
+    if args.require_check:
+        done, problem, step = require_check(target)
+        print(f"沒有把 {REQUIRED_CHECK} 設為主線的必過檢查。{problem}。下一步：{step}。" if problem else done)
     if args.existing:
         print("這個專案還要自己改的地方：")
         for change in remaining_changes(target, items):
             print(f"- {change}")
-    return 0
+    elif args.require_check:
+        print_self_check(target)
+    return 1 if problem else 0
 
 
 if __name__ == "__main__":

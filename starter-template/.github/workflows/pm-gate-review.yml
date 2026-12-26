@@ -1,0 +1,38 @@
+name: PM Gate Review
+on:
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+permissions:
+  actions: write # only to rerun the PR check
+  pull-requests: read
+concurrency:
+  group: pm-gate-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  pm-gate-review: # not the required check: it reruns pm-gate, which reads the reviews again
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 審查後重跑合併前檢查
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
+        with:
+          script: |
+            const head_sha = context.payload.pull_request.head.sha;
+            const pr = { ...context.repo, pull_number: context.payload.pull_request.number };
+            const manual = '請編輯一次 PR 說明，檢查會重新執行並讀取最新的審查。';
+            for (let i = 0; i < 180; i++) { // a run cannot be rerun before it ends; wait up to 15 minutes
+              const { data: pull } = await github.rest.pulls.get(pr);
+              if (pull.head.sha !== head_sha) return core.info('PR 已有更新的提交，由該提交自己的檢查決定。');
+              const { data } = await github.rest.actions.listWorkflowRuns({ ...context.repo, workflow_id: 'pm-gate.yml', event: 'pull_request', head_sha, per_page: 100 });
+              const run = data.workflow_runs.sort((a, b) => b.id - a.id)[0];
+              if (run?.status === 'completed') {
+                try {
+                  await github.rest.actions.reRunWorkflow({ ...context.repo, run_id: run.id });
+                } catch (e) { // forks get a read-only credential; GitHub allows 50 reruns within 30 days
+                  core.setFailed(`無法重跑合併前檢查：${e.message}。${manual}`);
+                }
+                return;
+              }
+              await new Promise(done => setTimeout(done, 5000));
+            }
+            core.setFailed(`等不到這個提交的合併前檢查結束。${manual}`);

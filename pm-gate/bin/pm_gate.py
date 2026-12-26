@@ -10,11 +10,12 @@ Gate 1 (alias a): Three Ps input completeness of a spec.
     and a walked case.
 Gate 2 (alias b): project hygiene. Tracked .scratch/, real local user paths, broken markdown links
     (installed skills are skipped), AGENTS.md line limit (default 150), strict project.yaml schema.
-Gate 3 (alias c): delivery artifacts. Evidence and gap reconciliation, the closing numbers and the business chain;
+Gate 3 (alias c): delivery artifacts. Evidence for every claim, a gap statement, the closing numbers and the business chain;
     PM reports need the senior PM note, and an inline diagram when they are HTML. Plain wording is judged by the
     blind reviewer.
 Gate 4 (alias d): the project's error log (default docs/error-log.md). Every row is complete, and a category that
-    happens again names an existing check file each time. Only the first time may be just recorded.
+    happens again names an existing check file each time. Only the first time may be just recorded. With --diff-files,
+    a repeat added by this change must name a check that the same change adds or edits.
 Handoff (optional, --handoff): four-line whiteboard at the top of a ticket or handoff note, plus a staleness
     check against the newest comment date. Reads text only; never depends on tracker labels.
 PR layer (optional, --diff-files / --pr-body / --pr-reviews): only changed specs and deliveries are checked, plus
@@ -126,9 +127,11 @@ L_OVERRIDE = r"變更核心範圍|變更核心結構|覆寫核心|core[- ]scope[
 L_IMPACT = r"現況(?:的)?衝擊|系統(?:的)?衝擊|衝擊表|system impact|impact table"
 L_EXTERNAL = r"外部基準|外部對標|外部背景|外部知識|external benchmark|external p3|outside[- ]in"
 L_BUILDER = r"建置者|製作者|執行者|產出者|builder|built[- ]by|author[- ]model"
-L_REVIEWER = r"盲審者|審查者|獨立審查|獨立盲審|reviewer|reviewed[- ]by|blind[- ]review"
+L_REVIEWER = r"盲審者|審查者|reviewer|reviewed[- ]by"  # the person; "獨立審查：看過首頁" describes the review
 L_VERDICT = r"(?:獨立)?審查結論|review verdict"
 L_EVIDENCE = r"證據|佐證|驗證結果|evidence|verification"
+L_PROOF = r"證據|佐證|evidence"  # the column itself; "驗證結果：通過" next to it is a result, not evidence
+L_CLAIM = r"聲明|\bclaims?\b"
 L_UNKNOWNS = r"(?<!三大)(?<!3大)(?<!3 大)未知(?:的)?(?:風險|清單|事項|未知)|(?<!three )(?<!top 3 )unknowns?\b"
 L_P3 = r"P3|背景知識|依據|\bbasis\b|" + L_EXTERNAL
 L_PREMORTEM = r"事前驗屍|pre-?mortem"
@@ -172,14 +175,19 @@ SOURCE_RE = re.compile(r"https?://\w|(?:來源|出處|\bsource)[^:：\n]{0,8}[:�
 GAP_RE = re.compile(r"缺口|未驗證|尚未驗證|未完成|未涵蓋|\bgaps?\b|unverified|not verified", re.I)
 CLAIM_RE = re.compile(r"全部完成|全部通過|全數通過|都沒問題|一切正常|沒有問題|all good|all done|all passed|\bLGTM\b|100\s*%\s*完成", re.I)
 YES_RE = re.compile(r"^\W*(?:是(?!否)|(?:yes|true|y)\b)", re.I)
+# The whole evidence cell. "原本未驗證的 3 筆已補測" says something, "尚未驗證" does not.
+NO_EVIDENCE_RE = re.compile(r"\W*(?:(?:目前|暫時?|尚|還|仍)*(?:無|沒有?|未|待)(?:經|有)?(?:補充?|驗證?|測試?|實測|查證?|確認|定|提供|附上?|完成)*(?:證據|佐證|資料|紀錄)*"
+                            r"|none|n/?a|tbd|todo|pending|(?:un|not )(?:yet )?verified|略)?\W*", re.I)
 VERDICT_RE = re.compile(r"^(?:已?通過|已?完成|是|否|yes|no|ok|pass(?:ed)?|approved?|lgtm|done)$", re.I)
 PR_NAME = "PR 說明"
 APPROVAL_HINT = "只寫核准人與日期，含有「不、未、沒、無、免」這類否定字、駁回或待定都不算核准"
 NAME_HINT = "寫人名或模型名稱與版本，不要放在括號裡，括號內的字不算名稱"
 PASS_RE = re.compile(r"通過|pass(?:ed)?|approved?", re.I)  # the whole verdict, so "不通過" or "修好後通過" is not a pass
 WRITE_PERMISSIONS = ("admin", "write")  # as GitHub reports them; maintain counts as write
-PR_WORKFLOW, HANDOFF_WORKFLOW = ".github/workflows/pm-gate.yml", ".github/workflows/pm-handoff-gate.yml"
-GATE_SETTINGS = ("project.yaml", PR_WORKFLOW, HANDOFF_WORKFLOW)  # a PR that changes these changes its own checks
+# A new PR has no review yet, so this result is expected. The weekly audit does not count it as a catch.
+WAITING_FOR_REVIEW = "GATE-C-NO-BLIND-REVIEW: 沒有獨立盲審。請由另一個模型用 PR 的「送出審查」寫明獨立盲審者與審查結論"
+PR_WORKFLOW, REVIEW_WORKFLOW, HANDOFF_WORKFLOW = (f".github/workflows/{name}.yml" for name in ("pm-gate", "pm-gate-review", "pm-handoff-gate"))
+GATE_SETTINGS = ("project.yaml", PR_WORKFLOW, REVIEW_WORKFLOW, HANDOFF_WORKFLOW)  # a PR that changes these changes its own checks
 LOCK_SUFFIX = ".p3lock.json"
 ERROR_LOG_DEFAULT = "docs/error-log.md"
 ERROR_LOG_COLUMNS = (("日期", "日期"), ("類別", "類別"), ("觸發條件", "觸發"), ("根本原因", "原因"), ("補了什麼檢查", "檢查"))  # (name, word in the header)
@@ -350,6 +358,25 @@ def check_ci_workflow_safety(workflow_text: str, **_ignored: Any) -> list[str]:
 def _drop_comments(text: str) -> str:
     """Text as a reader sees it: template hints inside HTML comments are not content. Line numbers stay the same."""
     return re.sub(r"<!--[\s\S]*?-->", lambda m: "\n" * m.group(0).count("\n"), text)
+
+
+def _drop_code(text: str) -> str:
+    """Text without Markdown code blocks: fenced ones, and lines indented by four spaces or a tab after a blank line."""
+    kept, fence, indented, previous = [], "", False, ""
+    for line in text.splitlines():
+        m = re.match(r"\s*(?:[-*+]\s+)?(`{3,}|~{3,})(.*)$", line)
+        if fence:
+            if m and m.group(1).startswith(fence) and not m.group(2).strip():
+                fence = ""
+            continue
+        if m:
+            fence = m.group(1)
+            continue
+        indented = bool(re.match(r"(?: {4}|\t)", line)) and (indented or not previous.strip())
+        if not indented:
+            kept.append(line)
+        previous = line
+    return "\n".join(kept)
 
 
 def field(text: str, label: str, mode: str = "any") -> str | None:
@@ -849,9 +876,14 @@ def _visible_text(path: Path, raw: str) -> str:
     if path.suffix.lower() not in (".html", ".htm"):
         return raw
     t = re.sub(r"<(script|style|svg)\b[\s\S]*?</\1>", "", raw, flags=re.I)
+    # One table row is one line, whatever its cells contain, and it starts with a pipe so that an empty first cell stays a cell.
+    t = re.sub(r"<tr\b[\s\S]*?</tr>", lambda m: re.sub(r"\s+|</?(?:p|div|li|ul|ol|br)\b[^>]*>", " ", m.group(0), flags=re.I), t, flags=re.I)
+    t = re.sub(r"\s*(?:</?(?:thead|tbody|tfoot)\b[^>]*>\s*)*<tr\b[^>]*>", "\n| ", t, flags=re.I)
+    t = re.sub(r"</tr>", "", t, flags=re.I)
+    t = re.sub(r"</?table\b[^>]*>", "\n\n", t, flags=re.I)
     t = re.sub(r"<h([1-6])\b[^>]*>", lambda m: "\n" + "#" * int(m.group(1)) + " ", t, flags=re.I)
     t = re.sub(r"</t[dh]>", " | ", t, flags=re.I)
-    t = re.sub(r"</(?:p|div|li|tr|h[1-6]|section|table|ul|ol)>|<br\s*/?>", "\n", t, flags=re.I)
+    t = re.sub(r"</(?:p|div|li|h[1-6]|section|ul|ol)>|<br\s*/?>", "\n", t, flags=re.I)
     return html.unescape(re.sub(r"<[^>]+>", " ", t))
 
 
@@ -859,30 +891,70 @@ def _norm(identity: str) -> str:
     return re.sub(r"[\W_]+", "", identity.lower())
 
 
-def _evidence_items(visible: str) -> int:
-    """Number of evidence rows or list items under an evidence heading, evidence table, or evidence label."""
-    block = field(visible, L_EVIDENCE, mode="heading")
-    if block is None:
-        lines = visible.splitlines()
-        lab = re.compile(L_EVIDENCE, re.I)
-        for i, line in enumerate(lines):
-            if "|" in line and lab.search(line):
-                rows = [line]
-                for nxt in lines[i + 1:]:
-                    if "|" not in nxt:
-                        break
-                    rows.append(nxt)
-                block = "\n".join(rows)
-                break
-    if block is None:
-        block = field(visible, L_EVIDENCE, mode="inline")
-    if block is None:
-        return -1
-    rows = [l for l in block.splitlines() if l.strip() and not re.fullmatch(r"[\s|:\-]+", l)]
-    table_rows = [l for l in rows if "|" in l]
-    if table_rows:
-        return max(len(table_rows) - 1, 0)  # header row is not evidence
-    return len([l for l in rows if len(l.strip()) >= 8])
+def _no_evidence(cell: str) -> bool:
+    """True for a cell that is blank or only a placeholder, also with a remark in brackets behind it."""
+    cell = html.unescape(re.sub(r"</?[a-z]+\s*/?>", "", cell, flags=re.I))
+    bare = re.sub(r"[（(][^）)]*[）)]", "", cell)
+    return bool(NO_EVIDENCE_RE.fullmatch(cell) or (re.search(r"\w", bare) and NO_EVIDENCE_RE.fullmatch(bare)))
+
+
+def _tables(text: str) -> list[list[list[str]]]:
+    """Every run of table lines as rows of cells, header first. Works without outer pipes and without a |---| rule."""
+    tables: list[list[list[str]]] = [[]]
+    for line in text.splitlines():
+        if "|" not in line:
+            tables.append([])
+        elif not _is_rule(line):
+            tables[-1].append([c.strip() for c in re.split(r"(?<!\\)\|", re.sub(r"^\||(?<!\\)\|$", "", line.strip()))])
+    return [rows for rows in tables if rows]
+
+
+def _table_evidence(rows: list[list[str]]) -> tuple[int, list[str]]:
+    """(rows with evidence, claims without) of one table."""
+    header, *body = rows
+    if re.search(L_PROOF, header[0], re.I) and any(re.fullmatch(r"缺口\w*|gaps?", cells[0], re.I) for cells in body):  # one field per row
+        return (0, [header[0]]) if _no_evidence(" ".join(header[1:])) else (1, [])
+    columns = lambda label: [i for i, h in enumerate(header) if re.search(label, h, re.I)]
+    claims = columns(L_CLAIM)
+    proof = [i for i in columns(L_PROOF) or columns(L_EVIDENCE) if i not in claims]
+    if not proof:  # a table under an evidence heading whose columns have other names
+        proof = [i for i in range(1, len(header)) if i not in claims and not GAP_RE.search(header[i])]
+    good, unbacked = 0, []
+    for n, cells in enumerate(body, 1):
+        if all(map(_no_evidence, cells)) and not any(re.search(r"\w", cells[i]) for i in claims if i < len(cells)):
+            continue  # an unfilled row
+        if all(i >= len(cells) or _no_evidence(cells[i]) for i in proof):
+            unbacked.append(next((cells[i] for i in claims or [0] if i < len(cells) and i not in proof and cells[i]), f"第 {n} 列"))
+        else:
+            good += 1
+    return good, unbacked
+
+
+def _evidence(visible: str) -> tuple[int, list[str]]:
+    """(items with evidence, claims without), from the evidence section and from every other table of claims."""
+    section = field(visible, L_EVIDENCE, mode="heading")
+    everywhere = _tables(visible)
+    has = lambda rows, *labels: all(re.search(label, " ".join(rows[0]), re.I) for label in labels)
+    tables = _tables(section) if section is not None else [rows for rows in everywhere if has(rows, L_EVIDENCE)][:1]
+    tables += [rows for rows in everywhere if has(rows, L_PROOF, L_CLAIM) and rows not in tables]
+    good, unbacked = 0, []
+    for rows in tables:
+        found, missing = _table_evidence(rows)
+        good, unbacked = good + found, unbacked + missing
+    if not tables:
+        block = section if section is not None else field(visible, L_EVIDENCE, mode="inline") or ""
+        for line in block.splitlines():
+            item = line.strip()
+            said = re.search(r"(?:" + L_PROOF + r")\s*[:：]\s*(.*)$", item, re.I)
+            tail = re.search(r"[:：]\s*(\S.*)$", item)
+            if re.match(r"[\W\d_]*(?:缺口|gaps?\b)", item, re.I):
+                continue
+            # After a plain label "無" may be an answer, as in "異常：無". After "證據：" it never is.
+            if (said and said.group(1) and _no_evidence(said.group(1))) or (tail and re.search(r"[補驗測查]|tbd|todo", tail.group(1), re.I) and _no_evidence(tail.group(1))):
+                unbacked.append(re.sub(r"^[\s>*+\-]+", "", item))
+            elif len(item) >= 8 and not _is_rule(line):
+                good += 1
+    return good, unbacked
 
 
 def analyze_delivery(path: Path, is_pm_report: bool, is_delivery: bool) -> tuple[list[str], dict[str, int | None]]:
@@ -930,7 +1002,10 @@ def _closing(name: str, visible: str) -> tuple[list[str], dict[str, int | None]]
 def _proof_findings(name: str, visible: str) -> list[str]:
     """Evidence and gap rules shared by delivery files, PM reports and the PR description."""
     findings: list[str] = []
-    if _evidence_items(visible) < 1:
+    backed, unbacked = _evidence(visible)
+    if unbacked:
+        findings.append(f"GATE-C-NO-EVIDENCE: {name} 有 {len(unbacked)} 條完成聲明沒有證據：{'、'.join(unbacked[:5])}。證據空白，或只寫「待補」「未驗證」「無」都不算。還沒完成或還沒驗證的項目，移到缺口說明")
+    elif not backed:
         claim = "宣稱完成或全部通過，但" if CLAIM_RE.search(visible) else ""
         findings.append(f"GATE-C-NO-EVIDENCE: {name} {claim}沒有證據對照段落或表格（每項完成聲明要對到一筆證據）")
     if not GAP_RE.search(visible):
@@ -1026,18 +1101,19 @@ def check_pr_review(pr_body: str, pr_reviews: str) -> tuple[list[str], dict[str,
     pr_reviews is JSON: {"head_sha", "reviews": [{"body", "state", "commit_id", "submitted_at", "permission"}]}.
     """
     data = json.loads(pr_reviews or "{}")
-    # A reply to a line comment is a review without text. It decides nothing, and neither does a withdrawn review.
-    submitted = [r for r in data.get("reviews", []) if r["state"] == "CHANGES_REQUESTED" or (r["body"].strip() and r["state"] not in ("PENDING", "DISMISSED"))]
+    # A reply to a line comment is a review without text and decides nothing. A withdrawn review stays the latest one, so an older pass does not come back.
+    submitted = [r for r in data.get("reviews", []) if r["state"] in ("CHANGES_REQUESTED", "DISMISSED") or (r["body"].strip() and r["state"] != "PENDING")]
     counted = sorted((r for r in submitted if r["permission"] in WRITE_PERMISSIONS), key=lambda r: r["submitted_at"])
     latest = counted[-1] if counted else None
-    text = re.sub(r"(?m)^\s*>.*$", "", _drop_comments(latest["body"])) if latest else ""  # a quoted verdict is not this verdict
+    text = _drop_code(re.sub(r"(?m)^\s*>.*$", "", _drop_comments(latest["body"]))) if latest else ""  # a quoted verdict or an example is not this verdict
     builders, reviewers = _pr_identities(_drop_comments(pr_body), L_BUILDER), _pr_identities(text, L_REVIEWER)
     passed = any(map(PASS_RE.fullmatch, _declared(text, L_VERDICT))) and all(map(PASS_RE.fullmatch, _verdicts(text)))
 
     problems = [] if builders else [f"PR 說明沒有寫明建置者（{NAME_HINT}）"]
     if latest is None:
-        problems.append("沒有獨立盲審。請由另一個模型用 PR 的「送出審查」寫明獨立盲審者與審查結論"
-                        + ("。已送出的審查來自沒有寫入權限的帳號，不算" if submitted else ""))
+        problems.append(WAITING_FOR_REVIEW.partition(": ")[2] + ("。已送出的審查來自沒有寫入權限的帳號，不算" if submitted else ""))
+    elif latest["state"] == "DISMISSED":
+        problems.append("最新一則審查已撤銷，更早的審查不會恢復效力。請對目前版本重新送出審查")
     elif latest["commit_id"] != data["head_sha"]:
         problems.append("審查的是舊版本，請對目前版本重新審查")
     else:
@@ -1053,22 +1129,18 @@ def check_pr_review(pr_body: str, pr_reviews: str) -> tuple[list[str], dict[str,
 
 # ---------------------------------------------------------------- Gate 4
 
-def _names_check_file(cell: str, base: Path, repo: Path) -> bool:
-    """True when the cell names an existing program or CI workflow inside the repo."""
-    return any(f.suffix.lower() in CHECK_FILE_EXTS or f.parent == (repo / ".github/workflows").resolve() for f in _named_files(cell, base, repo))
+def _check_files(cell: str, base: Path, repo: Path) -> set[str]:
+    """Repo paths of the existing programs and CI workflows that the cell names."""
+    return {f.relative_to(repo.resolve()).as_posix() for f in _named_files(cell, base, repo)
+            if f.suffix.lower() in CHECK_FILE_EXTS or f.parent == (repo / ".github/workflows").resolve()}
 
 
-def check_error_log(path: Path, repo: Path) -> tuple[list[str], int]:
-    """Gate 4: findings and the number of rows. A missing file or an empty table passes."""
-    if not _inside(path, repo):
-        return ["GATE-D-ERROR-LOG: 錯誤紀錄檔必須放在專案內，請修正 project.yaml 的 gates.error_log"], 0
+def _error_rows(text: str) -> list[tuple[int, dict[str, str]]]:
+    """(line number, cell by column name) for every filled row of the error log."""
     # Examples and template hints are not rows. Keep their line breaks, so the line numbers match the file.
-    text = re.sub(r"<!--[\s\S]*?-->|```[\s\S]*?```", lambda m: "\n" * m.group(0).count("\n"), _read(path) if path.is_file() else "")
-    lines = text.splitlines() + [""]
-    findings: list[str] = []
-    seen: dict[str, tuple[str, list[str]]] = {}  # category key -> (name as first written, check cells)
+    lines = re.sub(r"<!--[\s\S]*?-->|```[\s\S]*?```", lambda m: "\n" * m.group(0).count("\n"), text).splitlines() + [""]
     header: list[str] = []  # kept across blank lines and text, so a gap in the table never hides a row
-    rows = 0
+    rows = []
     for lineno, line in enumerate(lines[:-1], 1):
         if not line.lstrip().startswith("|"):
             continue
@@ -1076,21 +1148,77 @@ def check_error_log(path: Path, repo: Path) -> tuple[list[str], int]:
         if re.fullmatch(r"\s*\|[\s|:\-]*-[\s|:\-]*", lines[lineno]) and (not header or any("類別" in c for c in cells)):
             header = cells  # the line above a |---| rule
             continue
-        if not any(c.strip(":- ") for c in cells):
-            continue  # the rule under the header, or an unfilled row
-        rows += 1
-        row = {name: next((c for h, c in zip(header, cells) if word in h), "") for name, word in ERROR_LOG_COLUMNS}
+        if any(c.strip(":- ") for c in cells):  # not the rule under the header, nor an unfilled row
+            rows.append((lineno, {name: next((c for h, c in zip(header, cells) if word in h), "") for name, word in ERROR_LOG_COLUMNS}))
+    return rows
+
+
+def _checks_by_category(rows: list[tuple[int, dict[str, str]]]) -> dict[str, tuple[str, list[str]]]:
+    """category key -> (name as first written, the check cell of every row)"""
+    seen: dict[str, tuple[str, list[str]]] = {}
+    for _, row in rows:
+        if not _blank(row["類別"]):
+            seen.setdefault(_norm(row["類別"]), (row["類別"], []))[1].append(row["補了什麼檢查"])
+    return seen
+
+
+def _error_log_path(cfg_gates: dict[str, Any]) -> str:
+    location = cfg_gates.get("error_log")
+    return location if isinstance(location, str) and location else ERROR_LOG_DEFAULT
+
+
+def merge_base(repo: Path, base: str) -> str:
+    """The commit this change started from. Empty when git cannot tell."""
+    proc = subprocess.run(["git", "-C", str(repo), "merge-base", "--end-of-options", base, "HEAD"], capture_output=True, text=True, check=False)
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def error_log_before(repo: Path, commit: str) -> str:
+    """The error log as it was in that commit, wherever its settings placed it."""
+    def show(rel: str) -> str:
+        proc = subprocess.run(["git", "-C", str(repo), "show", f"{commit}:./{rel}"], capture_output=True, check=False)
+        return proc.stdout.decode("utf-8", "ignore") if proc.returncode == 0 else ""
+    try:
+        return show(_error_log_path(_gates(parse_simple_yaml(show("project.yaml")))))
+    except ValueError:
+        return show(ERROR_LOG_DEFAULT)
+
+
+def check_error_log(path: Path, repo: Path, changed: set[str] | None = None, before: str = "") -> tuple[list[str], int]:
+    """Gate 4: findings and the number of rows. A missing file or an empty table passes.
+
+    changed: the files of this change. The rows it adds to before are then held to a check from the same change.
+    """
+    if not _inside(path, repo):
+        return ["GATE-D-ERROR-LOG: 錯誤紀錄檔必須放在專案內，請修正 project.yaml 的 gates.error_log"], 0
+    text = _read(path) if path.is_file() else ""
+    rows, findings = _error_rows(text), []
+    for lineno, row in rows:
         blank = [name for name, value in row.items() if _blank(value)]
         if blank:
             findings.append(f"GATE-D-ERROR-LOG: {path.name} 第 {lineno} 行沒有填：{'、'.join(blank)}（第一次發生時，「補了什麼檢查」寫「只記錄」）")
-        if "類別" not in blank:
-            seen.setdefault(_norm(row["類別"]), (row["類別"], []))[1].append(row["補了什麼檢查"])
-    for category, checks in seen.values():
-        unchecked = sum(not _names_check_file(c, path.parent, repo) for c in checks)
+    if changed is None or path.relative_to(repo).as_posix() not in changed:
+        before = text  # nothing was added, or nobody said what changed
+    earlier = _checks_by_category(_error_rows(before))
+    for key, (category, checks) in _checks_by_category(rows).items():
+        files = [_check_files(c, path.parent, repo) for c in checks]
+        unchecked = sum(not f for f in files)
         if unchecked > 1:
             findings.append(f"GATE-D-ERROR-LOG: {path.name} 的類別「{category}」已經是第 {len(checks)} 次發生，其中 {unchecked} 列沒有指到檢查。"
                             "只有第一次可以只記錄，其餘每一列的「補了什麼檢查」都要寫出專案內實際存在的測試或檢查程式路徑（程式檔或 .github/workflows/ 的流程檔）")
-    return findings, rows
+            continue
+        old = list(earlier.get(key, ("", []))[1])
+        repeats = len(checks) - max(len(old), 1)  # rows this change adds, without the first time ever
+        fresh = 0
+        for cell, named in zip(checks, files):
+            if cell in old:
+                old.remove(cell)
+            else:
+                fresh += bool(named & (changed or set()))
+        if fresh < repeats:
+            findings.append(f"GATE-D-ERROR-LOG: {path.name} 的類別「{category}」已經是第 {len(checks)} 次發生，但沒有附上新的檢查。"
+                            "「補了什麼檢查」要指到這次變更新增或修改的測試或檢查程式，只指到原本就有、這次沒動的檔案不算")
+    return findings, len(rows)
 
 
 # ---------------------------------------------------------------- handoff whiteboard
@@ -1295,17 +1423,23 @@ def _finish(args: argparse.Namespace, out: dict[str, Any], repo: Path, ok: bool)
 
 
 def _log_events(log_path: str, project: Any, gate: str, findings: list[str], extra: list[dict] | None = None) -> None:
-    """Append one record per check of the executed gate (catch or pass), plus optional spec and delivery records."""
+    """Append one record per check of the executed gate (catch, waiting or pass), plus optional spec and delivery records.
+
+    change names the PR, so the weekly audit counts one mistake once however often the PR is checked.
+    """
     if not log_path:
         return
     ts = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     caught: dict[str, str] = {}
     for f in findings:
         cid = f.split(":", 1)[0]
-        caught.setdefault("GATE-B-CONFIG-SCHEMA" if cid.startswith("CFG-") else cid, f)
+        if f != WAITING_FOR_REVIEW:
+            caught.setdefault("GATE-B-CONFIG-SCHEMA" if cid.startswith("CFG-") else cid, f)
+    waiting = {WAITING_FOR_REVIEW.split(":", 1)[0]} if WAITING_FOR_REVIEW in findings else set()
+    change = {"change": _pr_key()} if _pr_key().startswith("refs/pull/") else {}
     records = [
-        {"ts": ts, "project": project, "gate": gate, "check_id": cid, "category": cat,
-         "result": "catch" if cid in caught else "pass", **({"detail": caught[cid]} if cid in caught else {})}
+        {"ts": ts, "project": project, "gate": gate, "check_id": cid, "category": cat, **change,
+         "result": "catch" if cid in caught else "waiting" if cid in waiting else "pass", **({"detail": caught[cid]} if cid in caught else {})}
         for cid, (g, cat) in CHECKS.items() if g == gate
     ]
     records += [{"ts": ts, "project": project, "gate": gate, **e} for e in (extra or [])]
@@ -1327,6 +1461,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--handoff", default="", help="Handoff note or exported ticket text; checks its top 4-line whiteboard")
     ap.add_argument("--latest-comment-date", default="", help="YYYY-MM-DD HH:MM (or YYYY-MM-DD) of the newest comment, already in the whiteboard's timezone; a value with Z or an offset fails")
     ap.add_argument("--diff-files", default="", help="File with one changed repo path per line; limits spec, delivery and report globs to these files")
+    ap.add_argument("--base", default="", help="Commit or branch this change will be merged into; with --diff-files, Gate 4 compares the error log with it")
     ap.add_argument("--pr-body", default="", help="PR description text file, used by gates.require_pr_spec, gates.require_pr_review, small fixes and approvals of gate settings")
     ap.add_argument("--pr-reviews", default="", help="JSON file with the PR's head commit and its formal reviews; format in check_pr_review")
     ap.add_argument("--summary-md", default="", help="Write a plain-language Markdown summary for one sticky comment")
@@ -1345,6 +1480,9 @@ def main(argv: list[str] | None = None) -> int:
     missing_inputs = [f"CFG-MISSING: 找不到 {flag} 指定的檔案 {value}" for flag, value in
                       (("--diff-files", args.diff_files), ("--pr-body", args.pr_body), ("--pr-reviews", args.pr_reviews))
                       if value and not Path(value).is_file()]
+    fork_point = merge_base(repo, args.base) if args.base else ""
+    if args.base and not fork_point:
+        missing_inputs.append(f"CFG-MISSING: 找不到 --base 指定的版本 {args.base}，或它和目前版本沒有共同的起點")
     if missing_inputs:
         return _finish(args, {"gate": gate, "config_findings": missing_inputs}, repo, False)
     cfg_findings = check_config_schema(cfg_text)
@@ -1425,8 +1563,7 @@ def main(argv: list[str] | None = None) -> int:
             _log_events(args.log_jsonl, project, "3", gate_c, [{"event": "delivery", **r} for r in records])
 
     if gate in ("all", "d"):
-        location = gates.get("error_log")
-        out["gate_d"], rows = check_error_log(repo / (location if isinstance(location, str) and location else ERROR_LOG_DEFAULT), repo)
+        out["gate_d"], rows = check_error_log(repo / _error_log_path(gates), repo, changed, error_log_before(repo, fork_point) if fork_point else "")
         ok = ok and not out["gate_d"]
         if rows or out["gate_d"]:
             _log_events(args.log_jsonl, project, "4", out["gate_d"])

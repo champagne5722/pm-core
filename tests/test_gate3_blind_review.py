@@ -106,6 +106,67 @@ class TestEvidenceReconciliation(Gate3Case):
         self.assertEqual(self.delivery(delivery_md(evidence=table)), set())
 
 
+class TestEveryClaimNeedsItsOwnEvidence(Gate3Case):
+    ID = "GATE-C-NO-EVIDENCE"
+    GOOD = "| 折扣正確套用 | 28 筆樣本訂單逐筆比對 | 無 |\n"
+
+    def found(self, evidence, name="d.md"):
+        path = self.dir / name
+        path.write_text(delivery_md(evidence=evidence), encoding="utf-8")
+        return pm_gate.check_gate_c(path, is_pm_report=False, is_delivery=True)
+
+    def table(self, *rows, head="| 完成聲明 | 證據 | 缺口 |\n| --- | --- | --- |\n"):
+        return "\n## 證據對照\n\n" + head + "".join(rows)
+
+    def test_a_blank_or_placeholder_cell_is_blocked_and_the_claim_is_named(self):
+        for cell in ("", "待補", "未驗證", "無", "尚未驗證", "還沒測試", "待驗證", "沒有證據", "待補充", "**待補**", "待補（下週）", "-", "N/A", "TBD", "todo", "&nbsp;", "<br>"):
+            for rows in ((f"| 步驟減為 3 步 | {cell} | 無 |\n", self.GOOD), (self.GOOD, f"| 步驟減為 3 步 | {cell} | 尚未驗證跨幣別 |\n")):
+                found = self.found(self.table(*rows))
+                self.assertEqual(ids(found), {self.ID}, cell)
+                self.assertIn("步驟減為 3 步", found[0])
+                self.assertNotIn("折扣正確套用", found[0])
+        self.assertEqual(ids(self.found(self.table("| 甲項完成 |  |  |\n", "| 乙項完成 |  |  |\n") + "\n缺口：無\n")), {self.ID}, "every cell blank")
+
+    def test_real_evidence_that_mentions_these_words_passes(self):
+        for cell in ("測試紀錄第 12 筆", "（測試紀錄第 12 筆）", "原本未驗證的 3 筆已補測，見紀錄 8", "[紀錄](https://example.com/a)", "<https://example.com/a>", "無障礙檢查 0 項錯誤"):
+            self.assertEqual(self.found(self.table(f"| 步驟減為 3 步 | {cell} | 無 |\n")), [], cell)
+
+    def test_the_evidence_column_is_found_by_its_name(self):
+        head = "| 缺口 | 佐證 | 完成聲明 |\n|---|---|---|\n"
+        self.assertEqual(self.found(self.table("| 無 | 測試紀錄第 12 筆 | 步驟減為 3 步 |\n", head=head)), [])
+        self.assertEqual(ids(self.found(self.table("| 無 |  | 步驟減為 3 步 |\n", head=head))), {self.ID})
+        head = "| 完成聲明 | 證據 | 驗證結果 | 缺口 |\n|---|---|---|---|\n"
+        self.assertEqual(ids(self.found(self.table("| 步驟減為 3 步 |  | 通過 | 無 |\n", head=head))), {self.ID}, "a result is not evidence")
+
+    def test_a_table_with_one_field_per_row(self):
+        for value, want in (("測試紀錄第 12 筆", set()), ("", {self.ID}), ("待補", {self.ID})):
+            self.assertEqual(ids(self.found(f"\n| 證據 | {value} |\n| 缺口 | 無 |\n")), want, value)
+
+    def test_a_second_table_is_checked_too(self):
+        second = "\n## 其他完成項目\n\n| 完成聲明 | 證據 |\n| --- | --- |\n| 匯出按鈕 |  |\n"
+        found = self.found(self.table(self.GOOD) + second)
+        self.assertEqual(ids(found), {self.ID})
+        self.assertIn("匯出按鈕", found[0])
+        self.assertEqual(self.found(self.table(self.GOOD) + "\n## 前後數字\n\n| 指標 | 之前 | 之後 |\n| --- | --- | --- |\n| 步驟 |  | 3 |\n"), [])
+
+    def test_list_items_with_a_placeholder_are_blocked(self):
+        good = "- 折扣正確套用：28 筆樣本訂單逐筆比對\n"
+        for item in ("- 步驟減為 3 步：待補\n", "- 步驟減為 3 步；證據：未驗證\n", "- 步驟減為 3 步，證據：無\n"):
+            found = self.found("\n## 證據對照\n\n" + good + item + "\n缺口：無\n")
+            self.assertEqual(ids(found), {self.ID}, item)
+            self.assertIn("步驟減為 3 步", found[0])
+        self.assertEqual(self.found("\n## 證據對照\n\n" + good + "- 缺口：無\n"), [])
+
+    def test_html_reports_follow_the_same_rule(self):
+        for cell, ok in (("測試紀錄第 12 筆", True), ("", False), ("未驗證", False)):
+            page = ("<h2>證據對照</h2>\n<table>\n<thead>\n<tr>\n<th>完成聲明</th>\n<th>證據</th>\n<th>缺口</th>\n</tr>\n</thead>\n<tbody>\n"
+                    f"<tr>\n<td>步驟<br>減為 3 步</td>\n<td>{cell}</td>\n<td>無</td>\n</tr>\n<tr><td>折扣</td><td><p>28 筆比對</p></td><td></td></tr>\n</tbody></table>")
+            self.assertEqual(self.report(pm_html(evidence=False, body=page)), set() if ok else {self.ID}, cell)
+
+    def test_the_pr_description_follows_the_same_rule(self):
+        self.assertEqual(ids(pm_gate._proof_findings("PR 說明", self.table("| 步驟減為 3 步 |  | 無 |\n"))), {self.ID})
+
+
 class TestPmReportOnlyChecks(Gate3Case):
     def test_good_pm_html_report_passes(self):
         self.assertEqual(self.report(pm_html()), set())

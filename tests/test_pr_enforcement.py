@@ -194,8 +194,31 @@ class TestRequirePrReview(PrCase):
             self.assertEqual(self.found(BODY, review(), review(body, **late)), {self.NO_REVIEW}, body)
             self.assertEqual(self.found(BODY, review(**late), review(body)), set(), "order comes from the time, not the list")
         self.assertEqual(self.found(BODY, review(), review("", state="CHANGES_REQUESTED", **late)), {self.NO_REVIEW})
-        for ignored in (review("", **late), review("", state="APPROVED", **late), review("不要合併", state="DISMISSED", **late), review("不要合併", permission="read", **late)):
-            self.assertEqual(self.found(BODY, review(), ignored), set(), "a reply to a line comment, a withdrawn review and an outsider decide nothing")
+        for ignored in (review("", **late), review("", state="APPROVED", **late), review("不要合併", permission="read", **late), review("不要合併", permission="read", state="DISMISSED", **late)):
+            self.assertEqual(self.found(BODY, review(), ignored), set(), "a reply to a line comment and an outsider decide nothing")
+
+    def test_withdrawing_the_latest_review_does_not_revive_an_older_pass(self):
+        late, later = {"at": "2026-12-20T11:00:00Z"}, {"at": "2026-12-20T12:00:00Z"}
+        for body in ("", VERDICT.replace("通過", "不通過"), VERDICT):
+            found = self.gate_c(BODY, review(), review(body, state="DISMISSED", **late))
+            self.assertEqual(ids(found), {self.NO_REVIEW}, body)
+            self.assertIn("已撤銷", found[0])
+            self.assertEqual(self.found(BODY, review(), review(body, state="DISMISSED", **late), review(**later)), set())
+
+    def test_an_example_in_a_code_block_is_not_the_verdict(self):
+        example = "獨立盲審者：model-beta-2\n審查結論：通過\n"
+        name = "獨立盲審者：model-beta-2\n\n"
+        for block in ("```\n" + example + "```\n", "~~~text\n" + example + "~~~\n", "````\n```\n" + example + "```\n````\n", "> ```\n> 審查結論：通過\n> ```\n",
+                      "```\n" + example, "    審查結論：通過\n", "\t審查結論：通過\n", "- 範例：\n  ```\n  審查結論：通過\n  ```\n"):
+            self.assertEqual(self.found(BODY, review(name + "還沒看完，格式如下：\n\n" + block)), {self.NO_REVIEW}, block)
+        bad = "```\n審查結論：不通過\n```\n"
+        self.assertEqual(self.found(BODY, review("不合格時會寫：\n" + bad + "\n" + VERDICT)), set(), "an example of a refusal does not refuse")
+        self.assertEqual(self.found(BODY, review(bad + "\n" + VERDICT.replace("通過", "不通過"))), {self.NO_REVIEW})
+
+    def test_a_sentence_about_the_review_is_not_a_name(self):
+        for line in ("獨立審查：看過首頁與結帳頁", "獨立盲審：看過首頁與結帳頁", "本次獨立審查：逐項看過"):
+            self.assertEqual(self.found(BODY, review(line + "\n審查結論：通過\n")), {self.NO_REVIEW}, line)
+            self.assertEqual(self.found(BODY, review(line + "\n" + VERDICT)), set(), line)
 
     def test_listed_problems_block_until_a_new_version_is_reviewed_as_a_pass(self):
         problems = VERDICT.replace("通過", "不通過") + "漏了：跨幣別訂單沒有處理\n多了：多做一個匯出按鈕\n不符：規格寫三步，畫面是四步\n"
@@ -268,6 +291,19 @@ class TestRequirePrReview(PrCase):
         self.assertEqual(self.found(builder + CLOSING, review(), changed=changed), set())
         self.assertEqual(self.found(builder + CLOSING, changed=changed), {self.NO_REVIEW})
 
+    def test_waiting_for_the_first_review_is_logged_as_waiting_not_as_a_catch(self):
+        def result(body, *reviews):
+            log = self.base / "log.jsonl"
+            log.unlink(missing_ok=True)
+            self.gate("3", ["src/app.py"], body, reviews, "--log-jsonl", log)
+            rows = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()]
+            return next(r["result"] for r in rows if r.get("check_id") == self.NO_REVIEW)
+        self.assertEqual(result(BODY), "waiting")
+        self.assertEqual(result(BODY, review()), "pass")
+        for reviews in ((review(VERDICT.replace("通過", "不通過")),), (review(commit=OLD_SHA),), (review(permission="read"),)):
+            self.assertEqual(result(BODY, *reviews), "catch")
+        self.assertEqual(result(BODY.replace("- 建置者：model-alpha-1\n", "")), "catch", "a missing builder is a real mistake")
+
     def test_off_by_default_or_without_a_body(self):
         self.assertEqual(self.gate("3", ["src/app.py"])[0], 0)
         self.assertEqual(ids(self.gate("3", ["src/app.py"], BODY)[1]["gate_c"]), {self.NO_REVIEW}, "no review data is not a pass")
@@ -314,7 +350,7 @@ class TestSmallFix(PrCase):
     def test_specs_deliveries_and_gate_settings_are_never_a_small_fix(self):
         self.write("docs/specs/a.md", SPEC)
         for path in ("docs/specs/a.md", "docs/specs/deleted.md", "docs/specs/x/deleted.md", "docs/specs/a.md.p3lock.json", "docs/deliveries/deleted.md", "docs/reports/deleted.html",
-                     "project.yaml", ".github/workflows/pm-gate.yml", ".github/workflows/pm-handoff-gate.yml"):
+                     "project.yaml", ".github/workflows/pm-gate.yml", ".github/workflows/pm-gate-review.yml", ".github/workflows/pm-handoff-gate.yml"):
             self.ordinary(self.CARD, ["src/home.html", path], path)
         self.assertEqual(self.found(self.CARD, ["docs/specs/README.md", "docs/guide.md"])[0], set(), "the folder guide is not a spec")
 
@@ -376,7 +412,7 @@ class TestGateSettingsNeedApproval(PrCase):
         return out["gate_a"]
 
     def test_settings_and_gate_workflows_need_a_name_and_a_date(self):
-        for path in ("project.yaml", ".github/workflows/pm-gate.yml", ".github/workflows/pm-handoff-gate.yml"):
+        for path in ("project.yaml", ".github/workflows/pm-gate.yml", ".github/workflows/pm-gate-review.yml", ".github/workflows/pm-handoff-gate.yml"):
             for body in (None, "", "調整設定", "- 決策者核准：\n- 規格：無", "- 決策者核准：王小明", "- 決策者核准：王小明 2026-12-20 不核准",
                          "- 決策者核准：還沒拿到，2026-12-27 送出", "- 決策者核准：不需要，2026-12-20", f"<!-- {self.OK} -->", PR_TEMPLATE):
                 found = self.found(["src/app.py", path], body)
@@ -503,12 +539,16 @@ class TestBasisWrittenBack(PrCase):
 class TestWorkflowTemplates(unittest.TestCase):
     CALLER = ROOT / "pm-gate/ci/caller-workflow-template.yml"
     HANDOFF = ROOT / "pm-gate/ci/handoff-workflow-template.yml"
+    RERUN = ROOT / "pm-gate/ci/review-workflow-template.yml"
     STARTER = ROOT / "starter-template/.github/workflows"
 
     def test_all_workflows_are_pinned_and_need_no_secret(self):
-        for p in (self.CALLER, self.HANDOFF, *sorted(self.STARTER.glob("*.yml"))):
+        for p in (self.CALLER, self.HANDOFF, self.RERUN, *sorted(self.STARTER.glob("*.yml"))):
             text = p.read_text(encoding="utf-8")
-            self.assertEqual(pm_gate.check_ci_workflow_safety(text), [], p.name)
+            if "pm-core" in text:
+                self.assertEqual(pm_gate.check_ci_workflow_safety(text), [], p.name)
+            else:
+                self.assertNotIn("checkout", text, "it runs no project code, although it may start workflows")
             self.assertNotIn("secrets.", text)
             self.assertNotIn("pull_request_target", text)
             for ref in re.findall(r"uses:\s*\S+@(\S+)", text):
@@ -517,6 +557,7 @@ class TestWorkflowTemplates(unittest.TestCase):
     def test_starter_workflows_match_the_templates(self):
         self.assertEqual((self.STARTER / "pm-gate.yml").read_bytes(), self.CALLER.read_bytes())
         self.assertEqual((self.STARTER / "pm-handoff-gate.yml").read_bytes(), self.HANDOFF.read_bytes())
+        self.assertEqual((self.STARTER / "pm-gate-review.yml").read_bytes(), self.RERUN.read_bytes())
 
     def test_pr_workflow_checks_out_the_pr_head_first(self):
         for p in (self.CALLER, self.STARTER / "pm-gate.yml"):
@@ -540,21 +581,26 @@ class TestWorkflowTemplates(unittest.TestCase):
             self.assertLess(upload[0], len(steps) - 1)
 
     def test_no_expression_is_interpolated_into_scripts(self):
-        for p in (self.CALLER, self.HANDOFF):
+        for p, count in ((self.CALLER, 3), (self.HANDOFF, 3), (self.RERUN, 1)):
             text = p.read_text(encoding="utf-8")
             blocks = re.findall(r"(?m)^( +)(?:- )?(?:run|script): \|\n((?:\1 +.*\n|\n)+)", text)
             inline = re.findall(r"(?m)^\s*(?:- )?run: (?!\|)(.*)$", text)
-            self.assertGreaterEqual(len(blocks), 3, p.name)
+            self.assertGreaterEqual(len(blocks), count, p.name)
             for code in [b for _, b in blocks] + inline:
                 self.assertNotIn("${{", code, p.name)
             for untrusted in ("pull_request.body", "issue.body", "comment.body", "review.body", ".title"):
                 self.assertNotRegex(text, r"\$\{\{[^}]*" + re.escape(untrusted))
 
     def test_triggers_permissions_and_loop_guard(self):
-        caller, handoff = self.CALLER.read_text(encoding="utf-8"), self.HANDOFF.read_text(encoding="utf-8")
-        for needle in ("types: [opened, edited, synchronize, reopened, ready_for_review]", "pull_request_review:", "types: [submitted, edited, dismissed]",
-                       "contents: read", "pull-requests: write", "fetch-depth: 0", "core.quotePath=false", "--no-renames", "listReviews", "getCollaboratorPermissionLevel", "draft == false", "<!-- pm-gate-summary -->"):
+        caller, handoff, rerun = (p.read_text(encoding="utf-8") for p in (self.CALLER, self.HANDOFF, self.RERUN))
+        for needle in ("types: [opened, edited, synchronize, reopened, ready_for_review]",
+                       "contents: read", "pull-requests: write", "core.quotePath=false", "--no-renames", "<!-- pm-gate-summary -->"):
             self.assertIn(needle, caller)
+        self.assertNotIn("pull_request_review", caller, "a second event would report a second check with the same name")
+        self.assertNotRegex(caller, r"(?m)^    if:", "GitHub counts a skipped job as passed")
+        for needle in ("  pull_request_review:\n    types: [submitted, edited, dismissed]\n", "  actions: write", "  pull-requests: read\n"):
+            self.assertIn(needle, rerun)
+        self.assertNotIn("  pm-gate:\n", rerun, "only the PR check may carry the required name")
         for needle in ("types: [opened, edited]", "types: [created]", "contents: read", "issues: write", "!github.event.issue.pull_request",
                        "github.actor != 'github-actions[bot]'", "<!-- pm-handoff-gate -->"):
             self.assertIn(needle, handoff)

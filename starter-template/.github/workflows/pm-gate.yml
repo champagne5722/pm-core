@@ -2,8 +2,6 @@ name: PM Gate
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened, ready_for_review]
-  pull_request_review:
-    types: [submitted, edited, dismissed]
 permissions:
   contents: read
   pull-requests: write # only for the single result comment
@@ -11,14 +9,13 @@ concurrency:
   group: pm-gate-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 jobs:
-  pm-gate:
-    if: github.event.pull_request.draft == false
+  pm-gate: # the required check; no job condition here, because GitHub counts a skipped job as passed
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }} # same PR commit for both triggers
+          ref: ${{ github.event.pull_request.head.sha }} # the PR commit itself, not the merge commit
           fetch-depth: 0 # the changed-file list needs the merge base
       - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
         with:
@@ -57,10 +54,12 @@ jobs:
             }));
       - name: 執行檢查
         id: gate
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set +e
           python3 _pm_playbook/pm-gate/bin/pm_gate.py --repo . --config project.yaml --gate all \
-            --diff-files /tmp/pm-diff-files.txt --pr-body /tmp/pm-pr-body.md --pr-reviews /tmp/pm-pr-reviews.json \
+            --diff-files /tmp/pm-diff-files.txt --base "$BASE_SHA" --pr-body /tmp/pm-pr-body.md --pr-reviews /tmp/pm-pr-reviews.json \
             --summary-md /tmp/pm-gate-summary.md --log-jsonl /tmp/pm-gate-events.jsonl
           echo "exit_code=$?" >> "$GITHUB_OUTPUT"
           if [ -f /tmp/pm-gate-summary.md ]; then cat /tmp/pm-gate-summary.md >> "$GITHUB_STEP_SUMMARY"; fi

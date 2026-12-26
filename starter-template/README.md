@@ -4,6 +4,6 @@
 
 ## 第一次設定
 
-1. 把這些檔案提交到主線，作為專案的第一個提交。
-2. 在 GitHub 的分支保護規則中，把 `pm-gate` 設為主線的必要檢查，並禁止直接推送。
+1. 把這些檔案作為第一個提交，推送到主線。主線已經有提交時改用 PR 送出。
+2. 建立專案時沒有加 `--require-check` 的話，在 pm-core 執行 `python3 pm-gate/bin/init_project.py --target <本專案資料夾> --project __PROJECT_NAME__ --existing --require-check`，把 `pm-gate` 設為主線的必過檢查。設定後，沒有通過檢查的提交不能進主線。
 3. 在 pm-core 執行 `python3 pm-gate/bin/init_project.py --target <本專案資料夾> --check`，確認每一項都通過。

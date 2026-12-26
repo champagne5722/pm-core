@@ -5,7 +5,8 @@ Reads JSONL records written by `pm_gate.py --log-jsonl` plus hand-appended recor
 checks earn their keep. One JSON object per line:
 
   ts           ISO 8601 time (required)
-  result       catch | pass | false_positive | error
+  result       catch | waiting | pass | false_positive | error; waiting = a new PR that nobody has reviewed yet, not a catch
+  change       the PR the record belongs to; a check that catches the same PR again is one catch
   check_id     id of the automated check (absent on errors nobody checks yet)
   category     P1 | P2 | P3-internal | P3-external | report | other (derived from check_id when absent)
   risk_tier    feasibility | usability-routine | usability-new-flow | value | viability-irreversible
@@ -120,13 +121,19 @@ def audit(records: list[dict], now: dt.datetime, window_days: int = 28, skipped:
     attention = Counter({t: 0 for t in RISK_TIERS + (UNTIERED,)})
     unchecked_errors: Counter = Counter()
     billed_specs: set = set()
+    caught: set = set()
     for r in window:
         result = str(r.get("result") or "").lower()
         cid = r.get("check_id")
+        if result == "catch" and r.get("change"):
+            key = (r.get("repo"), r.get("project"), r["change"], cid)
+            if key in caught:
+                continue  # the same mistake, seen again on the next push
+            caught.add(key)
         weight = r.get("count") if type(r.get("count")) is int and r["count"] > 0 else 1
         if result in ("catch", "error"):
             distribution[category_of(r)] += weight
-        if cid and result in ("catch", "pass", "false_positive"):
+        if cid and result in ("catch", "waiting", "pass", "false_positive"):
             per_check.setdefault(cid, Counter())[result] += weight
         spec_key = (r.get("repo"), r.get("project"), r["spec"]) if r.get("spec") else None
         if r.get("escalated") is True and spec_key not in billed_specs:
@@ -145,12 +152,12 @@ def audit(records: list[dict], now: dt.datetime, window_days: int = 28, skipped:
         real = max(catches - fps, 0)
         full_window = first_seen[cid] <= start
         row = {"check_id": cid, "catches": catches, "false_positives": fps, "real_catches": real,
-               "net_value": real - fps, "passes": c["pass"], "observed_full_window": full_window}
+               "net_value": real - fps, "passes": c["pass"], "waiting": c["waiting"], "observed_full_window": full_window}
         checks.append(row)
         if fps > real:
             pruning.append({"check_id": cid, "reason": f"誤判 {fps} 次多於真攔截 {real} 次", "advice": PRUNE_ADVICE})
         elif real == 0 and full_window:
-            pruning.append({"check_id": cid, "reason": f"整個 {window_days} 天區間真攔截 0 次", "advice": PRUNE_ADVICE})
+            pruning.append({"check_id": cid, "reason": f"整個 {window_days} 天區間真攔截 0 次" + (f"，另有 {c['waiting']} 次是正常等待審查" if c["waiting"] else ""), "advice": PRUNE_ADVICE})
 
     latest: dict[tuple, dict] = {}  # one PR is checked many times; only its newest record counts
     for r in window:
@@ -214,7 +221,7 @@ def render_md(rep: dict[str, Any]) -> str:
         "",
         "## 2. 每項檢查的投資報酬",
         "",
-        "真攔截 = 攔截 - 誤判；淨值 = 真攔截 - 誤判。",
+        "真攔截 = 攔截 - 誤判；淨值 = 真攔截 - 誤判。同一個 PR 的同一項檢查只算一次攔截。還沒有人審查的 PR 是正常等待，不算攔截。",
         "",
     ]
     if rep["checks"]:
