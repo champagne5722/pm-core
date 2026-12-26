@@ -1,0 +1,169 @@
+"""Gate 4: weekly anti-rot health audit."""
+import datetime as dt
+import json
+import re
+import tempfile
+import unittest
+from pathlib import Path
+
+from helpers import run_cli
+
+import weekly_audit as wa
+
+NOW = dt.datetime(2026, 12, 26, tzinfo=dt.timezone.utc)
+
+
+def rec(days_ago, **fields):
+    return {"ts": (NOW - dt.timedelta(days=days_ago)).strftime("%Y-%m-%dT%H:%M:%SZ"), **fields}
+
+
+def run_audit(rows, window_days=28):
+    records = []
+    for r in rows:
+        r = dict(r)
+        r["_ts"] = wa.parse_ts(r["ts"])
+        records.append(r)
+    return wa.audit(records, NOW, window_days)
+
+
+SAMPLE = [
+    # Useful check: 3 catches, 1 later judged a false positive.
+    rec(40, check_id="GATE-A-NO-METRIC", result="pass"),
+    rec(20, check_id="GATE-A-NO-METRIC", result="catch"),
+    rec(12, check_id="GATE-A-NO-METRIC", result="catch"),
+    rec(5, check_id="GATE-A-NO-METRIC", result="catch"),
+    rec(4, check_id="GATE-A-NO-METRIC", result="false_positive"),
+    # Dead check: observed for the whole window, never caught anything.
+    rec(35, check_id="GATE-B-SCRATCH-TRACKED", result="pass"),
+    rec(10, check_id="GATE-B-SCRATCH-TRACKED", result="pass"),
+    # Noisy check: more false positives than real catches.
+    rec(9, check_id="GATE-C-PM-JARGON", result="catch"),
+    rec(8, check_id="GATE-C-PM-JARGON", result="catch"),
+    rec(8, check_id="GATE-C-PM-JARGON", result="catch"),
+    rec(7, check_id="GATE-C-PM-JARGON", result="false_positive"),
+    rec(7, check_id="GATE-C-PM-JARGON", result="false_positive"),
+    # New check: only 3 days of history, zero catches so far.
+    rec(3, check_id="GATE-A-P3-NO-EXTERNAL", result="pass"),
+    # Other categories.
+    rec(6, check_id="GATE-A-P2-NO-RISK-TIER", result="catch"),
+    rec(6, check_id="GATE-A-TRIANGLE-INVALIDATED", result="catch"),
+    rec(6, check_id="GATE-A-P3-EXTERNAL-INCOMPLETE", result="catch"),
+    # Errors nobody checks yet.
+    rec(15, result="error", error_class="報告金額單位寫錯", category="report"),
+    rec(2, result="error", error_class="報告金額單位寫錯", category="report"),
+    rec(2, result="error", error_class="只發生一次的錯"),
+    rec(2, result="error", error_class="已有檢查的錯", check_id="GATE-B-LOCAL-PATH"),
+    rec(1, result="error", error_class="已有檢查的錯", check_id="GATE-B-LOCAL-PATH"),
+    # Decision-maker interruptions.
+    rec(11, event="spec", spec="a.md", risk_tier="value", escalated=True),
+    rec(10, event="spec", spec="a.md", risk_tier="value", escalated=True),  # rerun of the same spec
+    rec(9, event="spec", spec="b.md", risk_tier="viability-irreversible", escalated=True),
+    rec(8, event="spec", spec="c.md", risk_tier="feasibility", escalated=True),
+    rec(8, event="spec", spec="d.md", risk_tier="usability-routine", escalated=False),
+    rec(3, escalated=True, risk_tier="usability-routine"),
+    rec(3, escalated=True, risk_tier="usability-routine"),
+    rec(3, escalated=True),
+    # Outside the window: must not count.
+    rec(60, check_id="GATE-A-STUB", result="catch"),
+    rec(60, result="error", error_class="只發生一次的錯"),
+    rec(60, escalated=True, risk_tier="value"),
+]
+
+
+class TestAudit(unittest.TestCase):
+    def setUp(self):
+        self.rep = run_audit(SAMPLE)
+
+    def check(self, cid):
+        return next(c for c in self.rep["checks"] if c["check_id"] == cid)
+
+    def test_three_p_failure_distribution(self):
+        self.assertEqual(self.rep["failure_distribution"], {"P1": 3, "P2": 1, "P3-internal": 1, "P3-external": 1, "report": 5, "other": 3})
+
+    def test_per_check_roi(self):
+        c = self.check("GATE-A-NO-METRIC")
+        self.assertEqual((c["catches"], c["false_positives"], c["real_catches"], c["net_value"]), (3, 1, 2, 1))
+        c = self.check("GATE-C-PM-JARGON")
+        self.assertEqual((c["catches"], c["false_positives"], c["real_catches"], c["net_value"]), (3, 2, 1, -1))
+        self.assertNotIn("GATE-A-STUB", [c["check_id"] for c in self.rep["checks"]], "records outside the window are excluded")
+
+    def test_attention_bill_groups_by_tier_and_flags_low_risk_over_escalation(self):
+        bill = self.rep["attention_bill"]
+        self.assertEqual(bill["by_tier"], {
+            "feasibility": 1, "usability-routine": 2, "usability-new-flow": 0, "value": 1, "viability-irreversible": 1, "未分級": 1,
+        })
+        self.assertEqual(bill["total"], 6)
+        self.assertEqual(bill["low_risk_over_escalations"], {"feasibility": 1, "usability-routine": 2})
+
+    def test_zero_catch_over_full_window_is_pruning_candidate(self):
+        cand = {p["check_id"]: p for p in self.rep["pruning_candidates"]}
+        self.assertIn("GATE-B-SCRATCH-TRACKED", cand)
+        self.assertEqual(cand["GATE-B-SCRATCH-TRACKED"]["advice"], "建議檢討移除或合併")
+        self.assertIn("28 天", cand["GATE-B-SCRATCH-TRACKED"]["reason"])
+
+    def test_false_positives_above_real_catches_is_pruning_candidate(self):
+        cand = {p["check_id"]: p for p in self.rep["pruning_candidates"]}
+        self.assertIn("GATE-C-PM-JARGON", cand)
+        self.assertIn("誤判", cand["GATE-C-PM-JARGON"]["reason"])
+
+    def test_useful_and_too_new_checks_are_not_pruning_candidates(self):
+        cand = {p["check_id"] for p in self.rep["pruning_candidates"]}
+        self.assertNotIn("GATE-A-NO-METRIC", cand)
+        self.assertNotIn("GATE-A-P3-NO-EXTERNAL", cand, "3 days of history is not a full window")
+        self.assertFalse(self.check("GATE-A-P3-NO-EXTERNAL")["observed_full_window"])
+
+    def test_repeated_unchecked_error_is_hardening_candidate(self):
+        self.assertEqual(self.rep["hardening_candidates"], [{"error_class": "報告金額單位寫錯", "count": 2, "advice": "建議升級為硬閘門"}])
+
+    def test_window_days_changes_the_verdict(self):
+        rep = run_audit(SAMPLE, window_days=7)
+        self.assertEqual(rep["failure_distribution"]["P1"], 1)
+        self.assertEqual(rep["hardening_candidates"], [])
+        rep = run_audit(SAMPLE, window_days=90)
+        self.assertIn("GATE-A-STUB", [c["check_id"] for c in rep["checks"]])
+
+    def test_category_is_derived_from_check_id(self):
+        expected = {
+            "GATE-A-P1-NO-GUARDRAIL": "P1", "GATE-A-WEASEL-FLUFF": "P1", "GATE-A-P2-NO-DECISION-APPROVAL": "P2",
+            "GATE-A-MISSING-BASIS": "P3-internal", "GATE-A-P3-NO-INTERNAL-BASIS": "P3-internal",
+            "GATE-A-P3-NO-EXTERNAL": "P3-external", "GATE-C-SELF-REVIEW": "report", "GATE-B-BROKEN-LINK": "other", "": "other",
+        }
+        for cid, cat in expected.items():
+            self.assertEqual(wa.category_of({"check_id": cid}), cat, cid)
+        self.assertEqual(wa.category_of({"check_id": "GATE-B-X", "category": "P2"}), "P2")
+
+
+class TestCli(unittest.TestCase):
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.path = Path(self._td.name) / "log.jsonl"
+        lines = [json.dumps(r, ensure_ascii=False) for r in SAMPLE] + ["not json", json.dumps({"result": "catch"}), ""]
+        self.path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def test_markdown_report_is_traditional_chinese_without_emoji(self):
+        p = run_cli("weekly_audit.py", "--input", self.path, "--now", "2026-12-26T00:00:00Z")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        for heading in ("三個 P 的失敗分布", "每項檢查的投資報酬", "決策者注意力帳單", "自動修剪候選", "升級為硬閘門的候選",
+                        "建議檢討移除或合併", "建議升級為硬閘門", "低風險過度升級", "略過 2 行"):
+            self.assertIn(heading, p.stdout)
+        self.assertIsNone(re.search("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF]", p.stdout))
+
+    def test_json_output_via_both_flags(self):
+        a = run_cli("weekly_audit.py", "--input", self.path, "--now", "2026-12-26T00:00:00Z", "--json")
+        b = run_cli("weekly_audit.py", "--input", self.path, "--now", "2026-12-26T00:00:00Z", "--format", "json", "--window-days", "28")
+        self.assertEqual(json.loads(a.stdout), json.loads(b.stdout))
+        self.assertEqual(json.loads(a.stdout)["window"]["skipped_lines"], 2)
+
+    def test_missing_input_exits_2(self):
+        self.assertEqual(run_cli("weekly_audit.py", "--input", self.path.with_name("nope.jsonl")).returncode, 2)
+
+    def test_empty_log_still_renders(self):
+        self.path.write_text("", encoding="utf-8")
+        p = run_cli("weekly_audit.py", "--input", self.path)
+        self.assertEqual(p.returncode, 0)
+        self.assertIn("沒有修剪候選", p.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

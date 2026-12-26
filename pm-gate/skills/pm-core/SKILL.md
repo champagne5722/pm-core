@@ -1,22 +1,54 @@
 ---
 name: pm-core
-description: Cross-project PM core workflow skill. Zero hardcoded external skill names or vendor adapters.
+description: 跨專案 PM 核心工作流程（v4）。開工前補齊三個 P、依五級產品風險分流、交付前做跨模型獨立盲審、每週做防腐化稽核。
 ---
 
-# PM Core Workflow (v1)
+# PM 核心工作流程（v4）
 
-## 1. Formula & 4 Goals
-- Delivery success = clear definition of success + right direction + sufficient domain context.
-- Every deliverable must include one line of "what a senior PM checks next" and cite derivation chains for business metrics.
+交付成功 = 成功的定義（P1）+ 正確的方向（P2）+ 足夠的背景知識（P3）。三者缺一就不開工。本技能不綁任何工具或指令名稱，硬閘門只檢查產出物。
 
-## 2. Work Stages (Platform-Agnostic)
-1. **Challenge assumptions**: Before building, confirm measurable success metric, real user, and what happens if not built.
-2. **Write spec**: Link directly to project SSOT docs declared in `project.yaml`; never copy stale definitions.
-3. **Break down & verify**: Produce verifiable acceptance criteria and run real checks before handoff.
-4. **Deliver**: PM-facing outputs are HTML reports with inline diagrams and zero engineering jargon.
-5. **Retro & shift left**: On the second occurrence of any error, encode it into automated gates, never prose.
+## 1. 三個 P
 
-## 3. Optional Extensions
-- Load any optional pack listed in `project.yaml -> skills.packs` dynamically from `<playbook>/packs/<name>/`.
-- Load project-local skills from `project.yaml -> skills.extra`.
-- If the core playbook repo is unreachable in a blank cloud environment, enforce the 4-rule inline floor in `AGENTS.md` and rely on CI Gate A/B/C as the hard stop.
+- **P1 成功的定義**：寫出帶數字的主要成功指標、反指標、不做範圍或停損條件。
+- **P2 正確的方向**：用自己的話重述目標，並宣告風險分級。
+- **P3 內部背景知識**：連到專案內的依據文件，不複製舊定義。
+- **P3 外部背景知識**：業界基準、替代方案比較、資料來源。設計不能只靠想像。
+- **三角失效**：依據文件變動後，P1 與 P2 視為失效，重新確認後才更新鎖定檔。
+
+## 2. 五級產品風險分流
+
+| 風險分級 | 意思 | 放行方式 |
+| --- | --- | --- |
+| `feasibility` | 做不做得出來 | 機器驗證加獨立盲審 |
+| `usability-routine` | 沿用既有操作方式的畫面 | 機器驗證加獨立盲審 |
+| `usability-new-flow` | 全新的操作流程 | 開工前決策者核准 |
+| `value` | 使用者要不要這個東西 | 開工前決策者核准 |
+| `viability-irreversible` | 對營運有不可逆的影響 | 開工前決策者核准 |
+
+前兩級不打斷決策者，除非要變更核心範圍或資料結構。後三級必須附外部背景知識。
+
+## 3. 開工前找出未知的未知
+
+後三級在開工前做完下列步驟：
+
+1. **外部基準**：查業界怎麼做、數字落在哪裡，並記下來源。
+2. **四角色事前驗屍**：假設半年後失敗，分別從使用者、營運、工程、財務四個角色寫出失敗原因。
+3. **前三大情境具體化**：挑出最可能的三個失敗情境，各自寫成帶數字的案例（誰、在什麼情況、損失多少）。
+
+## 4. 跨模型獨立盲審
+
+- 交付文件寫明建置者與獨立盲審者。盲審者必須是另一個模型或另一個人，不看建置過程，只看產出。
+- 每項完成聲明對到一筆證據，並明寫缺口。沒有缺口也要寫「缺口：無」。
+- 給 PM 的報告不出現工程術語；網頁報告附內嵌圖。
+
+## 5. 每週防腐化稽核
+
+- 每次閘門執行都留紀錄；誤判與人工發現的錯誤也記一筆。
+- 每週看稽核報告：28 天內沒有真攔截、或誤判多於真攔截的檢查，檢討移除或合併。
+- 同一類錯誤發生第二次，就升級成自動檢查，不再靠文字提醒。
+- 檢查的總數只能持平或減少。
+
+## 6. 選用延伸
+
+- `project.yaml` 的 `skills.packs` 列出要載入的選用技能包，`skills.extra` 指向專案自己的技能目錄。
+- 空白的雲端環境取不到本技能時，照 `AGENTS.md` 的離線底線工作，並以流程中的閘門 1、2、3 當最後一道關卡。

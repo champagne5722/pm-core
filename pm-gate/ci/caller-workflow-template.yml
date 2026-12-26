@@ -1,13 +1,22 @@
 name: PM Gate
-on: [pull_request]
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+concurrency:
+  group: pm-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 jobs:
   pm-gate:
+    if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
+    timeout-minutes: 3
     steps:
       - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
       - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
         with:
-          repository: champagne5722/pm-core # zero-secret PUBLIC core repo (never point keyless checkout at private pm-agent-playbook)
+          repository: champagne5722/pm-core # public zero-secret core; needs no token or deploy key
           ref: dba8e60b286b64ff3a597c3d602b8e338e18fa0f # immutable 40-char commit SHA of champagne5722/pm-core
           path: _pm_playbook
       - run: python3 _pm_playbook/pm-gate/bin/pm_gate.py --repo . --config project.yaml --gate all

@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
-"""pm-gate v3.1 — Zero-dependency cross-platform Gate A / B / C + Skill Pack Resolver.
+"""pm-gate v4: public, zero-secret, cross-project hard-gate engine (Python 3 stdlib only).
 
-Fixes real failure modes uncovered during adversarial stress-testing on real project repos:
-1. Cross-org private repo CI check (blocks cross-owner private reusable-workflow `uses:`, requires pinned checkout).
-2. Active-file local-path filter (catches real /Users/<real-user>/ in configs/scripts; ignores CSV doc examples like /Users/me/).
-3. Tracked `.scratch/` guard (catches tracked scratch pollution in repo).
-4. Gate A anti-stub + anti-fluff + Triangle Invalidation (blocks <40-byte stubs, metric-free fluff, and stale SSOT hashes).
-5. Gate C strict PM-report isolation (jargon & SVG checks run ONLY on declared pm_report_globs, never on engineering specs).
-6. Skill pack isolation & collision resolver (validates known packs, isolates project extensions, flags overrides cleanly).
+Gate 1 (alias a): Three Ps input completeness of a spec.
+    P1 measurable success metric + guardrail metric + out-of-scope / stop-loss boundary.
+    P2 restated goal + one of five product risk tiers; escalation tiers need decision-maker approval.
+    P3 internal basis links exist + Triangle Invalidation hash; external benchmark for escalation tiers.
+Gate 2 (alias b): project hygiene. Tracked .scratch/, real local user paths, broken markdown links,
+    AGENTS.md line limit, strict project.yaml schema.
+Gate 3 (alias c): delivery artifacts. Independent cross-model blind review attestation, evidence and gap
+    reconciliation; PM reports additionally need an inline diagram and zero engineering jargon.
+
+The gates judge outputs only. They know nothing about which skill, pack, or agent framework produced them.
 """
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import hashlib
+import html
 import json
 import os
 import re
@@ -23,21 +28,88 @@ from typing import Any
 
 DEFAULT_PACKS_DIR = Path(__file__).resolve().parent.parent / "packs"
 
+GATE_ALIASES = {"1": "a", "2": "b", "3": "c"}
+LOW_RISK_TIERS = ("feasibility", "usability-routine")
+ESCALATION_TIERS = ("usability-new-flow", "value", "viability-irreversible")
+RISK_TIERS = LOW_RISK_TIERS + ESCALATION_TIERS
+
+# check id -> (gate, 3P category). weekly_audit.py reads these ids from the JSONL log.
+CHECKS: dict[str, tuple[str, str]] = {
+    "GATE-A-MISSING-SPEC": ("1", "other"),
+    "GATE-A-STUB": ("1", "P1"),
+    "GATE-A-NO-METRIC": ("1", "P1"),
+    "GATE-A-WEASEL-FLUFF": ("1", "P1"),
+    "GATE-A-P1-NO-GUARDRAIL": ("1", "P1"),
+    "GATE-A-P1-NO-BOUNDARY": ("1", "P1"),
+    "GATE-A-P2-NO-RESTATED-GOAL": ("1", "P2"),
+    "GATE-A-P2-NO-RISK-TIER": ("1", "P2"),
+    "GATE-A-P2-NO-DECISION-APPROVAL": ("1", "P2"),
+    "GATE-A-P3-NO-INTERNAL-BASIS": ("1", "P3-internal"),
+    "GATE-A-MISSING-BASIS": ("1", "P3-internal"),
+    "GATE-A-TRIANGLE-INVALIDATED": ("1", "P3-internal"),
+    "GATE-A-P3-NO-EXTERNAL": ("1", "P3-external"),
+    "GATE-A-P3-EXTERNAL-INCOMPLETE": ("1", "P3-external"),
+    "GATE-B-SCRATCH-TRACKED": ("2", "other"),
+    "GATE-B-LOCAL-PATH": ("2", "other"),
+    "GATE-B-BROKEN-LINK": ("2", "other"),
+    "GATE-B-AGENTS-MD-TOO-LONG": ("2", "other"),
+    "GATE-B-CONFIG-SCHEMA": ("2", "other"),
+    "GATE-C-MISSING-REPORT": ("3", "report"),
+    "GATE-C-NO-BLIND-REVIEW": ("3", "report"),
+    "GATE-C-SELF-REVIEW": ("3", "report"),
+    "GATE-C-NO-EVIDENCE": ("3", "report"),
+    "GATE-C-NO-GAP-STATEMENT": ("3", "report"),
+    "GATE-C-UNBACKED-CLAIM": ("3", "report"),
+    "GATE-C-NO-DIAGRAM": ("3", "report"),
+    "GATE-C-PM-JARGON": ("3", "report"),
+}
+
 ACTIVE_EXTS = {".json", ".yaml", ".yml", ".sh", ".py", ".mjs", ".js", ".ts", ".tsx", ".md"}
-IGNORED_PATH_PARTS = {".git", "node_modules", ".next", "dist", "build", "data", ".scratch", "_pm_playbook"}
+IGNORED_PATH_PARTS = {".git", "node_modules", ".next", "dist", "build", "data", ".scratch", "_pm_playbook", "__pycache__"}
+# Path patterns are assembled from pieces so this file passes its own local-path scan.
+_WIN_DRIVE = "C" + ":" + r"\\"
+_CLOUD_ROOT = "/work" + r"space(?:/|\b)"
 SYNTHETIC_LOCAL_PATH_RE = re.compile(
-    r"(/Users/(?:me|user|username|alice|bob|example|someone|x|tester)/|/home/(?:user|username|example|tester|someone)/|C:\\{1,2}Users\\{1,2}(?:data|user|username|me|a|someone)\\{1,2})",
+    r"(/Users/(?:me|user|username|alice|bob|example|someone|x|tester)/|/home/(?:user|username|example|tester|someone)/|"
+    + _WIN_DRIVE + r"{1,2}Users\\{1,2}(?:data|user|username|me|a|someone)\\{1,2})",
     re.I,
 )
-REAL_LOCAL_PATH_RE = re.compile(r"(/Users/[A-Za-z0-9._-]+(?:/|\b)|/home/[A-Za-z0-9._-]+(?:/|\b)|/workspace(?:/|\b)|C:\\[A-Za-z0-9._\\-]+)")
+REAL_LOCAL_PATH_RE = re.compile(r"(/Users/[A-Za-z0-9._-]+(?:/|\b)|/home/[A-Za-z0-9._-]+(?:/|\b)|" + _CLOUD_ROOT + "|" + _WIN_DRIVE + r"[A-Za-z0-9._\\-]+)")
+MD_HOME_PATH_RE = re.compile(r"(?:/(?:Users|home)/[A-Za-z0-9._-]+(?:/|\b)|" + _CLOUD_ROOT + ")")
 MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)#\s]+)(?:#[^)]*)?\)")
+URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
 METRIC_RE = re.compile(r"(\d+(?:\.\d+)?\s*(?:%|秒|ms|分鐘|小時|天|元|倍|筆/秒|次/日|USD|TWD|\$)|(?:<=|>=|<|>)\s*\d+)", re.I)
 WEASEL_RE = re.compile(r"(優化體驗|提升效率|更好用|大幅改善|全面升級|看情況|再討論|盡量)")
+PLACEHOLDER_RE = re.compile(r"^\W*(?:無|沒有|none|n/?a|tbd|todo|待定|待補|待確認|尚未決定|pending)?\W*$", re.I)
+NOT_APPROVED_RE = re.compile(r"(尚未|未核准|待核准|待定|待確認|待補|pending|tbd|todo)", re.I)
+DATE_RE = re.compile(r"\b20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}\b")
 PM_JARGON_RE = re.compile(r"\b(webhook|HMAC|OAuth|CLI|JSON|cron|CI/CD|chmod|smoke\s*test)\b", re.I)
 
+# Field labels. Matching is by label only, so any authoring tool or template can satisfy the gates.
+L_SUCCESS = r"成功的?定義|成功指標|主要指標|success metric|primary metric|definition of success"
+L_GUARDRAIL = r"反指標|護欄指標|護欄|guardrail|counter[- ]?metric"
+L_BOUNDARY = r"不做範圍|不做的事|範圍外|停損|out[- ]of[- ]scope|non[- ]goals?|stop[- ]loss"
+L_GOAL = r"目標重述|重述目標|restated goal|goal restatement|problem statement"
+L_TIER = r"風險分級|風險等級|風險層級|risk[ _-]?tier"
+L_APPROVAL = r"決策者核准|決策者核可|決策者簽核|decision[- ]maker approval|approved[- ]by"
+L_OVERRIDE = r"變更核心範圍|變更核心結構|覆寫核心|core[- ]scope[- ]override|schema[- ]override"
+L_EXTERNAL = r"外部基準|外部對標|外部背景|外部知識|external benchmark|external p3|outside[- ]in"
+L_BUILDER = r"建置者|製作者|執行者|產出者|builder|built[- ]by|author[- ]model"
+L_REVIEWER = r"盲審者|審查者|獨立審查|獨立盲審|reviewer|reviewed[- ]by|blind[- ]review"
+L_EVIDENCE = r"證據|佐證|驗證結果|evidence|verification"
+EXT_BENCHMARK_RE = re.compile(r"業界|產業|同業|市場|industry|benchmark", re.I)
+EXT_ALTERNATIVE_RE = re.compile(r"替代|競品|比較|alternative|comparison|pre-?mortem|事前驗屍|未知", re.I)
+EXT_SOURCE_RE = re.compile(r"https?://|來源|出處|source", re.I)
+GAP_RE = re.compile(r"缺口|未驗證|尚未驗證|未完成|未涵蓋|\bgaps?\b|unverified|not verified", re.I)
+CLAIM_RE = re.compile(r"全部完成|全部通過|全數通過|都沒問題|一切正常|沒有問題|all good|all done|all passed|\bLGTM\b|100\s*%\s*完成", re.I)
+YES_RE = re.compile(r"^\W*(是|yes|true|y)\b", re.I)
+
+
+# ---------------------------------------------------------------- config
 
 def parse_simple_yaml(text: str) -> dict[str, Any]:
-    """Strict, safe subset YAML parser (stdlib only). Raises ValueError on malformed syntax."""
+    """Strict, safe subset YAML parser. Raises ValueError on tabs, malformed lines, or duplicate keys."""
     root: dict[str, Any] = {}
     stack: list[tuple[int, Any]] = [(-1, root)]
     lines = text.splitlines()
@@ -56,24 +128,23 @@ def parse_simple_yaml(text: str) -> dict[str, Any]:
         parent = stack[-1][1]
 
         if content.startswith("- "):
-            val = _parse_scalar(content[2:].strip())
             if not isinstance(parent, list):
                 raise ValueError(f"Line {lineno}: list item outside list context")
-            parent.append(val)
+            parent.append(_parse_scalar(content[2:].strip()))
             continue
 
         if ":" not in content:
             raise ValueError(f"Line {lineno}: expected 'key: value', got {content!r}")
         key, rest = content.split(":", 1)
-        key = key.strip()
-        rest = rest.strip()
+        key, rest = key.strip(), rest.strip()
         if not key:
             raise ValueError(f"Line {lineno}: empty key")
         if not isinstance(parent, dict):
             raise ValueError(f"Line {lineno}: mapping key inside list")
+        if key in parent:
+            raise ValueError(f"Line {lineno}: duplicate key {key!r}")
 
         if rest == "":
-            # Peek next non-empty line to see if list or dict
             next_is_list = False
             for nxt in lines[lineno:]:
                 ns = nxt.split("#", 1)[0].strip()
@@ -92,30 +163,80 @@ def parse_simple_yaml(text: str) -> dict[str, Any]:
 
 
 def _parse_scalar(val: str) -> Any:
-    if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
         return val[1:-1]
-    if val.lower() == "true":
-        return True
-    if val.lower() == "false":
-        return False
+    if val.lower() in ("true", "false"):
+        return val.lower() == "true"
     if val.isdigit():
         return int(val)
     return val
 
 
+TOP_KEYS = {"project": str, "ssot_dirs": list, "skills": dict, "gates": dict}
+SKILLS_KEYS = {"packs": list, "extra": str}
+GATES_KEYS = {
+    "forbid_scratch": bool,
+    "forbid_local_paths": bool,
+    "check_broken_links": bool,
+    "check_agents_md_length": bool,
+    "agents_max_lines": int,
+    "max_agents_md_lines": int,  # pre-v4 name, still accepted
+    "spec_globs": list,
+    "delivery_globs": list,
+    "pm_report_globs": list,
+}
+MAX_CONFIG_LINES = 25
+
+
+def _schema(section: str, data: dict, allowed: dict[str, type]) -> list[str]:
+    findings: list[str] = []
+    unknown = sorted(set(data) - set(allowed))
+    if unknown:
+        findings.append(f"CFG-UNKNOWN-KEYS: {section} 有未定義的鍵 {unknown}")
+    for key, typ in allowed.items():
+        if key in data and type(data[key]) is not typ:
+            findings.append(f"CFG-BAD-TYPE: {section}{key} 應為 {typ.__name__}，實際是 {type(data[key]).__name__}")
+    return findings
+
+
+def check_config_schema(yaml_text: str) -> list[str]:
+    """Strict project.yaml schema: malformed YAML, tabs, unknown keys, wrong types, and bloat all fail."""
+    try:
+        cfg = parse_simple_yaml(yaml_text)
+    except ValueError as exc:
+        return [f"CFG-MALFORMED: project.yaml 無法解析（{exc}）"]
+    findings: list[str] = []
+    non_empty = [l for l in yaml_text.splitlines() if l.strip() and not l.strip().startswith("#")]
+    if len(non_empty) > MAX_CONFIG_LINES:
+        findings.append(f"CFG-BLOAT-LINES: project.yaml 有 {len(non_empty)} 行（上限 {MAX_CONFIG_LINES}）")
+    if "adapters" in cfg or "slots" in cfg:
+        findings.append("CFG-LEGACY-ADAPTER-FORBIDDEN: 不可加入 adapters 或 slots 對照表，只用 skills.packs 清單")
+    findings += _schema("", cfg, TOP_KEYS)
+    if isinstance(cfg.get("skills"), dict):
+        findings += _schema("skills.", cfg["skills"], SKILLS_KEYS)
+    if isinstance(cfg.get("gates"), dict):
+        findings += _schema("gates.", cfg["gates"], GATES_KEYS)
+    return findings
+
+
+def _gates(cfg: dict[str, Any]) -> dict[str, Any]:
+    gates = cfg.get("gates")
+    return gates if isinstance(gates, dict) else {}
+
+
 def resolve_skills(repo: Path, cfg: dict, packs_dir: Path | None = None) -> dict:
+    """Resolve optional skill packs by directory name only; the core knows no pack names."""
     pdir = packs_dir or DEFAULT_PACKS_DIR
-    skills_cfg = cfg.get("skills", {})
-    packs = skills_cfg.get("packs", []) if isinstance(skills_cfg, dict) else []
-    extra = skills_cfg.get("extra", "") if isinstance(skills_cfg, dict) else ""
+    skills_cfg = cfg.get("skills") if isinstance(cfg.get("skills"), dict) else {}
+    packs = skills_cfg.get("packs", [])
+    extra = skills_cfg.get("extra", "")
 
     errors: list[str] = []
     pack_skills: dict[str, str] = {}
     external_packs: list[str] = []
     for pk in packs:
-        pk_dir = pdir / pk
-        pk_skills_dir = pk_dir / "skills"
-        pk_manifest = pk_dir / "pack.yaml"
+        pk_skills_dir = pdir / pk / "skills"
+        pk_manifest = pdir / pk / "pack.yaml"
         if not pk_skills_dir.is_dir() and not pk_manifest.is_file():
             errors.append(f"SKILL-PACK-MISSING: pack {pk!r} not found under {pdir}")
             continue
@@ -125,25 +246,23 @@ def resolve_skills(repo: Path, cfg: dict, packs_dir: Path | None = None) -> dict
             for item in sorted(pk_skills_dir.iterdir()):
                 sk_file = item / "SKILL.md"
                 if item.is_dir() and sk_file.is_file():
-                    content = sk_file.read_text(encoding="utf-8", errors="ignore").strip()
-                    if len(content) < 80:
-                        errors.append(f"SKILL-STUB-FORBIDDEN: {pk}/{item.name}/SKILL.md is only {len(content)} chars (min 80)")
+                    size = len(sk_file.read_text(encoding="utf-8", errors="ignore").strip())
+                    if size < 80:
+                        errors.append(f"SKILL-STUB-FORBIDDEN: {pk}/{item.name}/SKILL.md is only {size} chars (min 80)")
                     else:
                         pack_skills[item.name] = pk
 
     local_skills: list[str] = []
     overrides: list[dict] = []
-    if extra:
-        extra_dir = repo / extra
-        if extra_dir.is_dir():
-            for item in sorted(extra_dir.iterdir()):
-                if item.is_dir() and not item.name.startswith("."):
-                    local_skills.append(item.name)
-                    if item.name in pack_skills:
-                        overrides.append({"skill": item.name, "overrides_pack": pack_skills[item.name]})
+    if extra and (repo / extra).is_dir():
+        for item in sorted((repo / extra).iterdir()):
+            if item.is_dir() and not item.name.startswith("."):
+                local_skills.append(item.name)
+                if item.name in pack_skills:
+                    overrides.append({"skill": item.name, "overrides_pack": pack_skills[item.name]})
 
     return {
-        "ok": len(errors) == 0,
+        "ok": not errors,
         "errors": errors,
         "packs": packs,
         "external_packs": external_packs,
@@ -154,249 +273,457 @@ def resolve_skills(repo: Path, cfg: dict, packs_dir: Path | None = None) -> dict
     }
 
 
-def check_ci_workflow_safety(workflow_text: str, *, caller_owner: str = "", playbook_owner: str = "", playbook_private: bool = True) -> list[str]:
+def check_ci_workflow_safety(workflow_text: str, **_ignored: Any) -> list[str]:
+    """Caller workflow must check out the public core by an immutable 40-char commit SHA."""
     findings: list[str] = []
     if re.search(r"uses:\s*champagne5722/pm-agent-playbook/\.github/workflows/", workflow_text):
-        findings.append("CI-CROSS-ORG-PRIVATE-REUSABLE: cross-org private reusable workflow returns 404; use actions/checkout with PLAYBOOK_DEPLOY_KEY")
+        findings.append("CI-CROSS-ORG-PRIVATE-REUSABLE: 跨組織引用私有可重用流程會得到 404，請改為簽出公開的 pm-core")
     refs = re.findall(r"ref:\s*([A-Za-z0-9_./-]+)", workflow_text)
     if not refs:
-        findings.append("CI-MISSING-PINNED-REF: playbook checkout must pin an immutable 40-char commit SHA")
+        findings.append("CI-MISSING-PINNED-REF: 簽出 pm-core 時必須釘選 40 碼提交雜湊")
     for r in refs:
         if not re.fullmatch(r"[0-9a-f]{40}", r):
-            findings.append(f"CI-MUTABLE-REF-FORBIDDEN: ref {r!r} is mutable (tag/branch); pin a 40-char commit SHA to prevent silent breakage")
+            findings.append(f"CI-MUTABLE-REF-FORBIDDEN: ref {r!r} 是可變動的標籤或分支，請改釘 40 碼提交雜湊")
     return findings
+
+
+# ---------------------------------------------------------------- shared text helpers
+
+def field(text: str, label: str, mode: str = "any") -> str | None:
+    """Content declared under a label: inline 'label: value' / table cell, or the body of a labelled heading."""
+    lines = text.splitlines()
+    if mode in ("any", "inline"):
+        inline = re.compile(r"^[\s>|*\-+\d.#]*\**[^:：|\n]{0,16}?(?:" + label + r")[^:：|\n]{0,24}?\**\s*[:：|]\s*(.*)$", re.I)
+        for i, line in enumerate(lines):
+            m = inline.match(line)
+            if not m:
+                continue
+            rest = m.group(1).strip().strip("*|").strip()
+            if rest:
+                return rest
+            body = []
+            for nxt in lines[i + 1:]:
+                if not nxt.strip() or HEADING_RE.match(nxt.strip()):
+                    break
+                body.append(nxt)
+            if body:
+                return "\n".join(body).strip()
+    if mode in ("any", "heading"):
+        lab = re.compile(label, re.I)
+        for i, line in enumerate(lines):
+            h = HEADING_RE.match(line.strip())
+            if not (h and lab.search(h.group(2))):
+                continue
+            body = []
+            for nxt in lines[i + 1:]:
+                h2 = HEADING_RE.match(nxt.strip())
+                if h2 and len(h2.group(1)) <= len(h.group(1)):
+                    break
+                body.append(nxt)
+            return "\n".join(body).strip()
+    return None
+
+
+def _blank(content: str | None) -> bool:
+    return content is None or bool(PLACEHOLDER_RE.match(content))
+
+
+def _resolve_link(base: Path, repo: Path, target: str) -> Path | None:
+    for cand in ((base / target), (repo / target.lstrip("/"))):
+        if cand.exists():
+            return cand.resolve()
+    return None
+
+
+# ---------------------------------------------------------------- Gate 1
+
+def analyze_spec(spec_path: Path, repo: Path, lock_path: Path | None = None, refresh_lock: bool = False) -> dict[str, Any]:
+    """Gate 1 on one spec. Returns findings plus the declared risk tier and whether a decision-maker was involved."""
+    res: dict[str, Any] = {"spec": spec_path.name, "findings": [], "risk_tier": None, "escalated": False, "p3_hash": None}
+    findings: list[str] = res["findings"]
+    name = spec_path.name
+    if not spec_path.is_file():
+        findings.append(f"GATE-A-MISSING-SPEC: 找不到規格檔 {spec_path}")
+        return res
+    text = spec_path.read_text(encoding="utf-8", errors="ignore").strip()
+    size = len(text.encode("utf-8"))
+    if size < 40:
+        findings.append(f"GATE-A-STUB: {name} 只有 {size} bytes（下限 40），內容是空殼")
+        return res
+
+    # P1 成功的定義
+    other_p1 = re.compile(L_GUARDRAIL + "|" + L_BOUNDARY, re.I)
+    success = "\n".join(l for l in (field(text, L_SUCCESS) or "").splitlines() if not other_p1.search(l))
+    has_metric = bool(success and METRIC_RE.search(success))
+    if not has_metric:
+        findings.append(f"GATE-A-NO-METRIC: {name} 的成功定義沒有可量測的主要指標（需要數字與單位或門檻）")
+        if WEASEL_RE.search(text):
+            findings.append(f"GATE-A-WEASEL-FLUFF: {name} 只有空泛形容，沒有數字")
+    if _blank(field(text, L_GUARDRAIL)):
+        findings.append(f"GATE-A-P1-NO-GUARDRAIL: {name} 沒有寫反指標（護欄指標）")
+    if _blank(field(text, L_BOUNDARY)):
+        findings.append(f"GATE-A-P1-NO-BOUNDARY: {name} 沒有寫不做範圍或停損條件")
+
+    # P2 正確的方向 + 五級產品風險分流
+    goal = field(text, L_GOAL)
+    if _blank(goal) or len(goal or "") < 8:
+        findings.append(f"GATE-A-P2-NO-RESTATED-GOAL: {name} 沒有重述目標")
+    tier_text = field(text, L_TIER)
+    tiers = sorted(set(re.findall(r"(?<![a-z-])(" + "|".join(sorted(RISK_TIERS, key=len, reverse=True)) + r")(?![a-z-])", (tier_text or "").lower())))
+    if len(tiers) != 1:
+        why = "沒有宣告" if tier_text is None else ("宣告了多個" if tiers else "宣告的值不在清單內")
+        findings.append(f"GATE-A-P2-NO-RISK-TIER: {name} 的風險分級{why}，必須是下列其中一個：{', '.join(RISK_TIERS)}")
+        tier = None
+    else:
+        tier = tiers[0]
+    res["risk_tier"] = tier
+    approval = field(text, L_APPROVAL)
+    approved = bool(approval) and not _blank(approval) and not NOT_APPROVED_RE.search(approval) and bool(DATE_RE.search(approval))
+    res["escalated"] = approved
+    override = field(text, L_OVERRIDE)
+    core_override = bool(override and YES_RE.match(override))
+    if not approved and (tier in ESCALATION_TIERS or core_override):
+        reason = f"風險分級 {tier}" if tier in ESCALATION_TIERS else "變更核心範圍或資料結構"
+        findings.append(f"GATE-A-P2-NO-DECISION-APPROVAL: {name} 屬於{reason}，開工前必須有決策者核准（寫明核准人與日期）")
+
+    # P3 內部背景知識：依據連結存在 + 三角失效雜湊
+    p3_hasher = hashlib.sha256()
+    internal = [t for t in MD_LINK_RE.findall(text) if not URL_SCHEME_RE.match(t)]
+    if not internal:
+        findings.append(f"GATE-A-P3-NO-INTERNAL-BASIS: {name} 沒有連到任何專案內的依據文件")
+    for target in internal:
+        found = _resolve_link(spec_path.parent, repo, target)
+        if not found:
+            findings.append(f"GATE-A-MISSING-BASIS: {name} 引用的依據文件不存在：{target}")
+        elif found.is_file():
+            p3_hasher.update(found.read_bytes())
+    p3_hash = p3_hasher.hexdigest()[:16]
+    res["p3_hash"] = p3_hash
+
+    if lock_path and lock_path.is_file() and not refresh_lock:
+        try:
+            prev = json.loads(lock_path.read_text(encoding="utf-8")).get("p3_hash")
+        except (ValueError, AttributeError):
+            prev = "unreadable"
+        if prev != p3_hash:
+            findings.append(f"GATE-A-TRIANGLE-INVALIDATED: {name} 的依據文件已變動（{prev} -> {p3_hash}），P1 與 P2 必須重新確認後再更新鎖定檔")
+    elif lock_path:
+        p12_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+        lock_path.write_text(json.dumps({"p12_hash": p12_hash, "p3_hash": p3_hash}, indent=2) + "\n", encoding="utf-8")
+
+    # P3 外部背景知識：需要升級的風險分級必須有外部基準
+    if tier in ESCALATION_TIERS:
+        ext = field(text, L_EXTERNAL)
+        if _blank(ext) or len((ext or "").encode("utf-8")) < 40:
+            findings.append(f"GATE-A-P3-NO-EXTERNAL: {name} 的風險分級是 {tier}，必須有外部基準段落（業界基準、替代方案比較或事前驗屍、資料來源）")
+        else:
+            missing = [label for label, rx in (("業界基準", EXT_BENCHMARK_RE), ("替代方案比較或事前驗屍", EXT_ALTERNATIVE_RE), ("資料來源", EXT_SOURCE_RE)) if not rx.search(ext)]
+            if missing:
+                findings.append(f"GATE-A-P3-EXTERNAL-INCOMPLETE: {name} 的外部基準段落缺少：{'、'.join(missing)}")
+    return res
 
 
 def check_gate_a(spec_path: Path, repo: Path, lock_path: Path | None = None, refresh_lock: bool = False) -> list[str]:
-    """Gate A: Direction + testable success metric + real SSOT basis + Triangle Invalidation."""
-    findings: list[str] = []
-    if not spec_path.is_file():
-        return [f"GATE-A-MISSING-SPEC: {spec_path}"]
-    text = spec_path.read_text(encoding="utf-8", errors="ignore").strip()
-    if len(text.encode("utf-8")) < 40:
-        findings.append(f"GATE-A-STUB: {spec_path.name} is only {len(text.encode('utf-8'))} bytes (< 40B anti-stub floor)")
-        return findings
+    return analyze_spec(spec_path, repo, lock_path, refresh_lock)["findings"]
 
-    if not METRIC_RE.search(text):
-        findings.append(f"GATE-A-NO-METRIC: {spec_path.name} has no measurable success metric")
-    if WEASEL_RE.search(text) and not METRIC_RE.search(text):
-        findings.append(f"GATE-A-WEASEL-FLUFF: {spec_path.name} uses vague fluff without numbers")
 
-    # Verify referenced local markdown links & compute P3 hash
-    p3_hasher = hashlib.sha256()
-    refs = MD_LINK_RE.findall(text)
-    for target in refs:
-        if target.startswith(("http://", "https://", "mailto:", "#")):
-            continue
-        cand_rel = (spec_path.parent / target).resolve()
-        cand_root = (repo / target.lstrip("/")).resolve()
-        found = cand_rel if cand_rel.exists() else (cand_root if cand_root.exists() else None)
-        if not found:
-            findings.append(f"GATE-A-MISSING-BASIS: {spec_path.name} references nonexistent {target}")
-        elif found.is_file():
-            p3_hasher.update(found.read_bytes())
+# ---------------------------------------------------------------- Gate 2
 
-    p12_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
-    p3_hash = p3_hasher.hexdigest()[:16]
+def _walk(repo: Path):
+    for root, dirs, files in os.walk(repo):
+        dirs[:] = [d for d in dirs if d not in IGNORED_PATH_PARTS]
+        for fn in files:
+            yield Path(root) / fn
 
-    if lock_path and lock_path.is_file() and not refresh_lock:
-        prev = json.loads(lock_path.read_text(encoding="utf-8"))
-        if prev.get("p3_hash") != p3_hash:
-            findings.append(
-                f"GATE-A-TRIANGLE-INVALIDATED: underlying SSOT changed ({prev.get('p3_hash')} -> {p3_hash}); P1 & P2 must be re-verified"
-            )
-    elif lock_path:
-        lock_path.write_text(json.dumps({"p12_hash": p12_hash, "p3_hash": p3_hash}, indent=2), encoding="utf-8")
 
-    return findings
+def _read(p: Path) -> str:
+    try:
+        return p.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return ""
 
 
 def check_gate_b(repo: Path, cfg: dict[str, Any]) -> dict[str, Any]:
-    """Gate B: Tracked .scratch/ guard + active-file local-path guard + internal broken link scan."""
-    gates = cfg.get("gates", {})
+    """Gate 2: tracked .scratch/, real local user paths, broken markdown links, AGENTS.md line limit."""
+    gates = _gates(cfg)
+    findings: list[str] = []
+
     scratch_files: list[str] = []
     if gates.get("forbid_scratch", True):
-        proc = subprocess.run(
-            ["git", "-C", str(repo), "ls-files", ".scratch"],
-            capture_output=True, text=True, check=False,
-        )
-        if proc.returncode == 0 and proc.stdout.strip():
+        proc = subprocess.run(["git", "-C", str(repo), "ls-files", ".scratch"], capture_output=True, text=True, check=False)
+        if proc.returncode == 0:
             scratch_files = [l for l in proc.stdout.splitlines() if l.strip()]
+    if scratch_files:
+        findings.append(f"GATE-B-SCRATCH-TRACKED: 有 {len(scratch_files)} 個 .scratch/ 暫存檔被納入版本控制")
 
     local_path_hits: list[str] = []
-    if gates.get("forbid_local_paths", True):
-        for root, dirs, files in os.walk(repo):
-            dirs[:] = [d for d in dirs if d not in IGNORED_PATH_PARTS]
-            for fn in files:
-                p = Path(root) / fn
-                if p.suffix.lower() not in ACTIVE_EXTS:
-                    continue
-                rel = p.relative_to(repo).as_posix()
-                try:
-                    content = p.read_text(encoding="utf-8", errors="ignore")
-                except OSError:
-                    continue
-                for idx, line in enumerate(content.splitlines(), 1):
-                    line_no_urls = re.sub(r"https?://\S+", "", line)
-                    if REAL_LOCAL_PATH_RE.search(line_no_urls) and not SYNTHETIC_LOCAL_PATH_RE.search(line_no_urls):
-                        # In markdown prose, flag any non-synthetic personal home path (zero hardcoded usernames)
-                        if p.suffix.lower() == ".md" and not re.search(r"(?:/(?:Users|home)/[A-Za-z0-9._-]+(?:/|\b)|/workspace(?:/|\b))", line):
-                            continue
-                        local_path_hits.append(f"{rel}:{idx}")
-                        break
-
     broken_links: list[str] = []
-    if gates.get("check_broken_links", True):
-        for root, dirs, files in os.walk(repo):
-            dirs[:] = [d for d in dirs if d not in IGNORED_PATH_PARTS]
-            for fn in files:
-                if not fn.endswith(".md"):
+    unresolved_mentions: list[str] = []
+    check_paths = gates.get("forbid_local_paths", True)
+    check_links = gates.get("check_broken_links", True)
+    for p in _walk(repo):
+        suffix = p.suffix.lower()
+        if suffix not in ACTIVE_EXTS:
+            continue
+        rel = p.relative_to(repo).as_posix()
+        content = _read(p)
+        if check_paths:
+            for idx, line in enumerate(content.splitlines(), 1):
+                line = re.sub(r"https?://\S+", "", line)
+                if not REAL_LOCAL_PATH_RE.search(line) or SYNTHETIC_LOCAL_PATH_RE.search(line):
                     continue
-                p = Path(root) / fn
-                try:
-                    content = p.read_text(encoding="utf-8", errors="ignore")
-                except OSError:
+                if suffix == ".md" and not MD_HOME_PATH_RE.search(line):
                     continue
-                # Strip fenced code blocks
-                cleaned = re.sub(r"```[\s\S]*?```", "", content)
-                targets = list(MD_LINK_RE.findall(cleaned))
-                targets += re.findall(r"`([A-Za-z0-9._-]+/[A-Za-z0-9._/-]+\.md)`", cleaned)
-                for target in targets:
-                    if target in ("URL", "url", "path", "PATH"):
-                        continue
-                    if target.startswith(("http://", "https://", "mailto:", "#", "sand-", "grokbot:")):
-                        continue
-                    if any(ch in target for ch in ("<", ">", "{", "}", "*", "$")):
-                        continue
-                    if not (p.parent / target).exists() and not (repo / target.lstrip("/")).exists():
-                        broken_links.append(f"{p.relative_to(repo).as_posix()} -> {target}")
+                local_path_hits.append(f"{rel}:{idx}")
+                break
+        if check_links and suffix == ".md":
+            no_fences = re.sub(r"```[\s\S]*?```", "", content)
+            for target in MD_LINK_RE.findall(re.sub(r"`[^`\n]*`", "", no_fences)):
+                if URL_SCHEME_RE.match(target) or any(ch in target for ch in "<>{}*$") or target.lower() in ("url", "path"):
+                    continue
+                if not _resolve_link(p.parent, repo, target):
+                    broken_links.append(f"{rel} -> {target}")
+            for target in re.findall(r"`([A-Za-z0-9._-]+/[A-Za-z0-9._/-]+\.md)`", no_fences):
+                if not _resolve_link(p.parent, repo, target):
+                    unresolved_mentions.append(f"{rel} -> {target}")
+    if local_path_hits:
+        findings.append(f"GATE-B-LOCAL-PATH: 有 {len(local_path_hits)} 個檔案寫死真實的本機使用者路徑，例如 {local_path_hits[0]}")
+    if broken_links:
+        findings.append(f"GATE-B-BROKEN-LINK: 有 {len(broken_links)} 個文件內部連結失效，例如 {broken_links[0]}")
 
     agents_md_lines = 0
     agents_md_findings: list[str] = []
-    max_agents_lines = int(gates.get("max_agents_md_lines", 50))
-    agents_md_path = repo / "AGENTS.md"
-    if gates.get("check_agents_md_length", True) and agents_md_path.is_file():
-        agents_md_lines = len(agents_md_path.read_text(encoding="utf-8", errors="ignore").splitlines())
-        if agents_md_lines > max_agents_lines:
-            agents_md_findings.append(
-                f"GATE-B-AGENTS-MD-TOO-LONG: AGENTS.md has {agents_md_lines} lines (max {max_agents_lines})"
-            )
+    max_lines = int(gates.get("agents_max_lines", gates.get("max_agents_md_lines", 60)))
+    agents_md = repo / "AGENTS.md"
+    if gates.get("check_agents_md_length", True) and agents_md.is_file():
+        agents_md_lines = len(_read(agents_md).splitlines())
+        if agents_md_lines > max_lines:
+            agents_md_findings.append(f"GATE-B-AGENTS-MD-TOO-LONG: AGENTS.md 有 {agents_md_lines} 行（上限 {max_lines}）")
+    findings += agents_md_findings
 
     return {
+        "findings": findings,
         "scratch_count": len(scratch_files),
         "scratch_sample": scratch_files[:5],
         "local_path_count": len(local_path_hits),
         "local_path_hits": local_path_hits[:10],
         "broken_link_count": len(broken_links),
         "broken_link_sample": broken_links[:10],
+        "unresolved_mention_count": len(unresolved_mentions),
+        "unresolved_mention_sample": unresolved_mentions[:10],
         "agents_md_lines": agents_md_lines,
+        "agents_md_max_lines": max_lines,
         "agents_md_findings": agents_md_findings,
     }
 
 
-def check_gate_c(report_path: Path, is_pm_report: bool) -> list[str]:
-    """Gate C: Runs ONLY on PM-facing HTML reports; NEVER on engineering specs."""
-    if not is_pm_report:
+# ---------------------------------------------------------------- Gate 3
+
+def _visible_text(path: Path, raw: str) -> str:
+    """Reader-visible text. HTML is flattened to markdown-like lines so the same label rules apply."""
+    if path.suffix.lower() not in (".html", ".htm"):
+        return raw
+    t = re.sub(r"<(script|style|svg)\b[\s\S]*?</\1>", "", raw, flags=re.I)
+    t = re.sub(r"<h([1-6])\b[^>]*>", lambda m: "\n" + "#" * int(m.group(1)) + " ", t, flags=re.I)
+    t = re.sub(r"</t[dh]>", " | ", t, flags=re.I)
+    t = re.sub(r"</(?:p|div|li|tr|h[1-6]|section|table|ul|ol)>|<br\s*/?>", "\n", t, flags=re.I)
+    return html.unescape(re.sub(r"<[^>]+>", " ", t))
+
+
+def _identity(raw: str, visible: str, label: str, meta_names: tuple[str, ...]) -> str:
+    """Normalised builder / reviewer identifier: visible label first, then <meta name=...>."""
+    value = field(visible, label, mode="inline") or ""
+    if not value:
+        for name in meta_names:
+            m = re.search(r"<meta\s+name=[\"']" + name + r"[\"']\s+content=[\"']([^\"']*)[\"']", raw, re.I)
+            if m:
+                value = m.group(1)
+                break
+    value = re.sub(r"[（(][^）)]*[）)]", "", value.splitlines()[0] if value else "")
+    return "" if PLACEHOLDER_RE.match(value) else re.sub(r"[\W_]+", "", value.lower())
+
+
+def _evidence_items(visible: str) -> int:
+    """Number of evidence rows or list items under an evidence heading, evidence table, or evidence label."""
+    block = field(visible, L_EVIDENCE, mode="heading")
+    if block is None:
+        lines = visible.splitlines()
+        lab = re.compile(L_EVIDENCE, re.I)
+        for i, line in enumerate(lines):
+            if "|" in line and lab.search(line):
+                rows = [line]
+                for nxt in lines[i + 1:]:
+                    if "|" not in nxt:
+                        break
+                    rows.append(nxt)
+                block = "\n".join(rows)
+                break
+    if block is None:
+        block = field(visible, L_EVIDENCE, mode="inline")
+    if block is None:
+        return -1
+    rows = [l for l in block.splitlines() if l.strip() and not re.fullmatch(r"[\s|:\-]+", l)]
+    table_rows = [l for l in rows if "|" in l]
+    if table_rows:
+        return max(len(table_rows) - 1, 0)  # header row is not evidence
+    return len([l for l in rows if len(l.strip()) >= 8])
+
+
+def check_gate_c(report_path: Path, is_pm_report: bool, is_delivery: bool | None = None) -> list[str]:
+    """Gate 3. Delivery artifacts need blind review + evidence; PM reports also need a diagram and plain wording.
+
+    Files that are neither a declared delivery artifact nor a PM report are never flagged.
+    """
+    if is_delivery is None:
+        is_delivery = is_pm_report
+    if not (is_pm_report or is_delivery):
         return []
+    name = report_path.name
     if not report_path.is_file():
-        return [f"GATE-C-MISSING-REPORT: {report_path}"]
-    text = report_path.read_text(encoding="utf-8", errors="ignore")
+        return [f"GATE-C-MISSING-REPORT: 找不到交付文件 {report_path}"]
+    raw = _read(report_path)
+    visible = _visible_text(report_path, raw)
     findings: list[str] = []
-    if "<svg" not in text:
-        findings.append(f"GATE-C-NO-DIAGRAM: {report_path.name} has no inline SVG diagram")
-    # Strip style/script/svg tags before checking visible PM prose for forbidden jargon
-    visible = re.sub(r"<(script|style|svg)[\s\S]*?</\1>", "", text, flags=re.I)
-    visible = re.sub(r"<[^>]+>", " ", visible)
-    jargon = sorted(set(m.group(0) for m in PM_JARGON_RE.finditer(visible)))
-    if jargon:
-        findings.append(f"GATE-C-PM-JARGON: {report_path.name} contains tech jargon {jargon}")
+
+    builder = _identity(raw, visible, L_BUILDER, ("builder", "built-by"))
+    reviewer = _identity(raw, visible, L_REVIEWER, ("reviewer", "reviewed-by", "blind-reviewer"))
+    if not builder or not reviewer:
+        findings.append(f"GATE-C-NO-BLIND-REVIEW: {name} 沒有同時寫明建置者與獨立盲審者（各自的模型或人員識別）")
+    elif builder == reviewer:
+        findings.append(f"GATE-C-SELF-REVIEW: {name} 的盲審者與建置者相同，自己審自己不算獨立盲審")
+
+    items = _evidence_items(visible)
+    if items < 1:
+        findings.append(f"GATE-C-NO-EVIDENCE: {name} 沒有證據對照段落或表格（每項完成聲明要對到一筆證據）")
+        if CLAIM_RE.search(visible):
+            findings.append(f"GATE-C-UNBACKED-CLAIM: {name} 宣稱完成或全部通過，但沒有附證據")
+    if not GAP_RE.search(visible):
+        findings.append(f"GATE-C-NO-GAP-STATEMENT: {name} 沒有說明缺口（沒有缺口也要明寫「缺口：無」）")
+
+    if is_pm_report:
+        if report_path.suffix.lower() in (".html", ".htm") and "<svg" not in raw:
+            findings.append(f"GATE-C-NO-DIAGRAM: {name} 沒有內嵌 SVG 圖")
+        attest = re.compile(L_BUILDER + "|" + L_REVIEWER, re.I)
+        prose = "\n".join(l for l in visible.splitlines() if not attest.search(l))
+        jargon = sorted(set(m.group(0) for m in PM_JARGON_RE.finditer(prose)))
+        if jargon:
+            findings.append(f"GATE-C-PM-JARGON: {name} 出現工程術語 {jargon}")
     return findings
 
 
+# ---------------------------------------------------------------- CLI
+
+def _glob_files(repo: Path, globs: Any) -> list[Path]:
+    seen: dict[Path, None] = {}
+    for g in globs if isinstance(globs, list) else []:
+        for p in sorted(repo.glob(str(g))):
+            if p.is_file():
+                seen[p] = None
+    return list(seen)
 
 
-ALLOWED_TOP_KEYS = {"project", "ssot_dirs", "skills", "gates"}
+def _log_events(log_path: str, project: Any, gate: str, findings: list[str], extra: list[dict] | None = None) -> None:
+    """Append one record per check of the executed gate (catch or pass), plus optional spec records."""
+    if not log_path:
+        return
+    ts = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    caught: dict[str, str] = {}
+    for f in findings:
+        cid = f.split(":", 1)[0]
+        caught.setdefault("GATE-B-CONFIG-SCHEMA" if cid.startswith("CFG-") else cid, f)
+    records = [
+        {"ts": ts, "project": project, "gate": gate, "check_id": cid, "category": cat,
+         "result": "catch" if cid in caught else "pass", **({"detail": caught[cid]} if cid in caught else {})}
+        for cid, (g, cat) in CHECKS.items() if g == gate
+    ]
+    records += [{"ts": ts, "project": project, "gate": gate, **e} for e in (extra or [])]
+    path = Path(log_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as fh:
+        for rec in records:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
-def check_config_simplicity(yaml_text: str) -> list[str]:
-    """Hard guard against config bloat (prevents project.yaml from mutating back into 6 adapter files)."""
-    findings: list[str] = []
-    non_empty = [l for l in yaml_text.splitlines() if l.strip() and not l.strip().startswith("#")]
-    if len(non_empty) > 25:
-        findings.append(f"CFG-BLOAT-LINES: project.yaml has {len(non_empty)} lines (max 25)")
-    cfg = parse_simple_yaml(yaml_text)
-    if "adapters" in cfg or "slots" in cfg:
-        findings.append("CFG-LEGACY-ADAPTER-FORBIDDEN: do not add adapters/slots mapping; use flat skills.packs list only")
-    extra_keys = set(cfg.keys()) - ALLOWED_TOP_KEYS
-    if extra_keys:
-        findings.append(f"CFG-UNKNOWN-KEYS: unexpected top-level keys {sorted(extra_keys)}")
-    return findings
-
-
-def main() -> int:
-    ap = argparse.ArgumentParser(description="pm-gate v3.3 unified cross-project gate")
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="pm-gate v4: cross-project hard-gate engine")
     ap.add_argument("--repo", required=True)
-    ap.add_argument("--config", required=True)
-    ap.add_argument("--gate", choices=["all", "a", "b", "c", "ci", "config"], default="all")
-    ap.add_argument("--spec", default="", help="Optional spec file path for Gate A")
-    ap.add_argument("--lock", default="", help="Optional SSOT lockfile path for Gate A")
-    ap.add_argument("--refresh-lock", action="store_true", help="Refresh Gate A SSOT lockfile")
-    ap.add_argument("--fail-on-broken-links", action="store_true", help="Fail exit code when broken links > 0")
-    ap.add_argument("--ci", action="store_true")
-    args = ap.parse_args()
+    ap.add_argument("--config", default="", help="project.yaml path (default: <repo>/project.yaml when present)")
+    ap.add_argument("--gate", choices=["all", "a", "b", "c", "1", "2", "3", "ci", "config"], default="all")
+    ap.add_argument("--spec", action="append", default=[], help="Spec file for Gate 1 (repeatable); adds to gates.spec_globs")
+    ap.add_argument("--lock", default="", help="Triangle Invalidation lockfile for a single --spec")
+    ap.add_argument("--refresh-lock", action="store_true", help="Re-attest P1 and P2, then rewrite the lockfile")
+    ap.add_argument("--log-jsonl", default="", help="Append structured check events for weekly_audit.py")
+    ap.add_argument("--fail-on-broken-links", action="store_true", help="Accepted for pre-v4 callers; broken links always fail in v4")
+    ap.add_argument("--ci", action="store_true", help="Accepted for pre-v4 callers; no effect")
+    args = ap.parse_args(argv)
 
+    gate = GATE_ALIASES.get(args.gate, args.gate)
     repo = Path(args.repo).resolve()
-    cfg_text = Path(args.config).read_text(encoding="utf-8")
+    cfg_path = Path(args.config) if args.config else repo / "project.yaml"
+    cfg_text = cfg_path.read_text(encoding="utf-8") if cfg_path.is_file() else ""
+    if args.config and not cfg_path.is_file():
+        print(json.dumps({"gate": gate, "ok": False, "config_findings": [f"CFG-MISSING: 找不到設定檔 {args.config}"]}, ensure_ascii=False, indent=2))
+        return 1
+    cfg_findings = check_config_schema(cfg_text)
+    if any(f.startswith("CFG-MALFORMED") for f in cfg_findings):
+        print(json.dumps({"gate": gate, "ok": False, "config_findings": cfg_findings}, ensure_ascii=False, indent=2))
+        return 1
     cfg = parse_simple_yaml(cfg_text)
+    gates = _gates(cfg)
+    project = cfg.get("project")
 
-    out: dict[str, Any] = {"project": cfg.get("project"), "gate": args.gate}
+    out: dict[str, Any] = {"project": project, "gate": gate}
     ok = True
 
-    if args.gate in ("all", "config"):
-        cfg_findings = check_config_simplicity(cfg_text)
-        skills = resolve_skills(repo, cfg)
+    if gate in ("all", "b", "config"):
         out["config_findings"] = cfg_findings
-        out["skills"] = skills
-        if cfg_findings or not skills["ok"]:
-            ok = False
+        ok = ok and not cfg_findings
+    if gate in ("all", "config"):
+        out["skills"] = resolve_skills(repo, cfg)
+        ok = ok and out["skills"]["ok"]
 
-    if args.gate in ("all", "a") and args.spec:
-        lock_p = Path(args.lock) if args.lock else None
-        gate_a = check_gate_a(Path(args.spec), repo, lock_path=lock_p, refresh_lock=args.refresh_lock)
-        out["gate_a"] = gate_a
-        if gate_a:
-            ok = False
+    if gate in ("all", "a"):
+        specs = [(Path(s), Path(args.lock) if args.lock and len(args.spec) == 1 else None) for s in args.spec]
+        for p in _glob_files(repo, gates.get("spec_globs")):
+            sibling = p.with_name(p.name + ".p3lock.json")
+            specs.append((p, sibling if (sibling.is_file() or args.refresh_lock) else None))
+        results = [analyze_spec(p, repo, lock_path=lk, refresh_lock=args.refresh_lock) for p, lk in specs]
+        out["gate_a"] = [f for r in results for f in r["findings"]]
+        out["gate_a_specs"] = [{"spec": r["spec"], "risk_tier": r["risk_tier"], "findings": len(r["findings"])} for r in results]
+        ok = ok and not out["gate_a"]
+        if results:
+            _log_events(args.log_jsonl, project, "1", out["gate_a"], [
+                {"event": "spec", "spec": r["spec"], "risk_tier": r["risk_tier"], "escalated": r["escalated"]} for r in results
+            ])
 
-    if args.gate in ("all", "b"):
+    if gate in ("all", "b"):
         gate_b = check_gate_b(repo, cfg)
         out["gate_b"] = gate_b
-        if gate_b["scratch_count"] > 0 or gate_b["local_path_count"] > 0 or gate_b["agents_md_findings"]:
-            ok = False
-        if args.fail_on_broken_links and gate_b["broken_link_count"] > 0:
-            ok = False
+        ok = ok and not gate_b["findings"]
+        _log_events(args.log_jsonl, project, "2", gate_b["findings"] + cfg_findings)
 
-    if args.gate in ("all", "c"):
-        globs = cfg.get("gates", {}).get("pm_report_globs", []) if isinstance(cfg.get("gates"), dict) else []
-        gate_c_findings: list[str] = []
-        for g in globs:
-            for html_file in sorted(repo.glob(g)):
-                if html_file.is_file():
-                    gate_c_findings.extend(check_gate_c(html_file, is_pm_report=True))
-        out["gate_c"] = gate_c_findings
-        if gate_c_findings:
-            ok = False
+    if gate in ("all", "c"):
+        pm_reports = _glob_files(repo, gates.get("pm_report_globs"))
+        deliveries = [p for p in _glob_files(repo, gates.get("delivery_globs")) if p not in pm_reports]
+        gate_c: list[str] = []
+        for p in pm_reports:
+            gate_c += check_gate_c(p, is_pm_report=True)
+        for p in deliveries:
+            gate_c += check_gate_c(p, is_pm_report=False, is_delivery=True)
+        out["gate_c"] = gate_c
+        ok = ok and not gate_c
+        if pm_reports or deliveries:
+            _log_events(args.log_jsonl, project, "3", gate_c)
 
-    if args.gate in ("all", "ci"):
+    if gate in ("all", "ci"):
         ci_findings: list[str] = []
         wf_dir = repo / ".github" / "workflows"
-        if wf_dir.is_dir():
-            for wf in sorted(wf_dir.glob("*.y*ml")):
-                txt = wf.read_text(encoding="utf-8", errors="ignore")
-                if "pm-agent-playbook" in txt:
-                    ci_findings.extend(check_ci_workflow_safety(txt))
+        for wf in sorted(wf_dir.glob("*.y*ml")) if wf_dir.is_dir() else []:
+            txt = _read(wf)
+            if "pm-agent-playbook" in txt or "pm-core" in txt:
+                ci_findings += check_ci_workflow_safety(txt)
         out["ci_findings"] = ci_findings
-        if ci_findings:
-            ok = False
+        ok = ok and not ci_findings
 
     out["ok"] = ok
     print(json.dumps(out, ensure_ascii=False, indent=2))

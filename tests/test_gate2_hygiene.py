@@ -1,0 +1,184 @@
+"""Gate 2: project hygiene and boundaries, plus strict project.yaml schema."""
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from helpers import LINUX_HOME, REAL_HOME, ROOT, WORKSPACE, ids, init_repo, run_gate
+
+import pm_gate
+
+
+class Gate2Case(unittest.TestCase):
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.repo = init_repo(self._td.name)
+
+    def write(self, rel, text):
+        p = self.repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+        return p
+
+
+class TestScratchAndLocalPaths(Gate2Case):
+    def test_clean_repo_has_no_findings(self):
+        self.write("README.md", "# Clean repo\nUses relative paths only. See [doc](docs/a.md).\n")
+        self.write("docs/a.md", "# doc\n")
+        self.assertEqual(pm_gate.check_gate_b(self.repo, {})["findings"], [])
+
+    def test_tracked_scratch_files_caught(self):
+        for i in range(3):
+            self.write(f".scratch/f{i}.txt", "x")
+        subprocess.run(["git", "add", "-f", ".scratch"], cwd=self.repo, check=True)
+        res = pm_gate.check_gate_b(self.repo, {})
+        self.assertEqual(res["scratch_count"], 3)
+        self.assertIn("GATE-B-SCRATCH-TRACKED", ids(res["findings"]))
+
+    def test_untracked_scratch_files_are_fine(self):
+        self.write(".scratch/notes.txt", "x")
+        self.assertEqual(pm_gate.check_gate_b(self.repo, {})["findings"], [])
+
+    def test_real_home_paths_caught_in_docs_scripts_and_configs(self):
+        for rel, text in (
+            ("docs/research/notes.md", f"worktree at {REAL_HOME} here\n"),
+            ("run.sh", f"export CFG={LINUX_HOME}\n"),
+            ("README.md", f"See {WORKSPACE} for files\n"),
+        ):
+            with tempfile.TemporaryDirectory() as td:
+                repo = init_repo(td)
+                (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+                (repo / rel).write_text(text, encoding="utf-8")
+                res = pm_gate.check_gate_b(repo, {})
+                self.assertEqual(res["local_path_count"], 1, rel)
+                self.assertIn("GATE-B-LOCAL-PATH", ids(res["findings"]), rel)
+
+    def test_synthetic_doc_examples_are_exempt(self):
+        self.write("docs/research/csv.md", "example path /Users/me/data.csv and /Users/user/x and /home/user/app\n")
+        self.write("docs/research/notes.md", f"worktree at {REAL_HOME} here\n")
+        res = pm_gate.check_gate_b(self.repo, {})
+        self.assertEqual(res["local_path_hits"], ["docs/research/notes.md:1"])
+
+    def test_urls_and_embedded_core_checkout_are_not_flagged(self):
+        self.write("docs/a.md", "See https://example.com/home/someone-real/page for details.\n")
+        self.write("_pm_playbook/notes.md", f"vendored copy mentions {REAL_HOME}\n")
+        self.assertEqual(pm_gate.check_gate_b(self.repo, {})["local_path_count"], 0)
+
+    def test_checks_can_be_switched_off_in_config(self):
+        self.write("notes.md", f"at {REAL_HOME}\n[x](missing.md)\n")
+        cfg = {"gates": {"forbid_local_paths": False, "check_broken_links": False}}
+        self.assertEqual(pm_gate.check_gate_b(self.repo, cfg)["findings"], [])
+
+
+class TestBrokenLinks(Gate2Case):
+    def test_broken_internal_link_fails(self):
+        self.write("README.md", "See [guide](docs/guide.md) and [ok](docs/a.md#section).\n")
+        self.write("docs/a.md", "# a\n")
+        res = pm_gate.check_gate_b(self.repo, {})
+        self.assertEqual(res["broken_link_sample"], ["README.md -> docs/guide.md"])
+        self.assertIn("GATE-B-BROKEN-LINK", ids(res["findings"]))
+
+    def test_external_anchor_code_and_placeholder_links_do_not_fail(self):
+        self.write("README.md", "\n".join([
+            "[site](https://example.com) [mail](mailto:a@example.com) [top](#top) [tpl](<path>)",
+            "Inline example `[text](not-a-file.md)` is code.",
+            "```",
+            "[fenced](also-not-a-file.md)",
+            "```",
+            "Root-relative [doc](/docs/a.md) resolves from the repo root.",
+        ]) + "\n")
+        self.write("docs/a.md", "# a\n")
+        self.assertEqual(pm_gate.check_gate_b(self.repo, {})["findings"], [])
+
+    def test_backtick_path_mentions_are_reported_but_never_fail(self):
+        self.write("README.md", "The other repo keeps `docs/elsewhere.md` up to date.\n")
+        res = pm_gate.check_gate_b(self.repo, {})
+        self.assertEqual(res["unresolved_mention_count"], 1)
+        self.assertEqual(res["findings"], [])
+
+
+class TestAgentsMdLimit(Gate2Case):
+    def agents(self, n):
+        self.write("AGENTS.md", "\n".join(f"line {i}" for i in range(n)) + "\n")
+
+    def test_default_limit_is_60_lines(self):
+        self.agents(60)
+        res = pm_gate.check_gate_b(self.repo, {})
+        self.assertEqual((res["agents_md_lines"], res["agents_md_findings"]), (60, []))
+        self.agents(61)
+        res = pm_gate.check_gate_b(self.repo, {})
+        self.assertEqual(ids(res["findings"]), {"GATE-B-AGENTS-MD-TOO-LONG"})
+
+    def test_limit_is_configurable_in_project_yaml(self):
+        self.agents(45)
+        cfg = pm_gate.parse_simple_yaml("gates:\n  agents_max_lines: 40\n")
+        self.assertEqual(ids(pm_gate.check_gate_b(self.repo, cfg)["findings"]), {"GATE-B-AGENTS-MD-TOO-LONG"})
+        cfg = pm_gate.parse_simple_yaml("gates:\n  agents_max_lines: 80\n")
+        self.agents(75)
+        self.assertEqual(pm_gate.check_gate_b(self.repo, cfg)["findings"], [])
+
+    def test_pre_v4_key_still_honoured(self):
+        self.agents(51)
+        cfg = pm_gate.parse_simple_yaml("gates:\n  max_agents_md_lines: 50\n")
+        self.assertEqual(ids(pm_gate.check_gate_b(self.repo, cfg)["findings"]), {"GATE-B-AGENTS-MD-TOO-LONG"})
+
+    def test_pm_core_own_agents_md_within_limit(self):
+        agents = ROOT / "AGENTS.md"
+        if agents.is_file():
+            self.assertLessEqual(len(agents.read_text(encoding="utf-8").splitlines()), 60)
+
+
+class TestProjectYamlSchema(Gate2Case):
+    GOOD = (
+        "project: demo\nssot_dirs:\n  - docs\nskills:\n  packs: []\n  extra: .agents/skills\n"
+        "gates:\n  agents_max_lines: 60\n  forbid_scratch: true\n  spec_globs:\n    - specs/*.md\n"
+        "  delivery_globs: [deliveries/*.md]\n  pm_report_globs:\n    - reports/*.html\n"
+    )
+
+    def test_valid_config_passes(self):
+        self.assertEqual(pm_gate.check_config_schema(self.GOOD), [])
+        self.assertEqual(pm_gate.check_config_schema(""), [])
+
+    def test_malformed_yaml_and_tabs_raise_in_parser(self):
+        for bad in ("skills:\n\tpacks: [x]\n", "not-a-key-value-line\n", "a: 1\na: 2\n", "- orphan\n"):
+            with self.assertRaises(ValueError, msg=bad):
+                pm_gate.parse_simple_yaml(bad)
+
+    def test_malformed_yaml_is_a_finding_not_a_crash(self):
+        self.assertEqual(ids(pm_gate.check_config_schema("gates:\n\tforbid_scratch: true\n")), {"CFG-MALFORMED"})
+
+    def test_unknown_keys_rejected_at_every_level(self):
+        for bad in ("project: x\nowner: y\n", "gates:\n  forbid_scrach: true\n", "skills:\n  vendor: z\n"):
+            self.assertIn("CFG-UNKNOWN-KEYS", ids(pm_gate.check_config_schema(bad)), bad)
+
+    def test_wrong_types_rejected(self):
+        for bad in ("gates:\n  agents_max_lines: many\n", "gates:\n  forbid_scratch: 1\n", "gates:\n  pm_report_globs: reports\n", "project:\n  name: x\n"):
+            self.assertIn("CFG-BAD-TYPE", ids(pm_gate.check_config_schema(bad)), bad)
+
+    def test_bloat_and_legacy_adapters_rejected(self):
+        bloated = "\n".join(f"k{i}: v{i}" for i in range(30))
+        self.assertIn("CFG-BLOAT-LINES", ids(pm_gate.check_config_schema(bloated)))
+        self.assertIn("CFG-LEGACY-ADAPTER-FORBIDDEN", ids(pm_gate.check_config_schema("project: x\nadapters:\n  a: b\n")))
+
+    def test_cli_gate_2_fails_on_bad_schema_and_on_malformed_yaml(self):
+        self.write("project.yaml", "project: demo\ngates:\n  forbid_scrach: true\n")
+        code, out = run_gate("--repo", self.repo, "--gate", "2")
+        self.assertEqual(code, 1)
+        self.assertIn("CFG-UNKNOWN-KEYS", ids(out["config_findings"]))
+        self.write("project.yaml", "project: demo\ngates:\n\tforbid_scratch: true\n")
+        code, out = run_gate("--repo", self.repo, "--gate", "b")
+        self.assertEqual(code, 1)
+        self.assertEqual(ids(out["config_findings"]), {"CFG-MALFORMED"})
+
+
+class TestPmCoreSelfScan(unittest.TestCase):
+    def test_pm_core_itself_passes_gate_2(self):
+        code, out = run_gate("--repo", ROOT, "--gate", "b")
+        self.assertEqual(out["gate_b"]["findings"], [])
+        self.assertEqual((out["gate_b"]["scratch_count"], out["gate_b"]["local_path_count"], out["gate_b"]["broken_link_count"]), (0, 0, 0))
+        self.assertEqual(code, 0)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
