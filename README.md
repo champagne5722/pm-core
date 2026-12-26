@@ -246,6 +246,8 @@ python3 pm-gate/bin/init_project.py --target ../my-app --project my-app --pm-cor
 
 每個 PR 與 Issue 只有一則結果留言，重跑時更新同一則。檢查失敗時，流程也會失敗。
 
+每次執行都把檢查紀錄存成 JSONL，保留 35 天，可在該次執行的 Artifacts 下載後交給 `weekly_audit.py`：PR 檢查是 `pm-gate-events-*`，交接白板是 `pm-handoff-events-*`。上傳失敗不影響檢查結果。
+
 使用時注意下列事項：
 
 - 盲審請用「送出審查」。一般 PR 留言會列入檢查，但不會觸發重跑，需要手動重跑。

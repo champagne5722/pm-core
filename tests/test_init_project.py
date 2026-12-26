@@ -47,7 +47,7 @@ class TestInitProject(InitCase):
             self.assertNotIn("__PROJECT_NAME__", (self.target / rel).read_text(encoding="utf-8"), rel)
         for name in ("pm-gate.yml", "pm-handoff-gate.yml"):
             text = (self.target / ".github/workflows" / name).read_text(encoding="utf-8")
-            self.assertEqual(re.findall(r"(?m)^\s*ref:\s*(\S+)", text), [REF])
+            self.assertEqual(re.findall(r"(?m)^\s*ref:\s*([0-9a-f]{40})\b", text), [REF])
             self.assertEqual(pm_gate.check_ci_workflow_safety(text), [])
         code, out = run_gate("--repo", self.target, "--gate", "all")
         self.assertEqual((code, out["ok"], out["project"]), (0, True, "my-app"), out)

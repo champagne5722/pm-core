@@ -263,6 +263,27 @@ class TestWorkflowTemplates(unittest.TestCase):
         self.assertEqual((self.STARTER / "pm-gate.yml").read_bytes(), self.CALLER.read_bytes())
         self.assertEqual((self.STARTER / "pm-handoff-gate.yml").read_bytes(), self.HANDOFF.read_bytes())
 
+    def test_pr_workflow_checks_out_the_pr_head_first(self):
+        for p in (self.CALLER, self.STARTER / "pm-gate.yml"):
+            first = re.split(r"(?m)^      - ", p.read_text(encoding="utf-8"))[1]
+            self.assertTrue(first.startswith("uses: actions/checkout@"), p.name)
+            self.assertIn("ref: ${{ github.event.pull_request.head.sha }}", first)
+            self.assertIn("fetch-depth: 0", first)
+
+    def test_event_log_is_kept_without_deciding_the_result(self):
+        for p, kind in ((self.CALLER, "gate"), (self.STARTER / "pm-gate.yml", "gate"),
+                        (self.HANDOFF, "handoff"), (self.STARTER / "pm-handoff-gate.yml", "handoff")):
+            text = p.read_text(encoding="utf-8")
+            self.assertIn(f"--log-jsonl /tmp/pm-{kind}-events.jsonl", text)
+            steps = re.split(r"(?m)^      - ", text)
+            upload = [i for i, s in enumerate(steps) if re.search(r"uses: actions/upload-artifact@[0-9a-f]{40}\b", s)]
+            self.assertEqual(len(upload), 1, p.name)
+            for needle in ("if: ${{ !cancelled() }}", "continue-on-error: true", f"path: /tmp/pm-{kind}-events.jsonl", "retention-days: 35",
+                           "if-no-files-found: ignore", f"name: pm-{kind}-events-${{{{ github.run_id }}}}-${{{{ github.run_attempt }}}}"):
+                self.assertIn(needle, steps[upload[0]])
+            self.assertIn('exit "${GATE_EXIT_CODE:-1}"', steps[-1], "the gate result is returned last")
+            self.assertLess(upload[0], len(steps) - 1)
+
     def test_no_expression_is_interpolated_into_scripts(self):
         for p in (self.CALLER, self.HANDOFF):
             text = p.read_text(encoding="utf-8")

@@ -18,6 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
         with:
+          ref: ${{ github.event.pull_request.head.sha }} # same PR commit for both triggers
           fetch-depth: 0 # the changed-file list needs the merge base
       - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
         with:
@@ -52,7 +53,7 @@ jobs:
           set +e
           python3 _pm_playbook/pm-gate/bin/pm_gate.py --repo . --config project.yaml --gate all \
             --diff-files /tmp/pm-diff-files.txt --pr-body /tmp/pm-pr-body.md --pr-comments /tmp/pm-pr-comments.md \
-            --summary-md /tmp/pm-gate-summary.md
+            --summary-md /tmp/pm-gate-summary.md --log-jsonl /tmp/pm-gate-events.jsonl
           echo "exit_code=$?" >> "$GITHUB_OUTPUT"
           if [ -f /tmp/pm-gate-summary.md ]; then cat /tmp/pm-gate-summary.md >> "$GITHUB_STEP_SUMMARY"; fi
       - name: 更新唯一的結果留言
@@ -70,6 +71,15 @@ jobs:
             const mine = comments.find(c => c.user?.login === 'github-actions[bot]' && c.body?.startsWith(marker));
             if (mine) await github.rest.issues.updateComment({ ...context.repo, comment_id: mine.id, body });
             else await github.rest.issues.createComment({ ...issue, body });
+      - name: 留存稽核紀錄
+        if: ${{ !cancelled() }}
+        continue-on-error: true # the exit code below still decides
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pm-gate-events-${{ github.run_id }}-${{ github.run_attempt }}
+          path: /tmp/pm-gate-events.jsonl # input for weekly_audit.py
+          retention-days: 35 # longer than the 28-day audit window
+          if-no-files-found: ignore
       - name: 回傳檢查結果
         if: ${{ !cancelled() }}
         env:

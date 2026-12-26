@@ -46,7 +46,7 @@ jobs:
           LATEST_COMMENT_DATE: ${{ steps.issue.outputs.latest_comment_date }}
         run: |
           set +e
-          args=(--repo . --gate handoff --handoff /tmp/issue.md --summary-md /tmp/pm-handoff-summary.md)
+          args=(--repo . --gate handoff --handoff /tmp/issue.md --summary-md /tmp/pm-handoff-summary.md --log-jsonl /tmp/pm-handoff-events.jsonl)
           if [ -n "$LATEST_COMMENT_DATE" ]; then args+=(--latest-comment-date "$LATEST_COMMENT_DATE"); fi
           python3 _pm_playbook/pm-gate/bin/pm_gate.py "${args[@]}"
           echo "exit_code=$?" >> "$GITHUB_OUTPUT"
@@ -66,6 +66,15 @@ jobs:
             const mine = comments.find(c => c.user?.login === 'github-actions[bot]' && c.body?.startsWith(marker));
             if (mine) await github.rest.issues.updateComment({ ...context.repo, comment_id: mine.id, body });
             else await github.rest.issues.createComment({ ...issue, body });
+      - name: 留存稽核紀錄
+        if: ${{ !cancelled() }}
+        continue-on-error: true # the exit code below still decides
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pm-handoff-events-${{ github.run_id }}-${{ github.run_attempt }}
+          path: /tmp/pm-handoff-events.jsonl # input for weekly_audit.py
+          retention-days: 35 # longer than the 28-day audit window
+          if-no-files-found: ignore
       - name: 回傳檢查結果
         if: ${{ !cancelled() }}
         env:
