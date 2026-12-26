@@ -852,7 +852,6 @@ def parse_stamp(text: str, whole: bool = False) -> Stamp | None:
 class Whiteboard(NamedTuple):
     state: str              # one of HANDOFF_STATES, or "" when line 1 is not valid
     stamp: Stamp | None
-    contents: dict[int, str]  # line number -> text after the label, only for lines that are filled in
     missing: list[str]
 
 
@@ -865,19 +864,16 @@ def parse_whiteboard(text: str) -> Whiteboard:
     stamp = parse_stamp(board[0])
     valid = board[0].startswith("狀態") and len(states) == 1 and stamp is not None
     state = next(s for s in HANDOFF_STATES if re.sub(r"\s+", "", s) in states) if valid else ""
-    contents: dict[int, str] = {}
     missing = []
     for lineno, label, human in HANDOFF_LINES:
         line = board[lineno - 1]
         content = re.split(r"[:：]", line, maxsplit=1)[1].strip() if re.search(r"[:：]", line) else ""
         ok = bool(re.match(label, line)) and (content.rstrip("。. ") == "無" or not PLACEHOLDER_RE.match(content))
-        if ok:
-            contents[lineno] = content
         if ok and lineno == 2:
             ok = all(p in line for p in ("P1", "P2", "P3"))
         if not ok:
             missing.append(f"第 {lineno} 行 {human}")
-    return Whiteboard(state, stamp, contents, missing)
+    return Whiteboard(state, stamp, missing)
 
 
 def check_handoff(path: Path, latest_comment_date: str = "") -> list[str]:

@@ -12,7 +12,6 @@
 ```
 pm-gate/bin/pm_gate.py            閘門 1、2、3，加上設定檔與流程檔檢查
 pm-gate/bin/weekly_audit.py       閘門 4：每週防腐化健康稽核
-pm-gate/bin/handoff_board.py      把所有進行中議題的白板彙整成一張總表
 pm-gate/bin/gh_account_guard.py   帳號與專案擁有者不符時，拒絕對 GitHub 寫入
 pm-gate/bin/bootstrap_skill.py    載入核心技能：本機快取、公開下載、離線底線
 pm-gate/bin/init_project.py       用 starter-template 建立四道檢查全開的新專案
@@ -131,22 +130,6 @@ python3 pm-gate/bin/pm_gate.py --repo . --gate handoff --handoff ticket.md --lat
 `--latest-comment-date` 也接受 `YYYY-MM-DDTHH:MM` 開頭的 ISO 8601 時間，但不換算時區。請先換算成白板所用的時區，不要直接傳入 GitHub 的 UTC 時間。
 
 最新留言比白板新時，以 `HANDOFF-STALE` 失敗：代理必須先依最新留言更新白板，並向決策者確認後才能繼續。不加 `--gate handoff` 而只加 `--handoff` 時，白板檢查會跟著其他閘門一起執行。
-
-### 進行中工作總表
-
-```
-gh issue list --state open --limit 500 --json number,title,body,comments,url > issues.json
-python3 pm-gate/bin/handoff_board.py --issues-json issues.json --timezone Asia/Taipei
-python3 pm-gate/bin/handoff_board.py --dir issues/ --output board.md
-```
-
-同時進行多件工作時，用這張表看哪一件要先處理。白板過期或缺漏的工作排在最前面，接著是等決策者拍板的工作。
-
-- `gh issue list` 預設只列 30 個議題，請加 `--limit`。
-- 留言時間換算成 `--timezone` 後比對，預設 `UTC`。機器人的留言不計。
-- `gh issue list` 每個議題最多匯出 100 則留言。剛好 100 則時，總表標示需要人工確認。
-- `--dir` 讀取資料夾內的 `.md` 檔。檔案沒有留言時間，所以只檢查缺漏，不檢查過期。
-- 只要成功產生總表，結束碼就是 0。輸入無法讀取時是 2。
 
 ### project.yaml
 

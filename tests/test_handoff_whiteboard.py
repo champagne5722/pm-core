@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from helpers import ROOT, ids, run_cli, run_gate
+from helpers import ROOT, ids, run_gate
 
 import pm_gate
 
@@ -154,108 +154,6 @@ class TestMinutePrecision(HandoffCase):
             for needle in ("'en-CA'", "'en-GB'", "hour: '2-digit', minute: '2-digit', hour12: false", "BOARD_TIMEZONE: Asia/Taipei"):
                 self.assertIn(needle, text, rel)
         self.assertIn("狀態：待評估 YYYY-MM-DD HH:MM\n", (ROOT / "starter-template/.github/ISSUE_TEMPLATE/work-item.md").read_text(encoding="utf-8"))
-
-
-def comment(at, login="alice", body="補充一點"):
-    return {"author": {"login": login}, "body": body, "createdAt": at}
-
-
-def issue(number, body, comments=(), title=None):
-    return {"number": number, "title": title or f"工作 {number}", "body": body, "comments": list(comments), "url": f"https://github.com/acme-org/demo/issues/{number}"}
-
-
-class TestHandoffBoard(HandoffCase):
-    """handoff_board.py: one table for every open work item."""
-
-    def render(self, issues, *extra, tz="Asia/Taipei"):
-        src = Path(self._td.name) / "issues.json"
-        src.write_text(json.dumps(issues, ensure_ascii=False), encoding="utf-8")
-        proc = run_cli("handoff_board.py", "--issues-json", src, *(("--timezone", tz) if tz else ()), *extra)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        return proc.stdout
-
-    def row(self, out, number):
-        return next(l for l in out.splitlines() if l.startswith(f"| [#{number}]("))
-
-    def test_counts_order_and_columns(self):
-        out = self.render([
-            issue(1, board(status="狀態：AI 可自動執行 2026-12-27 14:05"), [comment("2026-12-27T06:00:00Z")]),
-            issue(2, board(status="狀態：待你拍板 2026-12-27 14:05")),
-            issue(3, board(status="狀態：AI 可自動執行 2026-12-27 14:05"), [comment("2026-12-27T06:20:00Z")]),
-            issue(4, "只有一句話"),
-            issue(5, board(status="狀態：待決策者拍板 2026-12-27")),
-        ])
-        self.assertIn("# 進行中工作總表", out)
-        for label, n in (("進行中", 5), ("白板需修復或更新（過期/缺漏）", 2), ("等決策者拍板", 2), ("AI 可自動執行（只計白板正常的工作）", 1)):
-            self.assertIn(f"- {label}：{n}\n", out)
-        self.assertIn("| 編號/標題 | 狀態與更新時間 | 最新留言時間 | 下一步 | 檢查 |", out)
-        order = [int(l.split("#")[1].split("]")[0]) for l in out.splitlines() if l.startswith("| [#")]
-        self.assertEqual(set(order[:2]), {3, 4}, "items that need attention come first")
-        self.assertEqual(order[-1], 1)
-        self.assertIn("過期", self.row(out, 3))
-        self.assertIn("2026-12-27 14:20", self.row(out, 3), "comment time is converted to the board timezone")
-        self.assertIn("缺漏", self.row(out, 4))
-        self.assertTrue(self.row(out, 1).endswith("| 正常 |"))
-        self.assertIn("AI 補齊外部基準後交獨立盲審", self.row(out, 1))
-        self.assertIn("P1 結帳完成率", out.split("## 目標與三個 P", 1)[1])
-
-    def test_timezone_changes_the_verdict_and_defaults_to_utc(self):
-        items = [issue(1, board(status="狀態：待評估 2026-12-27 14:05"), [comment("2026-12-27T06:20:00Z")])]
-        self.assertIn("過期", self.row(self.render(items), 1))
-        out = self.render(items, tz=None)
-        self.assertIn("2026-12-27 06:20", self.row(out, 1))
-        self.assertTrue(self.row(out, 1).endswith("| 正常 |"))
-
-    def test_bot_comments_are_ignored_and_order_does_not_matter(self):
-        late = "2026-12-27T09:00:00Z"
-        out = self.render([issue(1, board(status="狀態：待評估 2026-12-27 14:05"), [
-            comment("2026-12-27T06:01:00Z"), comment("2026-12-27T05:00:00Z"), comment(late, "github-actions"), comment(late, "helper[bot]"),
-            comment(late, body="<!-- pm-handoff-gate -->\n結果"), {"author": {"login": "app", "is_bot": True}, "body": "x", "createdAt": late}])])
-        self.assertIn("2026-12-27 14:01", self.row(out, 1))
-        self.assertTrue(self.row(out, 1).endswith("| 正常 |"))
-
-    def test_unreadable_comment_time_and_truncated_export_need_attention(self):
-        fresh = board(status="狀態：待評估 2026-12-27 14:05")
-        out = self.render([issue(1, fresh, [comment("yesterday")]), issue(2, fresh, [comment("2026-12-01T00:00:00Z")] * 100)])
-        self.assertIn("（過期/缺漏）：2\n", out)
-        self.assertIn("100", self.row(out, 2).rsplit("|", 2)[1])
-
-    def test_untrusted_text_cannot_break_the_table(self):
-        nasty = "下一步：看 a|b <img src=x> @alice [x](javascript:1) `code`"
-        out = self.render([dict(issue(1, board(nxt=nasty), title="標題 | 有\n換行 @bob"), url="javascript:alert(1)")])
-        line = next(l for l in out.splitlines() if "有 換行" in l)
-        self.assertEqual(line.count("|"), 6)
-        for bad in ("<img", "@", "](", "javascript:alert"):
-            self.assertNotIn(bad, line)
-
-    def test_null_body_and_empty_list(self):
-        self.assertIn("缺漏", self.row(self.render([dict(issue(1, ""), body=None, comments=None)]), 1))
-        out = self.render([])
-        self.assertIn("- 進行中：0\n", out)
-        self.assertIn("目前沒有進行中的工作", out)
-
-    def test_folder_input_and_output_file(self):
-        folder = Path(self._td.name) / "issues"
-        folder.mkdir()
-        (folder / "a.md").write_text("# 結帳調整\n\n" + board(), encoding="utf-8")
-        (folder / "b.md").write_text("# 沒有白板\n\n內容\n", encoding="utf-8")
-        (folder / "notes.txt").write_text("略過", encoding="utf-8")
-        dest = Path(self._td.name) / "out" / "board.md"
-        proc = run_cli("handoff_board.py", "--dir", folder, "--output", dest)
-        self.assertEqual((proc.returncode, proc.stdout), (0, ""), proc.stderr)
-        text = dest.read_text(encoding="utf-8")
-        self.assertIn("- 進行中：2\n", text)
-        self.assertLess(text.index("| b.md 沒有白板 |"), text.index("| a.md 結帳調整 |"))
-
-    def test_bad_input_exits_2(self):
-        bad = Path(self._td.name) / "bad.json"
-        bad.write_text('{"a": 1}', encoding="utf-8")
-        nope = Path(self._td.name) / "nope"
-        for args in ((), ("--issues-json", bad), ("--issues-json", nope), ("--dir", nope), ("--dir", self._td.name, "--issues-json", bad),
-                     ("--dir", self._td.name, "--timezone", "Mars/Base")):
-            proc = run_cli("handoff_board.py", *args)
-            self.assertEqual(proc.returncode, 2, args)
-            self.assertNotIn("Traceback", proc.stderr)
 
 
 class TestHandoffCli(HandoffCase):
