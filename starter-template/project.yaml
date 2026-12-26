@@ -1,0 +1,12 @@
+project: __PROJECT_NAME__
+ssot_dirs: [docs]
+gates:
+  spec_globs: ["docs/specs/**/*.md"]
+  delivery_globs: ["docs/deliveries/**/*.md"]
+  pm_report_globs: ["docs/reports/**/*.html"]
+  require_pr_spec: true
+  require_pr_review: true
+  forbid_scratch: true
+  forbid_local_paths: true
+  check_broken_links: true
+  agents_max_lines: 150

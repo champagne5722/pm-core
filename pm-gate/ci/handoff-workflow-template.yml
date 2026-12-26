@@ -1,0 +1,73 @@
+name: PM Handoff Gate
+on:
+  issues:
+    types: [opened, edited]
+  issue_comment:
+    types: [created]
+permissions:
+  contents: read
+  issues: write # only for the single result comment
+concurrency:
+  group: pm-handoff-gate-${{ github.event.issue.number }}
+  cancel-in-progress: true
+jobs:
+  pm-handoff-gate:
+    if: (github.event_name != 'issue_comment' || !github.event.issue.pull_request) && github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+        with:
+          repository: champagne5722/pm-core # public zero-secret core; needs no extra credential
+          ref: bb7c540d03fa6bbd2f864e132d3440e941169952 # immutable 40-char commit SHA of champagne5722/pm-core
+          path: _pm_playbook
+      - name: 讀取議題內文與最新留言日期
+        id: issue
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
+        env:
+          BOARD_TIMEZONE: Asia/Taipei # comment times are UTC; whiteboard dates are local
+        with:
+          script: |
+            // Issue text is untrusted. It goes from the API straight to a file and never through a shell.
+            const fs = require('fs');
+            const target = { ...context.repo, issue_number: context.payload.issue.number };
+            const { data: issue } = await github.rest.issues.get(target);
+            const comments = await github.paginate(github.rest.issues.listComments, { ...target, per_page: 100 });
+            const latest = comments
+              .filter(c => c.user?.login !== 'github-actions[bot]' && !(c.body || '').includes('<!-- pm-handoff-gate -->'))
+              .map(c => c.created_at).sort().pop();
+            const day = latest ? new Intl.DateTimeFormat('en-CA', { timeZone: process.env.BOARD_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(latest)) : '';
+            fs.writeFileSync('/tmp/issue.md', issue.body || '');
+            core.setOutput('latest_comment_date', day);
+      - name: 執行檢查
+        id: gate
+        env:
+          LATEST_COMMENT_DATE: ${{ steps.issue.outputs.latest_comment_date }}
+        run: |
+          set +e
+          args=(--repo . --gate handoff --handoff /tmp/issue.md --summary-md /tmp/pm-handoff-summary.md)
+          if [ -n "$LATEST_COMMENT_DATE" ]; then args+=(--latest-comment-date "$LATEST_COMMENT_DATE"); fi
+          python3 _pm_playbook/pm-gate/bin/pm_gate.py "${args[@]}"
+          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+          if [ -f /tmp/pm-handoff-summary.md ]; then cat /tmp/pm-handoff-summary.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: 更新唯一的結果留言
+        if: ${{ !cancelled() }}
+        continue-on-error: true # the exit code below still decides
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- pm-handoff-gate -->';
+            const file = '/tmp/pm-handoff-summary.md';
+            const body = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : `${marker}\n## 交接白板檢查：未完成\n\n檢查沒有產出結果，請看執行紀錄。\n`;
+            const issue = { ...context.repo, issue_number: context.payload.issue.number };
+            const comments = await github.paginate(github.rest.issues.listComments, { ...issue, per_page: 100 });
+            const mine = comments.find(c => c.user?.login === 'github-actions[bot]' && c.body?.startsWith(marker));
+            if (mine) await github.rest.issues.updateComment({ ...context.repo, comment_id: mine.id, body });
+            else await github.rest.issues.createComment({ ...issue, body });
+      - name: 回傳檢查結果
+        if: ${{ !cancelled() }}
+        env:
+          GATE_EXIT_CODE: ${{ steps.gate.outputs.exit_code }}
+        run: exit "${GATE_EXIT_CODE:-1}"

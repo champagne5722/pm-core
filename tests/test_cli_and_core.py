@@ -212,7 +212,8 @@ class TestCiWorkflowSafety(unittest.TestCase):
 
 
 class TestZeroLockInAndZeroLeak(unittest.TestCase):
-    SOURCES = ["pm-gate/bin/pm_gate.py", "pm-gate/bin/weekly_audit.py", "pm-gate/skills/pm-core/SKILL.md", "pm-gate/ci/caller-workflow-template.yml"]
+    SOURCES = ["pm-gate/bin/pm_gate.py", "pm-gate/bin/weekly_audit.py", "pm-gate/skills/pm-core/SKILL.md", "pm-gate/ci/caller-workflow-template.yml",
+               "pm-gate/ci/handoff-workflow-template.yml", "pm-gate/bin/init_project.py"]
 
     def test_no_framework_or_pack_names_in_gates_skill_or_template(self):
         for rel in self.SOURCES:
@@ -277,7 +278,8 @@ class TestZeroLockInAndZeroLeak(unittest.TestCase):
     def test_readme_states_the_role_and_documents_every_cli(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertNotIn("封存", readme)
-        for needle in ("pm-agent-playbook", "40", "--gate 1", "--gate a", "--gate all", "weekly_audit.py", "gh_account_guard.py", "--log-jsonl"):
+        for needle in ("pm-agent-playbook", "40", "--gate 1", "--gate a", "--gate all", "weekly_audit.py", "gh_account_guard.py", "--log-jsonl",
+                       "init_project.py", "--diff-files", "--pr-body", "--pr-comments", "--summary-md", "require_pr_spec", "require_pr_review"):
             self.assertIn(needle, readme)
 
     def test_skill_covers_v4_topics(self):
