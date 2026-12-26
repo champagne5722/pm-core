@@ -1,10 +1,15 @@
-"""init_project.py: preview, creation, refusal to overwrite, and a new project that passes every gate."""
+"""init_project.py: new projects, adding the gates to an existing project, and the self-check."""
+import json
+import os
 import re
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from helpers import ROOT, run_cli, run_gate
+from helpers import ROOT, ids, init_repo, run_cli, run_gate
 
 import pm_gate
 
@@ -12,6 +17,7 @@ STARTER = ROOT / "starter-template"
 REF = "a" * 40
 EXPECTED = {
     "AGENTS.md", "README.md", "project.yaml", "docs/specs/README.md", "docs/deliveries/README.md", "docs/reports/README.md",
+    "docs/error-log.md",
     ".github/workflows/pm-gate.yml", ".github/workflows/pm-handoff-gate.yml",
     ".github/ISSUE_TEMPLATE/work-item.md", ".github/PULL_REQUEST_TEMPLATE.md",
 }
@@ -52,6 +58,66 @@ class TestInitProject(InitCase):
         code, out = run_gate("--repo", self.target, "--gate", "all")
         self.assertEqual((code, out["ok"], out["project"]), (0, True, "my-app"), out)
 
+    def template(self, folder):
+        text = (self.target / f"docs/{folder}/README.md").read_text(encoding="utf-8")
+        return re.search(r"```markdown\n([\s\S]*?)```", text).group(1)
+
+    def gates(self, spec=None, delivery=None):
+        """Findings for a spec and a delivery written from the starter templates."""
+        for folder, text in (("specs", spec), ("deliveries", delivery)):
+            if text is not None:
+                (self.target / f"docs/{folder}/x.md").write_text(text, encoding="utf-8")
+        out = run_gate("--repo", self.target, "--gate", "all")[1]
+        return ids(out["gate_a"]), ids(out["gate_c"])
+
+    LOW = {"GATE-A-NO-METRIC", "GATE-A-P1-NO-GUARDRAIL", "GATE-A-P1-NO-BOUNDARY", "GATE-A-P2-NO-RESTATED-GOAL", "GATE-A-P2-NO-RISK-TIER",
+           "GATE-A-P3-NO-INTERNAL-BASIS", "GATE-A-P3-NO-UNKNOWNS"}
+    HIGH = {"GATE-A-P2-NO-DECISION-APPROVAL", "GATE-A-P3-PREMORTEM-INCOMPLETE", "GATE-A-P3-EXTERNAL-INCOMPLETE"}
+
+    def test_untouched_templates_prove_nothing(self):
+        self.init()
+        spec, delivery = self.template("specs"), self.template("deliveries")
+        self.assertEqual(self.gates(spec, delivery), (self.LOW, {"GATE-C-NO-EVIDENCE", "GATE-C-NO-GAP-STATEMENT", "GATE-C-CLOSING-INCOMPLETE"}))
+        self.assertEqual(self.gates(spec.replace("風險分級：", "風險分級：value"))[0], self.LOW - {"GATE-A-P2-NO-RISK-TIER"} | self.HIGH)
+
+    def fill(self, text, values, tables):
+        for label, value in values.items():
+            self.assertIn(f"- {label}：\n", text)
+            text = text.replace(f"- {label}：\n", f"- {label}：{value}\n")
+        for rows in tables:
+            text = re.sub(r"(?m)(?:^\|(?:  \|)+\n)+", lambda m: rows, text, count=1)
+        return text
+
+    def test_filled_templates_pass_the_first_time(self):
+        self.init()
+        spec = self.fill(self.template("specs"), {
+            "成功指標": "結帳完成率 >= 92%", "反指標": "客訴率 < 1%", "不做範圍": "退款流程", "止損線": "連續 2 週未達 85%", "驗收時點": "上線滿 28 天後看結帳完成率", "目標重述": "讓回訪客戶三步內完成結帳", "風險分級": "value",
+            "決策者核准": "王小明，2026-12-20", "內部依據": "[工作規則](../../AGENTS.md)", "一線反對者": "客服嫌多一種折扣", "極端例外": "兩台裝置同時結帳",
+            "現況衝突": "會員折扣占用同一欄位", "商業護欄": "折扣超過毛利", "可點擊雛形": "https://example.com/prototype"}, [
+            "| 結帳頁 | 要改 | 無 |\n",
+            "".join(f"| 未知{n} | 王小姐用兩張券 | 少收 200 元 | A 禁止、B 上限；建議 A |\n" for n in "甲乙丙"),
+            "| 同業甲 | 免填地址 | 官網說明頁 |\n| 同業乙 | 一個按鈕 | 《2026 產業報告》 |\n", "| 王小姐回購 | 訂單頁點再買一次 | 三步完成 |\n"])
+        spec = re.sub(r"(## 未知風險\n(?:<!--.*-->\n)?)- *\n", r"\1- 折價券能不能疊加\n", spec)
+        spec = re.sub(r"(### 換賽道替代方案\n(?:<!--.*-->\n)?)- *\n", r"\1- 改成每月自動出貨的訂閱制\n", spec)
+        delivery = self.fill(self.template("deliveries"), {
+            "看不懂次數": "0", "親自抓漏次數": "0", "介入回合數": "1", "沒講清楚的卡點數": "0", "設計條目對回目標句的比例": "3/3",
+            "商業回推鏈": "營收來自回訪客戶，所以先減步驟"}, ["| 步驟減為 3 步 | 測試紀錄第 12 筆 | 無 |\n"])
+        self.assertEqual(self.gates(spec, delivery), (set(), set()))
+        self.assertEqual(self.gates(spec.replace("風險分級：value", "風險分級：usability-new-flow"))[0], set())
+        for part in ("### 只有新動線才要填", "### 系統現況衝擊表"):
+            self.assertIn(part, spec)
+        untested = re.sub(r"### 只有新動線才要填[\s\S]*", "", spec)
+        self.assertEqual(self.gates(untested)[0], set())
+        self.assertEqual(self.gates(untested.replace("風險分級：value", "風險分級：usability-new-flow"))[0], {"GATE-A-P3-PREMORTEM-INCOMPLETE"})
+        low = spec.split("## 高風險", 1)[0]
+        self.assertEqual(self.gates(low)[0], {"GATE-A-P3-PREMORTEM-INCOMPLETE", "GATE-A-P3-EXTERNAL-INCOMPLETE"})
+        self.assertEqual(self.gates(re.sub("- 決策者核准：.*\n", "- 決策者核准：\n", low).replace("風險分級：value", "風險分級：feasibility"))[0], set())
+
+    def test_markdown_reports_are_checked_too(self):
+        self.init()
+        (self.target / "docs/reports/r.md").write_text("# 報告\n", encoding="utf-8")
+        self.assertIn("GATE-C-NO-SENIOR-NOTE", self.gates()[1])
+
     def test_existing_files_are_refused_without_force(self):
         self.target.mkdir()
         (self.target / "README.md").write_text("既有內容\n", encoding="utf-8")
@@ -88,6 +154,246 @@ class TestInitProject(InitCase):
         self.assertFalse(self.target.exists())
 
 
+FAKE_GH = r'''#!%s
+import os, sys
+from pathlib import Path
+d = Path(os.environ["FAKE_GH_DIR"])
+with (d / "calls").open("a") as fh:
+    fh.write(" ".join(sys.argv[1:]) + "\\n")
+f = d / sys.argv[2].replace("/", "_") if sys.argv[1:2] == ["api"] else d / "none"
+if f.exists():
+    print(f.read_text())
+    sys.exit(0)
+err = d / "error"
+sys.stderr.write(err.read_text() if err.exists() else "gh: Not Found (HTTP 404)")
+sys.exit(1)
+''' % sys.executable
+FREE_PLAN = "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)"
+ITEMS = ("設定檔", "PR 檢查流程檔", "交接白板流程檔", "入口檔", "主線必過檢查")
+
+
+class CoreCase(InitCase):
+    """Runs the script from a committed copy of pm-core, so the version comparison has a real commit to look at."""
+
+    def setUp(self):
+        super().setUp()
+        self.core = init_repo(self.base / "core")
+        for part in ("pm-gate", "starter-template"):
+            shutil.copytree(ROOT / part, self.core / part, ignore=shutil.ignore_patterns("__pycache__"))
+        self.ref = self.commit()
+        self.gh = self.base / "gh-bin"
+        self.gh.mkdir()
+        (self.gh / "gh").write_text(FAKE_GH, encoding="utf-8")
+        (self.gh / "gh").chmod(0o755)
+
+    def commit(self):
+        git = ["git", "-C", str(self.core), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-qm", "x"], check=True)
+        return subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+
+    def run_core(self, *args):
+        env = dict(os.environ, PATH=f"{self.gh}{os.pathsep}{os.environ['PATH']}", FAKE_GH_DIR=str(self.gh))
+        return subprocess.run([sys.executable, str(self.core / "pm-gate/bin/init_project.py"), "--target", str(self.target), *args],
+                              env=env, capture_output=True, text=True, check=False)
+
+    def remote(self, contexts=(), rules=()):
+        """The project has a GitHub remote whose main branch requires these checks (branch protection, ruleset)."""
+        init_repo(self.target)
+        subprocess.run(["git", "-C", str(self.target), "remote", "add", "origin", "https://github.com/acme-org/shop.git"], check=False, capture_output=True)
+        api = {"repos_acme-org_shop": {"default_branch": "main"},
+               "repos_acme-org_shop_branches_main": {"protection": {"required_status_checks": {"contexts": list(contexts)}}}}
+        if rules is not None:
+            api["repos_acme-org_shop_rules_branches_main"] = [
+                {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": c} for c in rules]}}, {"type": "deletion"}]
+        (self.gh / "repos_acme-org_shop_rules_branches_main").unlink(missing_ok=True)
+        for name, data in api.items():
+            (self.gh / name).write_text(json.dumps(data), encoding="utf-8")
+
+    def results(self, proc):
+        found = {}
+        for line in proc.stdout.splitlines():
+            m = re.match(r"(通過|不通過)：(" + "|".join(ITEMS) + r")", line)
+            if m:
+                found[m.group(2)] = m.group(1)
+        return found
+
+
+class TestSelfCheck(CoreCase):
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.run_core("--project", "my-app", "--pm-core-ref", self.ref).returncode, 0)
+        self.remote(["pm-gate"])
+
+    def failed(self):
+        proc = self.run_core("--check")
+        res = self.results(proc)
+        self.assertEqual(set(res), set(ITEMS), proc.stdout + proc.stderr)
+        bad = {k for k, v in res.items() if v == "不通過"}
+        self.assertEqual(proc.returncode, 1 if bad else 0)
+        self.assertEqual(proc.stdout.count("下一步："), len(bad))
+        return bad, proc.stdout
+
+    def test_a_connected_project_passes_with_either_kind_of_protection(self):
+        self.assertEqual(self.failed()[0], set())
+        self.remote([], ["pm-gate"])
+        self.assertEqual(self.failed()[0], set())
+
+    def test_a_missing_or_wrong_config(self):
+        (self.target / "project.yaml").write_text("project: x\nnope: 1\n", encoding="utf-8")
+        self.assertEqual(self.failed()[0], {"設定檔"})
+        (self.target / "project.yaml").unlink()
+        self.assertEqual(self.failed()[0], {"設定檔"})
+
+    def test_a_config_that_switches_gates_off_is_not_connected(self):
+        path = self.target / "project.yaml"
+        good = path.read_text(encoding="utf-8")
+        for old, new in (("require_pr_spec: true", "require_pr_spec: false"), ("  require_pr_review: true\n", ""), ("spec_globs: [\"docs/specs/**/*.md\"]", "spec_globs: []")):
+            self.assertIn(old, good)
+            path.write_text(good.replace(old, new), encoding="utf-8")
+            bad, text = self.failed()
+            self.assertEqual(bad, {"設定檔"}, new)
+            self.assertIn(old.split(":")[0].strip(), text)
+        path.write_text(good, encoding="utf-8")
+        (self.target / "docs/error-log.md").rename(self.target / "docs/mistakes.md")
+        bad, text = self.failed()
+        self.assertEqual(bad, {"設定檔"})
+        self.assertIn("docs/error-log.md", text)
+        path.write_text(good + "  error_log: docs/mistakes.md\n", encoding="utf-8")
+        self.assertEqual(self.failed()[0], set())
+
+    def test_a_workflow_that_only_changed_its_pin_is_not_connected(self):
+        for name, item, needles in (("pm-gate.yml", "PR 檢查流程檔", ("--pr-body", "--pr-reviews", "--diff-files")),
+                                    ("pm-handoff-gate.yml", "交接白板流程檔", ("minute: '2-digit'", "--latest-comment-date"))):
+            path = self.target / ".github/workflows" / name
+            good = path.read_text(encoding="utf-8")
+            for needle in needles:
+                path.write_text(good.replace(needle, "") + f"# {needle}\n", encoding="utf-8")
+                bad, text = self.failed()
+                self.assertEqual(bad, {item}, needle)
+                self.assertIn("整份取代", text)
+                path.write_text(good.replace(needle, "").replace(self.ref, "b" * 40), encoding="utf-8")
+                self.assertIn("整份取代", self.failed()[1], "an old file with an old pin is replaced in one step")
+            path.write_text(good.replace("Asia/Taipei", "Asia/Tokyo").replace("timeout-minutes: 5", "timeout-minutes: 9"), encoding="utf-8")
+            self.assertEqual(self.failed()[0], set())
+
+    def test_missing_unpinned_or_old_workflows(self):
+        gate, handoff = (self.target / ".github/workflows" / n for n in ("pm-gate.yml", "pm-handoff-gate.yml"))
+        good = gate.read_text(encoding="utf-8")
+        handoff.unlink()
+        self.assertEqual(self.failed()[0], {"交接白板流程檔"})
+        gate.write_text(good.replace(self.ref, "main"), encoding="utf-8")
+        self.assertEqual(self.failed()[0], {"PR 檢查流程檔", "交接白板流程檔"})
+        gate.write_text(good.replace(self.ref, "b" * 40), encoding="utf-8")
+        self.assertIn("找不到", self.failed()[1])
+        gate.write_text(good.replace("champagne5722/pm-core #", "acme-org/other #"), encoding="utf-8")
+        self.assertEqual(self.failed()[0], {"PR 檢查流程檔", "交接白板流程檔"})
+
+    def test_version_is_judged_by_the_check_program_not_by_the_commit(self):
+        (self.core / "note.md").write_text("only a document changed\n", encoding="utf-8")
+        self.commit()
+        self.assertEqual(self.failed()[0], set())
+        with (self.core / "pm-gate/bin/pm_gate.py").open("a", encoding="utf-8") as fh:
+            fh.write("# newer rule\n")
+        new = self.commit()
+        bad, text = self.failed()
+        self.assertEqual(bad, {"PR 檢查流程檔", "交接白板流程檔"})
+        self.assertIn(new, text, "the next step names the commit to pin")
+
+    def test_entry_file_must_say_what_each_change_delivers(self):
+        for text in ("# 規則\n", "# 規則\n\n## 每個變更要交什麼\n\n## 其他\n\n內容內容\n"):
+            (self.target / "AGENTS.md").write_text(text, encoding="utf-8")
+            self.assertEqual(self.failed()[0], {"入口檔"}, text)
+        (self.target / "AGENTS.md").unlink()
+        self.assertEqual(self.failed()[0], {"入口檔"})
+
+    def test_protection_problems_are_told_as_they_are(self):
+        self.remote(["build"], ["test"])
+        self.assertEqual(self.failed()[0], {"主線必過檢查"})
+        self.remote([], None)
+        (self.gh / "error").write_text(FREE_PLAN, encoding="utf-8")
+        bad, text = self.failed()
+        self.assertEqual(bad, {"主線必過檢查"})
+        self.assertIn("免費方案的私有 repo 不能設定", text)
+        (self.gh / "repos_acme-org_shop").unlink()
+        (self.gh / "error").write_text("gh: Not Found (HTTP 404)", encoding="utf-8")
+        bad, text = self.failed()
+        self.assertEqual(bad, {"主線必過檢查"})
+        self.assertIn("查不到", text)
+        subprocess.run(["git", "-C", str(self.target), "remote", "remove", "origin"], check=True)
+        self.assertEqual(self.failed()[0], {"主線必過檢查"})
+
+    def test_the_check_only_reads(self):
+        before = {p: p.read_bytes() for p in self.target.rglob("*") if p.is_file() and ".git" not in p.parts}
+        self.failed()
+        self.assertEqual({p: p.read_bytes() for p in self.target.rglob("*") if p.is_file() and ".git" not in p.parts}, before)
+        self.assertEqual({l.split()[0] for l in (self.gh / "calls").read_text().splitlines()}, {"api"})
+
+
+class TestExistingProject(CoreCase):
+    ADDED = {"project.yaml", ".github/workflows/pm-gate.yml", ".github/workflows/pm-handoff-gate.yml",
+             ".github/ISSUE_TEMPLATE/work-item.md", ".github/PULL_REQUEST_TEMPLATE.md", "docs/error-log.md"}
+
+    def setUp(self):
+        super().setUp()
+        self.target.mkdir()
+
+    def write(self, rel, text):
+        p = self.target / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+
+    def tracked(self):
+        return {p.relative_to(self.target).as_posix() for p in self.target.rglob("*") if p.is_file() and ".git" not in p.relative_to(self.target).parts}
+
+    def test_adds_only_missing_files_and_never_overwrites(self):
+        old = {"README.md": "既有說明\n", "AGENTS.md": "# 既有規則\n", "project.yaml": "project: old\n", ".github/workflows/build.yml": "name: build\n"}
+        for rel, text in old.items():
+            self.write(rel, text)
+        proc = self.run_core("--project", "my-app", "--existing", "--pm-core-ref", self.ref)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self.tracked(), set(old) | self.ADDED)
+        for rel, text in old.items():
+            self.assertEqual((self.target / rel).read_text(encoding="utf-8"), text, rel)
+        self.assertIn("保留既有檔案：project.yaml", proc.stdout)
+        todo = proc.stdout.split("這個專案還要自己改的地方", 1)[1]
+        for needle in ("project.yaml", "require_pr_spec", "入口檔", "主線必過檢查", "--gate all", "舊規格"):
+            self.assertIn(needle, todo)
+        self.assertNotIn("PR 檢查流程檔", todo, "only what still fails is listed")
+
+    def test_after_the_listed_changes_the_self_check_passes(self):
+        self.write("AGENTS.md", "# 既有規則\n")
+        self.remote(["pm-gate"])
+        self.run_core("--project", "my-app", "--existing", "--pm-core-ref", self.ref)
+        self.assertEqual(self.run_core("--check").returncode, 1)
+        self.write("AGENTS.md", "# 既有規則\n\n## 每個變更要交什麼\n\n- 規格、證據對照與獨立盲審\n")
+        proc = self.run_core("--check")
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+
+    def test_a_configured_error_log_is_not_doubled(self):
+        self.write("project.yaml", "project: old\ngates:\n  error_log: notes/mistakes.md\n")
+        self.run_core("--project", "my-app", "--existing")
+        self.assertNotIn("docs/error-log.md", self.tracked())
+
+    def test_templates_in_other_accepted_places_count_as_existing(self):
+        self.write("docs/pull_request_template.md", "既有範本\n")
+        self.run_core("--project", "my-app", "--existing")
+        self.assertEqual(self.tracked(), self.ADDED - {".github/PULL_REQUEST_TEMPLATE.md"} | {"docs/pull_request_template.md"})
+
+    def test_dry_run_writes_nothing_and_force_is_refused(self):
+        proc = self.run_core("--project", "my-app", "--existing", "--dry-run")
+        self.assertEqual((proc.returncode, self.tracked()), (0, set()), proc.stderr)
+        self.assertEqual(self.run_core("--project", "my-app", "--existing", "--force").returncode, 2)
+        self.assertEqual(self.tracked(), set())
+
+    def test_a_link_to_another_place_is_kept(self):
+        self.write("shared/pr.md", "共用範本\n")
+        (self.target / ".github").mkdir()
+        (self.target / ".github/PULL_REQUEST_TEMPLATE.md").symlink_to("../shared/pr.md")
+        self.assertEqual(self.run_core("--project", "my-app", "--existing").returncode, 0)
+        self.assertEqual((self.target / "shared/pr.md").read_text(encoding="utf-8"), "共用範本\n")
+
+
 class TestStarterTemplate(unittest.TestCase):
     def test_all_gates_are_on(self):
         text = (STARTER / "project.yaml").read_text(encoding="utf-8")
@@ -108,7 +414,7 @@ class TestStarterTemplate(unittest.TestCase):
             issue = Path(td) / "issue.md"
             issue.write_text(body, encoding="utf-8")
             self.assertTrue(pm_gate.check_handoff(issue), "an untouched template must not pass")
-            issue.write_text(body.replace("YYYY-MM-DD", "2026-12-20", 1).replace("下一步：待補", "下一步：補規格"), encoding="utf-8")
+            issue.write_text(body.replace("YYYY-MM-DD HH:MM", "2026-12-20 14:05", 1).replace("待補", "已填內容"), encoding="utf-8")
             self.assertEqual(pm_gate.check_handoff(issue), [])
 
 

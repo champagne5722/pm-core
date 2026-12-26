@@ -1,11 +1,12 @@
 """PR layer: changed-file filter, mandatory spec and review, plain-language summary, and the two workflow templates."""
 import datetime as dt
+import json
 import re
 import tempfile
 import unittest
 from pathlib import Path
 
-from helpers import ROOT, ids, init_repo, run_gate, spec_text
+from helpers import CHAIN, CLOSING, NUMBERS, OLD_SHA, ROOT, VERDICT, ids, init_repo, review, reviews_json, run_gate, spec_text
 
 import pm_gate
 
@@ -18,8 +19,7 @@ CONFIG = (
 )
 SPEC = spec_text(basis="[術語表](../../GLOSSARY.md)")
 EVIDENCE = "## 證據對照\n\n| 完成聲明 | 證據 |\n| --- | --- |\n| 步驟減為 3 步 | 測試紀錄第 12 筆 |\n\n"
-BODY = "## 建置\n\n- 建置者：model-alpha-1\n\n" + EVIDENCE + "- 缺口：無\n"
-REVIEW = "獨立盲審者：model-beta-2\n"
+BODY = "## 建置\n\n- 建置者：model-alpha-1\n\n" + EVIDENCE + "- 缺口：無\n" + CLOSING
 PR_TEMPLATE = (ROOT / "starter-template/.github/PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")
 
 
@@ -42,11 +42,11 @@ class PrCase(unittest.TestCase):
     def config(self, *flags):
         self.write("project.yaml", CONFIG + "".join(f"  {f}: true\n" for f in flags))
 
-    def gate(self, gate="all", changed=None, body=None, comments=None, *extra):
+    def gate(self, gate="all", changed=None, body=None, reviews=None, *extra):
         self.inputs.mkdir(exist_ok=True)
         args = ["--repo", self.repo, "--gate", gate, *extra]
         for flag, text in (("--diff-files", None if changed is None else "\n".join(changed) + "\n"),
-                           ("--pr-body", body), ("--pr-comments", comments)):
+                           ("--pr-body", body), ("--pr-reviews", None if reviews is None else reviews_json(*reviews))):
             if text is not None:
                 p = self.inputs / (flag.strip("-") + ".txt")
                 p.write_text(text, encoding="utf-8")
@@ -68,7 +68,7 @@ class TestDiffFiles(PrCase):
         code, out = self.gate(changed=["./docs/specs/新規格.md", "docs/deliveries/new.md", "docs/specs/deleted.md"])
         self.assertEqual((code, [s["spec"] for s in out["gate_a_specs"]]), (1, ["新規格.md"]))
         self.assertTrue(all("new.md" in f for f in out["gate_c"]))
-        self.assertIn("GATE-C-NO-BLIND-REVIEW", ids(out["gate_c"]))
+        self.assertIn("GATE-C-NO-EVIDENCE", ids(out["gate_c"]))
         code, out = self.gate(changed=["docs/reports/old.html"])
         self.assertIn("GATE-C-NO-DIAGRAM", ids(out["gate_c"]))
 
@@ -84,7 +84,7 @@ class TestDiffFiles(PrCase):
         self.assertEqual([s["spec"] for s in self.gate("a")[1]["gate_a_specs"]], ["README.md"])
 
     def test_missing_input_files_fail_instead_of_skipping_checks(self):
-        for flag in ("--diff-files", "--pr-body", "--pr-comments"):
+        for flag in ("--diff-files", "--pr-body", "--pr-reviews"):
             summary = self.base / "s.md"
             code, out = run_gate("--repo", self.repo, flag, self.base / "nope.txt", "--summary-md", summary)
             self.assertEqual((code, ids(out["config_findings"])), (1, {"CFG-MISSING"}), flag)
@@ -135,57 +135,269 @@ class TestRequirePrSpec(PrCase):
         (self.base / "outside.md").write_text(SPEC, encoding="utf-8")
         self.assertEqual(self.found("[規格](../outside.md)"), ({"GATE-A-MISSING-SPEC"}, []))
         for target in ("../outside.md", str(self.base / "outside.md"), "x" * 5000):
-            self.assertEqual(self.found(spec_text(basis=f"[依據]({target})"))[0], {"GATE-A-MISSING-BASIS"}, target[:40])
+            self.assertEqual(self.found(spec_text(basis=f"[依據]({target})"))[0], {"GATE-A-P3-NO-INTERNAL-BASIS"}, target[:40])
         (self.repo / "docs" / "specs").mkdir(parents=True)
         (self.repo / "docs" / "specs" / "link.md").symlink_to(self.base / "outside.md")
         self.assertEqual(self.found("docs/specs/link.md"), ({"GATE-A-MISSING-SPEC"}, []))
 
 
 class TestRequirePrReview(PrCase):
+    """Only the latest formal review counts: on the current commit, by an account that can write, saying it passed, by another model."""
+    NO_REVIEW, SELF = "GATE-C-NO-BLIND-REVIEW", "GATE-C-SELF-REVIEW"
+
     def setUp(self):
         super().setUp()
         self.config("require_pr_review")
 
-    def found(self, body, comments=None, changed=("src/app.py",)):
-        code, out = self.gate("3", list(changed), body, comments)
+    def gate_c(self, body, *reviews, changed=("src/app.py",)):
+        code, out = self.gate("3", list(changed), body, reviews)
         self.assertEqual(code, 1 if out["gate_c"] else 0)
-        return ids(out["gate_c"])
+        return out["gate_c"]
 
-    def test_builder_only_is_blocked_until_a_reviewer_attests(self):
-        self.assertEqual(self.found(BODY), {"GATE-C-NO-BLIND-REVIEW"})
-        self.assertEqual(self.found(BODY, REVIEW), set())
-        self.assertEqual(self.found(BODY + "- 獨立盲審者：待補\n", "看過了\n\n" + REVIEW), set())
-        self.assertEqual(self.found("建置者：model-alpha-1", REVIEW + "\n" + EVIDENCE + "缺口：無\n"), set())
+    def found(self, body, *reviews, **kw):
+        return ids(self.gate_c(body, *reviews, **kw))
 
-    def test_self_review_is_blocked_and_a_later_independent_review_clears_it(self):
-        self.assertEqual(self.found(BODY, "獨立盲審者：Model Alpha-1（自審）"), {"GATE-C-SELF-REVIEW"})
-        self.assertEqual(self.found(BODY + "- 獨立盲審者：model-alpha-1\n", REVIEW), set())
+    def test_a_passing_review_of_the_current_commit_by_another_model_counts(self):
+        self.assertEqual(self.found(BODY), {self.NO_REVIEW})
+        for permission in ("write", "admin"):
+            self.assertEqual(self.found(BODY, review(permission=permission)), set())
+        self.assertEqual(self.found(BODY, review(state="APPROVED")), set())
+        for body in ("看過購物車與結帳頁。\n\n- **獨立盲審者：** model-beta-2\n- **審查結論：** 通過。\n", "| 獨立盲審者 | model-beta-2 |\n| 審查結論 | 通過 |\n",
+                     "Reviewed by: model-beta-2\r\nReview verdict: passed\r\n"):
+            self.assertEqual(self.found(BODY, review(body)), set(), body)
 
-    def test_prose_and_verdicts_are_not_a_reviewer(self):
-        for text in ("Reviewer notes: check the cart page", "獨立盲審結果：通過", "獨立盲審：通過", "獨立盲審者：尚未進行", "<!-- 獨立盲審者：model-beta-2 -->"):
-            self.assertEqual(self.found(BODY, text), {"GATE-C-NO-BLIND-REVIEW"}, text)
+    def test_a_review_of_an_older_commit_does_not_count(self):
+        found = self.gate_c(BODY, review(commit=OLD_SHA))
+        self.assertEqual(ids(found), {self.NO_REVIEW})
+        self.assertIn("審查的是舊版本，請對目前版本重新審查", found[0])
+        self.assertEqual(self.found(BODY, review(commit=OLD_SHA), review(at="2026-12-20T11:00:00Z")), set())
+
+    def test_a_verdict_that_is_not_a_plain_pass_does_not_count(self):
+        name = "獨立盲審者：model-beta-2\n"
+        for verdict in ("", "審查結論：", "審查結論：不通過", "審查結論：要修改", "審查結論：未通過", "審查結論：修好後通過", "審查結論：通過或不通過", "通過", "審查結論：通過\n審查結論：不通過",
+                        "> 審查結論：通過", "<!-- 審查結論：通過 -->", "上次的審查結論：通過", "都修好的話，審查結論：通過", "審查結論\n：通過"):
+            self.assertEqual(self.found(BODY, review(name + verdict)), {self.NO_REVIEW}, verdict)
+        self.assertEqual(self.found(BODY, review(state="CHANGES_REQUESTED")), {self.NO_REVIEW})
+
+    def test_a_second_verdict_that_is_not_a_pass_blocks_wherever_it_is_written(self):
+        for other in ("最終審查結論：不通過", "第二輪審查結論：不通過", "1) 審查結論：不通過", "## 審查結論\n\n不通過", "## 審查結論\n---\n- 要修改",
+                      "審查結論（第二輪）：不通過", "審查結論是不通過", "Final review verdict: rejected"):
+            for body in (VERDICT + other + "\n", other + "\n\n" + VERDICT):
+                self.assertEqual(self.found(BODY, review(body)), {self.NO_REVIEW}, body)
+        for body in ("## 審查結論\n\n" + VERDICT, "## 審查結論\n\n審查結論：通過\n獨立盲審者：model-beta-2\n", VERDICT + "\n## 最終審查結論\n\n**通過**\n",
+                     VERDICT + "審查結論（第二輪）：通過\n", VERDICT + "\n看過結帳頁，不通過的項目都已修好。\n"):
+            self.assertEqual(self.found(BODY, review(body)), set(), body)
+
+    def test_only_the_latest_review_decides(self):
+        late = {"at": "2026-12-20T11:00:00Z"}
+        for body in (VERDICT.replace("通過", "不通過"), "結帳頁還有錯，先不要合併"):
+            self.assertEqual(self.found(BODY, review(), review(body, **late)), {self.NO_REVIEW}, body)
+            self.assertEqual(self.found(BODY, review(**late), review(body)), set(), "order comes from the time, not the list")
+        self.assertEqual(self.found(BODY, review(), review("", state="CHANGES_REQUESTED", **late)), {self.NO_REVIEW})
+        for ignored in (review("", **late), review("", state="APPROVED", **late), review("不要合併", state="DISMISSED", **late), review("不要合併", permission="read", **late)):
+            self.assertEqual(self.found(BODY, review(), ignored), set(), "a reply to a line comment, a withdrawn review and an outsider decide nothing")
+
+    def test_listed_problems_block_until_a_new_version_is_reviewed_as_a_pass(self):
+        problems = VERDICT.replace("通過", "不通過") + "漏了：跨幣別訂單沒有處理\n多了：多做一個匯出按鈕\n不符：規格寫三步，畫面是四步\n"
+        first = review(problems, commit=OLD_SHA)
+        self.assertEqual(self.found(BODY, review(problems)), {self.NO_REVIEW}, "listed on the current version")
+        self.assertEqual(self.found(BODY, first), {self.NO_REVIEW}, "fixed, but nobody looked at the new version")
+        self.assertEqual(self.found(BODY, first, review(VERDICT + "漏了：無\n多了：無\n不符：無\n", at="2026-12-21T10:00:00Z")), set())
+
+    def test_an_account_without_write_access_does_not_count(self):
+        for permission in ("read", "none"):
+            found = self.gate_c(BODY, review(permission=permission))
+            self.assertEqual(ids(found), {self.NO_REVIEW})
+            self.assertIn("沒有寫入權限", found[0])
+
+    def test_names_in_the_description_or_a_file_are_not_a_review(self):
+        self.assertEqual(self.found(BODY + VERDICT), {self.NO_REVIEW})
+        self.write("docs/deliveries/d.md", BODY + VERDICT)
+        self.assertEqual(self.found(BODY, changed=["docs/deliveries/d.md"]), {self.NO_REVIEW})
+        self.assertEqual(self.found(BODY, review(), changed=["docs/deliveries/d.md"]), set())
+
+    def test_builder_and_reviewer_must_both_be_named_and_differ(self):
+        for name in ("model-alpha-1", "Model Alpha 1", "**MODEL_ALPHA_1**", "model-alpha-1（第二次對話）", "model-beta-2\n獨立盲審者：model-alpha-1"):
+            self.assertEqual(self.found(BODY, review(f"獨立盲審者：{name}\n審查結論：通過\n")), {self.SELF}, name)
+        for line in ("", "獨立盲審者：", "獨立盲審者：待定", "獨立盲審者：N/A", "Reviewer notes: check the cart page"):
+            self.assertEqual(self.found(BODY, review(line + "\n審查結論：通過\n")), {self.NO_REVIEW}, line)
+        for builder in ("", "- 建置者：\n", "- 建置者：待補\n"):
+            body = BODY.replace("- 建置者：model-alpha-1\n", builder)
+            self.assertEqual(self.found(body, review("建置者：model-alpha-1\n" + VERDICT)), {self.NO_REVIEW}, "the builder is named in the description only")
+
+    def test_a_name_inside_brackets_is_blocked_with_the_way_to_fix_it(self):
+        in_brackets = BODY.replace("model-alpha-1", "模型甲（1.0）")
+        for body, reviewer, want in ((BODY, "（model-beta-2）", self.NO_REVIEW), (in_brackets, "模型甲（2.0）", self.SELF),
+                                     (BODY.replace("model-alpha-1", "（model-alpha-1）"), "model-beta-2", self.NO_REVIEW)):
+            found = self.gate_c(body, review(f"獨立盲審者：{reviewer}\n審查結論：通過\n"))
+            self.assertEqual(ids(found), {want}, reviewer)
+            self.assertIn("不要放在括號裡", found[0])
+        self.assertEqual(self.found(BODY.replace("model-alpha-1", "模型甲 1.0"), review("獨立盲審者：模型甲 2.0\n審查結論：通過\n")), set())
 
     def test_unfilled_pr_template_proves_nothing(self):
-        want = {"GATE-C-NO-BLIND-REVIEW", "GATE-C-NO-EVIDENCE", "GATE-C-NO-GAP-STATEMENT"}
-        self.assertEqual(self.found(PR_TEMPLATE), want)
-        self.assertEqual(self.found(PR_TEMPLATE.replace("\n", "\r\n")), want)
-        self.assertEqual(self.found(""), want)
+        want = {self.NO_REVIEW, "GATE-C-NO-EVIDENCE", "GATE-C-NO-GAP-STATEMENT", "GATE-C-CLOSING-INCOMPLETE"}
+        for body in (PR_TEMPLATE, PR_TEMPLATE.replace("\n", "\r\n"), ""):
+            self.assertEqual(self.found(body), want)
+        self.assertEqual(self.found("- 建置者：model-alpha-1\n", review(VERDICT + EVIDENCE + "缺口：無\n" + CLOSING)), want - {self.NO_REVIEW},
+                         "the builder shows the evidence, not the reviewer")
 
     def test_filled_pr_template_passes_with_a_review(self):
         body = (PR_TEMPLATE.replace("- 建置者：", "- 建置者：model-alpha-1").replace("|  |  |", "| 步驟減為 3 步 | 測試紀錄第 12 筆 |")
                 .replace("- 缺口：\n", "- 缺口：\n  - 跨幣別：還沒測\n"))
-        self.assertEqual(self.found(body, REVIEW), set())
+        self.assertEqual(self.found(body, review()), {"GATE-C-CLOSING-INCOMPLETE"})
+        for line in (NUMBERS + CHAIN).splitlines():
+            label = line.split("：")[0]
+            self.assertIn(label + "：\n", body)
+            body = body.replace(label + "：\n", line + "\n")
+        self.assertEqual(self.found(body, review()), set())
 
-    def test_changed_delivery_file_is_checked_directly(self):
-        self.write("docs/deliveries/d.md", BODY)
-        self.assertEqual(self.found("無", REVIEW, ["docs/deliveries/d.md"]), {"GATE-C-NO-BLIND-REVIEW"})
-        self.write("docs/deliveries/d.md", BODY + REVIEW)
-        self.assertEqual(self.found("無", None, ["docs/deliveries/d.md"]), set())
+    def test_the_lines_shown_to_the_reviewer_are_accepted(self):
+        for rel in ("docs/workflow.md", "starter-template/.github/PULL_REQUEST_TEMPLATE.md"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            m = re.search(r"^ *獨立盲審者：.+\n *審查結論：通過\n *漏了：無\n *多了：無\n *不符：無$", text, re.M)
+            self.assertIsNotNone(m, rel)
+            self.assertEqual(self.found(BODY, review(m.group(0))), {self.NO_REVIEW}, "copied without a name")
+            self.assertEqual(self.found(BODY, review(m.group(0).replace("待補", "model-beta-2"))), set(), rel)
+            self.assertNotRegex(m.group(0), "[（(]", "a bracketed example invites a bracketed name")
+            self.assertIn("不要放在括號裡", text, rel)
+
+    def test_a_report_alone_does_not_skip_the_closing_record(self):
+        self.write("docs/reports/r.html", "<p>資深產品經理會多看的一點：折扣用完後的回訪率</p><h2>證據</h2><ul><li>28 筆樣本訂單逐筆比對</li></ul><p>缺口：無</p><svg></svg>")
+        builder, changed = "建置者：model-alpha-1\n", ["docs/reports/r.html"]
+        self.assertEqual(self.found(builder, review(), changed=changed), {"GATE-C-CLOSING-INCOMPLETE"})
+        self.assertEqual(self.found(builder + CLOSING, review(), changed=changed), set())
+        self.assertEqual(self.found(builder + CLOSING, changed=changed), {self.NO_REVIEW})
 
     def test_off_by_default_or_without_a_body(self):
         self.assertEqual(self.gate("3", ["src/app.py"])[0], 0)
+        self.assertEqual(ids(self.gate("3", ["src/app.py"], BODY)[1]["gate_c"]), {self.NO_REVIEW}, "no review data is not a pass")
         self.config()
         self.assertEqual(self.found("無"), set())
+
+
+class TestSmallFix(PrCase):
+    """A small fix with a short acceptance card needs no spec and no review. The files it touches decide whether it may."""
+    CARD = "- 變更大小：小修\n- 做了什麼：改正首頁兩個錯字\n- 怎麼確認：開啟首頁，逐字比對公司簡介\n"
+
+    def setUp(self):
+        super().setUp()
+        self.config("require_pr_spec", "require_pr_review")
+
+    def found(self, body, changed=("src/home.html",), *extra):
+        code, out = self.gate("all", None if changed is None else list(changed), body, (), *extra)
+        self.assertEqual(code, 0 if out["ok"] else 1)
+        return ids(out["gate_a"] + out["gate_c"] + out["gate_b"]["findings"]), out
+
+    def ordinary(self, body, changed=("src/home.html",), reason=""):
+        """The change is held to the ordinary rules, and the result says why it is not a small fix."""
+        found, out = self.found(body, changed)
+        self.assertIn("GATE-C-NO-BLIND-REVIEW", found, (body, changed))
+        if reason:
+            self.assertIn(reason, out["small_fix"]["reason"])
+
+    def test_a_small_fix_with_a_card_needs_no_spec_and_no_review(self):
+        for body in (self.CARD, "## 變更\n\n| 變更大小 | 小修 |\n| 做了什麼 | 改正首頁兩個錯字 |\n| 怎麼確認 | 開啟首頁逐字比對 |\n", self.CARD.replace("小修", "**小修**（錯字）")):
+            self.assertEqual(self.found(body)[0], set(), body)
+        self.ordinary(self.CARD.replace("- 變更大小：小修\n", ""))
+
+    def test_the_card_must_be_filled(self):
+        for label in ("做了什麼", "怎麼確認"):
+            for value in ("", "待補", "無"):
+                self.ordinary(re.sub(f"- {label}：.*", f"- {label}：{value}", self.CARD), reason=label)
+            self.ordinary(re.sub(f"- {label}：.*\n", "", self.CARD), reason=label)
+
+    def test_only_a_plain_statement_counts(self):
+        for value in ("", "一般", "不是小修", "小修或一般", "可能是小修", "小修\n- 變更大小：一般"):
+            self.ordinary(self.CARD.replace("小修", value))
+        self.ordinary("<!-- " + self.CARD + " -->")
+
+    def test_specs_deliveries_and_gate_settings_are_never_a_small_fix(self):
+        self.write("docs/specs/a.md", SPEC)
+        for path in ("docs/specs/a.md", "docs/specs/deleted.md", "docs/specs/x/deleted.md", "docs/specs/a.md.p3lock.json", "docs/deliveries/deleted.md", "docs/reports/deleted.html",
+                     "project.yaml", ".github/workflows/pm-gate.yml", ".github/workflows/pm-handoff-gate.yml"):
+            self.ordinary(self.CARD, ["src/home.html", path], path)
+        self.assertEqual(self.found(self.CARD, ["docs/specs/README.md", "docs/guide.md"])[0], set(), "the folder guide is not a spec")
+
+    def test_without_the_list_of_changed_files_nothing_is_a_small_fix(self):
+        for changed in (None, ()):
+            self.ordinary(self.CARD, changed, "變更檔案")
+
+    def test_hygiene_error_log_and_locked_specs_are_still_checked(self):
+        self.write("docs/guide.md", "[x](missing.md)\n")
+        self.assertEqual(self.found(self.CARD, ["docs/guide.md"])[0], {"GATE-B-BROKEN-LINK"})
+        self.write("docs/guide.md", "x\n")
+        self.write("docs/specs/a.md", SPEC)
+        run_gate("--repo", self.repo, "--gate", "1", "--refresh-lock")
+        self.write("GLOSSARY.md", "# 術語表\n\n改了商業規則\n")
+        self.assertEqual(self.found(self.CARD, ["GLOSSARY.md"])[0], {"GATE-A-TRIANGLE-INVALIDATED"}, "a changed business rule is not a small fix")
+        self.write("docs/error-log.md", "| 日期 | 類別 |\n| --- | --- |\n| 2026-12-20 |  |\n")
+        self.assertEqual(ids(self.found(self.CARD)[1]["gate_d"]), {"GATE-D-ERROR-LOG"})
+
+    def test_it_is_logged_as_a_small_fix_only(self):
+        log = self.base / "log.jsonl"
+        self.found(self.CARD, ("src/home.html",), "--log-jsonl", log)
+        rows = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([r["delivery"] for r in rows if r.get("event") == "small_fix"], [pm_gate._pr_key()])
+        self.assertEqual({r["gate"] for r in rows}, {"2"}, "checks that did not run are not recorded as passed")
+        log.unlink()
+        self.found(self.CARD, ["docs/specs/deleted.md"], "--log-jsonl", log)
+        self.assertNotIn("small_fix", log.read_text(encoding="utf-8"))
+
+    def test_the_summary_says_what_was_not_required(self):
+        path = self.base / "s.md"
+        self.found(self.CARD, ("src/home.html",), "--summary-md", path)
+        text = path.read_text(encoding="utf-8")
+        for title in ("三個 P 規格", "交付物與獨立盲審"):
+            self.assertIn(f"| {title} | 不要求（小修） |", text)
+        self.assertIn("| 檔案衛生與設定 | 通過 |", text)
+        self.found(self.CARD, ["project.yaml"], "--summary-md", path)
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("照一般變更檢查", text)
+        self.assertIn("project.yaml", text)
+
+    def test_the_filled_template_passes(self):
+        body = PR_TEMPLATE
+        for line in self.CARD.splitlines():
+            label = line.split("：")[0] + "："
+            self.assertIn(label + "\n", body)
+            body = body.replace(label + "\n", line + "\n")
+        self.assertEqual(self.found(body)[0], set())
+        self.ordinary(PR_TEMPLATE)
+
+
+class TestGateSettingsNeedApproval(PrCase):
+    """A PR that changes the settings or a gate workflow needs the decision maker, whatever the settings now say."""
+    ID = "GATE-A-P2-NO-DECISION-APPROVAL"
+    OK = "- 決策者核准：王小明，2026-12-20\n"
+
+    def found(self, changed, body=None):
+        code, out = self.gate("all", changed, body)
+        self.assertEqual(code, 1 if out["gate_a"] else 0)
+        return out["gate_a"]
+
+    def test_settings_and_gate_workflows_need_a_name_and_a_date(self):
+        for path in ("project.yaml", ".github/workflows/pm-gate.yml", ".github/workflows/pm-handoff-gate.yml"):
+            for body in (None, "", "調整設定", "- 決策者核准：\n- 規格：無", "- 決策者核准：王小明", "- 決策者核准：王小明 2026-12-20 不核准",
+                         "- 決策者核准：還沒拿到，2026-12-27 送出", "- 決策者核准：不需要，2026-12-20", f"<!-- {self.OK} -->", PR_TEMPLATE):
+                found = self.found(["src/app.py", path], body)
+                self.assertEqual(ids(found), {self.ID}, (path, body))
+                self.assertIn(path, found[0])
+            self.assertEqual(self.found([path], self.OK), [])
+
+    def test_other_files_need_no_approval(self):
+        self.assertEqual(self.found(["src/app.py", "sub/project.yaml", ".github/workflows/deploy.yml"], "調整"), [])
+
+    def test_a_low_risk_spec_does_not_replace_the_approval(self):
+        self.config("require_pr_spec")
+        self.write("docs/specs/checkout.md", SPEC)
+        body = "規格：docs/specs/checkout.md\n"
+        self.assertEqual(ids(self.found(["project.yaml"], body)), {self.ID})
+        self.assertEqual(self.found(["project.yaml"], body + self.OK), [])
+
+    def test_the_catch_is_logged(self):
+        log = self.base / "log.jsonl"
+        self.gate("1", ["project.yaml"], "", None, "--log-jsonl", log)
+        self.assertIn(f'"check_id": "{self.ID}", "category": "P2", "result": "catch"', log.read_text(encoding="utf-8"))
 
 
 class TestSummary(PrCase):
@@ -196,11 +408,11 @@ class TestSummary(PrCase):
         self.assertIsNone(EMOJI.search(text))
         return code, out, text
 
-    def test_all_mode_lists_four_items_in_plain_words(self):
+    def test_all_mode_lists_every_item_in_plain_words(self):
         code, _, text = self.summary("--gate", "all")
         self.assertEqual(code, 0)
         self.assertTrue(text.startswith("<!-- pm-gate-summary -->\n"))
-        for title in ("檔案衛生與設定", "三個 P 規格", "交付物與獨立盲審", "CI 安全"):
+        for title in ("檔案衛生與設定", "三個 P 規格", "交付物與獨立盲審", "錯誤紀錄", "CI 安全"):
             self.assertIn(f"| {title} | 通過 |", text)
 
         self.config("require_pr_spec", "require_pr_review")
@@ -241,8 +453,51 @@ class TestSummary(PrCase):
         self.assertIn("交接白板檢查：未通過", text)
         board = re.search(r"```\n([\s\S]*?)```", text).group(1)
         self.assertEqual(len(board.splitlines()), 4)
-        issue.write_text(board, encoding="utf-8")
+        issue.write_text(board.replace("待補", "已填內容"), encoding="utf-8")
         self.assertEqual(pm_gate.check_handoff(issue, dt.date.today().isoformat()), [], "the offered whiteboard has the accepted layout")
+
+
+class TestBasisWrittenBack(PrCase):
+    """A surprise written back to a basis file makes every locked spec that cites it need re-confirmation, on the PR path that CI runs."""
+
+    def gate_a(self, changed, body="規格：docs/specs/b.md", *extra):
+        code, out = self.gate("1", changed, body, None, *extra)
+        self.assertEqual(code, 1 if out["gate_a"] else 0)
+        return out["gate_a"]
+
+    def setUp(self):
+        super().setUp()
+        self.config("require_pr_spec")
+        self.write("OTHER.md", "# 其他\n")
+        self.write("docs/specs/a.md", SPEC)
+        self.write("docs/specs/b.md", SPEC.replace("GLOSSARY.md", "OTHER.md"))
+        self.gate_a(["docs/specs/a.md"], "", "--refresh-lock")
+
+    def test_a_locked_spec_blocks_until_it_is_confirmed_again(self):
+        self.assertEqual(self.gate_a(["GLOSSARY.md"]), [])
+        self.write("GLOSSARY.md", "# 術語表\n\n實測發現：分期付款也算結帳\n")
+        found = self.gate_a(["GLOSSARY.md"])
+        self.assertEqual(ids(found), {"GATE-A-TRIANGLE-INVALIDATED"}, "the PR text only links b.md")
+        self.assertIn("a.md", found[0])
+        self.assertEqual(len(self.gate_a(["GLOSSARY.md"], "規格：docs/specs/a.md")), 1, "a linked spec is not reported twice")
+        self.assertEqual(self.gate_a(["docs/specs/a.md"], "", "--refresh-lock"), [])
+        self.assertEqual(self.gate_a(["GLOSSARY.md"]), [])
+
+    def test_only_the_basis_is_compared_and_only_for_citing_specs(self):
+        self.write("docs/specs/a.md", "# 舊規格\n\n[術語表](../../GLOSSARY.md)\n")
+        self.assertEqual(self.gate_a(["GLOSSARY.md"]), [], "an old spec is not held to new fields")
+        self.write("GLOSSARY.md", "# 術語表\n\n新事實\n")
+        self.assertEqual(self.gate_a(["OTHER.md"]), [], "this PR did not touch the basis of a.md")
+        self.assertEqual(ids(self.gate_a(["GLOSSARY.md"])), {"GATE-A-TRIANGLE-INVALIDATED"})
+        (self.repo / "docs/specs/a.md.p3lock.json").unlink()
+        self.assertEqual(self.gate_a(["GLOSSARY.md"]), [], "without a lock file nothing is linked")
+
+    def test_the_catch_is_logged(self):
+        self.write("GLOSSARY.md", "# 術語表\n\n新事實\n")
+        log = self.base / "log.jsonl"
+        self.config()
+        self.gate_a(["GLOSSARY.md"], "", "--log-jsonl", log)
+        self.assertIn('"check_id": "GATE-A-TRIANGLE-INVALIDATED", "category": "P3-internal", "result": "catch"', log.read_text(encoding="utf-8"))
 
 
 class TestWorkflowTemplates(unittest.TestCase):
@@ -297,8 +552,8 @@ class TestWorkflowTemplates(unittest.TestCase):
 
     def test_triggers_permissions_and_loop_guard(self):
         caller, handoff = self.CALLER.read_text(encoding="utf-8"), self.HANDOFF.read_text(encoding="utf-8")
-        for needle in ("types: [opened, edited, synchronize, reopened, ready_for_review]", "pull_request_review:", "types: [submitted]",
-                       "contents: read", "pull-requests: write", "fetch-depth: 0", "core.quotePath=false", "draft == false", "<!-- pm-gate-summary -->"):
+        for needle in ("types: [opened, edited, synchronize, reopened, ready_for_review]", "pull_request_review:", "types: [submitted, edited, dismissed]",
+                       "contents: read", "pull-requests: write", "fetch-depth: 0", "core.quotePath=false", "--no-renames", "listReviews", "getCollaboratorPermissionLevel", "draft == false", "<!-- pm-gate-summary -->"):
             self.assertIn(needle, caller)
         for needle in ("types: [opened, edited]", "types: [created]", "contents: read", "issues: write", "!github.event.issue.pull_request",
                        "github.actor != 'github-actions[bot]'", "<!-- pm-handoff-gate -->"):
@@ -306,8 +561,15 @@ class TestWorkflowTemplates(unittest.TestCase):
 
 
 class TestRegistryDoesNotGrow(unittest.TestCase):
-    def test_still_28_checks(self):
-        self.assertEqual(len(pm_gate.CHECKS), 28)
+    def test_at_most_28_checks_and_readme_names_the_merged_ones(self):
+        self.assertLessEqual(len(pm_gate.CHECKS), 28)
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        for gone, kept in (("GATE-A-P3-NO-EXTERNAL", "GATE-A-P3-EXTERNAL-INCOMPLETE"), ("GATE-A-MISSING-BASIS", "GATE-A-P3-NO-INTERNAL-BASIS"),
+                           ("GATE-C-UNBACKED-CLAIM", "GATE-C-NO-EVIDENCE"), ("HANDOFF-MISSING", "HANDOFF-INCOMPLETE"), ("GATE-C-MISSING-REPORT", ""),
+                           ("HANDOFF-BAD-STATUS", "HANDOFF-INCOMPLETE")):
+            self.assertNotIn(gone, pm_gate.CHECKS)
+            row = next((l for l in readme.splitlines() if l.startswith(f"| `{gone}`")), "")
+            self.assertIn(kept or "刪除", row, gone)
 
 
 if __name__ == "__main__":

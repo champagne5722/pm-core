@@ -17,12 +17,16 @@ No config, unreadable config, or no rule for the owner: refused with exit 3 (fai
 Usage:
   gh_account_guard.py [--config <path>] check <owner|owner/repo|github-url>
   gh_account_guard.py [--config <path>] run [--switch] <owner|owner/repo|github-url> -- <cmd...>
+  gh_account_guard.py [--config <path>] check-push <remote-url|owner/repo>
   gh_account_guard.py active
 
   check     exit 0 when the active account matches the owner rule, 3 otherwise
   run       guard first, then run the command; nothing runs on a mismatch
   --switch  when the owner needs a non-default account, switch to it, run, and always switch back;
             owners that need the default account are never switched to (mismatch is refused)
+  check-push  for git pre-push hooks (see bin/git_pre_push_guard.sh): same rule as check for any HTTPS, SSH or
+            scp-style GitHub remote, including SSH host aliases. Remotes on other hosts and local folders are
+            skipped with exit 0; an unreadable target is refused.
   active    print the active gh login
 """
 from __future__ import annotations
@@ -37,6 +41,7 @@ from pathlib import Path
 EXIT_USAGE = 2
 EXIT_REFUSED = 3
 ENV_CONFIG = "PM_ACCOUNT_GUARD_CONFIG"
+GITHUB_HOSTS = {"github.com", "www.github.com", "ssh.github.com"}
 DEFAULT_CONFIG = Path("~/.config/pm-core/accounts.json")
 
 
@@ -73,9 +78,54 @@ def owner_of(target: str) -> str:
     return t[:-4] if t.endswith(".git") else t
 
 
-def active_account() -> str:
-    p = subprocess.run(["gh", "api", "user", "--jq", ".login"], capture_output=True, text=True, check=False)
+def _run(*cmd: str) -> str:
+    """Trimmed stdout, or "" when the command fails, hangs or is not installed."""
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=30)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return ""
     return p.stdout.strip() if p.returncode == 0 else ""
+
+
+def _is_github_host(host: str, ssh: bool) -> bool:
+    names = {host.lower()}
+    if ssh and not host.startswith("-"):
+        # An alias from ~/.ssh/config (common with several accounts) must not slip past the guard.
+        names |= {l.split(None, 1)[1].lower() for l in _run("ssh", "-G", host).splitlines() if l.lower().startswith("hostname ")}
+    return bool(names & GITHUB_HOSTS)
+
+
+def push_owner(target: str) -> str | None:
+    """GitHub owner of a push target; None when it is not on GitHub; "" when it cannot be read (refuse)."""
+    t = target.strip()
+    if t.startswith(("/", ".", "~")) or t.lower().startswith("file://"):
+        return None
+    if "://" in t:
+        m = re.match(r"^([a-z][a-z0-9+.-]*)://(?:[^/]*@)?([^/:@]+|\[[^\]]*\])(?::\d*)?(?:/+(.*))?$", t, re.I)
+        if not m:
+            return ""
+        ssh, host, path = "ssh" in m.group(1).lower(), m.group(2), m.group(3) or ""
+    elif re.match(r"^[^/]*:", t):
+        ssh, (host, path) = True, t.split(":", 1)
+        host = host.rsplit("@", 1)[-1]
+    else:
+        return t.split("/", 1)[0] if re.match(r"^[^/]+/[^/]+$", t) else ""
+    return path.lstrip("/").split("/", 1)[0] if _is_github_host(host, ssh) else None
+
+
+def active_account() -> str:
+    return _run("gh", "api", "user", "--jq", ".login")
+
+
+def check_push(target: str, cli_config: str | None = None) -> tuple[bool, str]:
+    """Messages name the owner only: a remote URL may hold a token."""
+    owner = push_owner(target)
+    if owner is None:
+        return True, "ACCOUNT-GUARD-SKIP: remote is not on GitHub; nothing to check"
+    if not owner:
+        return False, "ACCOUNT-GUARD-BAD-TARGET: cannot read a GitHub owner from the push target; refusing"
+    rules, _default = load_rules(cli_config)
+    return check(owner, rules)
 
 
 def check(target: str, rules: dict[str, str], active: str | None = None) -> tuple[bool, str]:
@@ -115,7 +165,7 @@ def main(argv: list[str]) -> int:
     if head == ["active"]:
         print(active_account())
         return 0
-    if len(head) != 2 or head[0] not in ("check", "run"):
+    if len(head) != 2 or head[0] not in ("check", "run", "check-push"):
         print(__doc__, file=sys.stderr)
         return EXIT_USAGE
     mode, target = head
@@ -124,6 +174,10 @@ def main(argv: list[str]) -> int:
         return EXIT_USAGE
 
     try:
+        if mode == "check-push":
+            ok, msg = check_push(target, cli_config)
+            print(msg, file=sys.stdout if ok else sys.stderr)
+            return 0 if ok else EXIT_REFUSED
         rules, default = load_rules(cli_config)
     except GuardConfigError as exc:
         print(exc, file=sys.stderr)

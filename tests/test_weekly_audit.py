@@ -133,6 +133,67 @@ class TestAudit(unittest.TestCase):
         self.assertEqual(wa.category_of({"check_id": "GATE-B-X", "category": "P2"}), "P2")
 
 
+def delivery(days_ago, name, builder="Claude Opus", reviewer="Gemini Pro", numbers=(1, 0, 2, 0), **extra):
+    keys = ("confusion_count", "user_caught_count", "intervention_rounds", "unclear_points")
+    return rec(days_ago, event="delivery", project="demo", delivery=name, builder=builder, reviewer=reviewer, **dict(zip(keys, numbers)), **extra)
+
+
+class TestModelSplitAndWeeklyNumbers(unittest.TestCase):
+    def test_each_delivery_counts_once_with_its_latest_record(self):
+        rep = run_audit([
+            delivery(3, "a.md", reviewer="", numbers=(9, 9, 9, None)),
+            delivery(2, "a.md"),
+            delivery(1, "b.md", numbers=(0, 1, 3, None)),
+            delivery(9, "old.md", numbers=(50, 50, 50, 50)),  # inside the audit window, but not this week
+        ])
+        week = rep["weekly_numbers"]
+        self.assertEqual(week["deliveries"], 2)
+        self.assertEqual(week["totals"], {"confusion_count": 1, "user_caught_count": 1, "intervention_rounds": 5, "unclear_points": 0, "traced_items": 0, "design_items": 0})
+        self.assertEqual(week["unfilled"], {"confusion_count": 0, "user_caught_count": 0, "intervention_rounds": 0, "unclear_points": 1, "traced_items": 2, "design_items": 2})
+        self.assertEqual(sum(m["count"] for m in rep["model_split"]), 3)
+
+    def test_same_path_in_two_repos_is_two_deliveries(self):
+        rep = run_audit([delivery(1, "refs/pull/7/merge", repo="a/x"), delivery(1, "refs/pull/7/merge", repo="a/y")])
+        self.assertEqual(rep["weekly_numbers"]["deliveries"], 2)
+
+    def test_whether_another_vendor_reviewed(self):
+        for builder, reviewer, verdict in (
+            ("Claude Opus 5", "Gemini 3 Pro", "是"), ("GPT-5 Codex", "claude-sonnet", "是"),
+            ("Claude Opus 5", "Claude Sonnet 5", "否"), ("model-x", "Model X", "否"),
+            ("Claude Opus 5", "", "沒有審查者"), ("Claude Opus 5", "產品負責人", "無法判斷"), ("", "Gemini", "無法判斷"),
+            ("Claude 與 Gemini", "GPT", "無法判斷"),
+        ):
+            row = run_audit([delivery(1, "a.md", builder=builder, reviewer=reviewer)])["model_split"][0]
+            self.assertEqual(row["other_vendor"], verdict, (builder, reviewer))
+
+
+    def test_traced_design_items_are_added_up(self):
+        week = run_audit([delivery(1, "a.md", traced_items=11, design_items=12), delivery(1, "b.md", traced_items=3, design_items=3), delivery(1, "c.md")])["weekly_numbers"]
+        self.assertEqual((week["totals"]["traced_items"], week["totals"]["design_items"], week["unfilled"]["design_items"]), (14, 15, 1))
+
+    def test_small_fixes_are_counted_once_per_pr_and_are_not_deliveries(self):
+        small = lambda days, pr, **kw: rec(days, event="small_fix", project="demo", delivery=pr, **kw)
+        rep = run_audit([small(2, "refs/pull/1/merge"), small(1, "refs/pull/1/merge"), small(1, "refs/pull/2/merge"), small(20, "refs/pull/3/merge"),
+                         small(3, "refs/pull/4/merge"), delivery(1, "refs/pull/4/merge"), delivery(3, "refs/pull/5/merge"), small(1, "refs/pull/5/merge")])
+        self.assertEqual((rep["weekly_numbers"]["small_fixes"], rep["weekly_numbers"]["deliveries"]), (3, 1), "the newest record says what the PR is")
+        self.assertEqual(sum(m["count"] for m in rep["model_split"]), 1)
+        self.assertIn("小修 3 件", wa.render_md(rep))
+
+
+class TestProposals(unittest.TestCase):
+    def test_test_data_gives_exactly_one_removal_and_one_new_check_proposal(self):
+        rows = [rec(d, check_id="GATE-B-SCRATCH-TRACKED", result="pass") for d in (29, 21, 14, 7, 1)]
+        rows += [rec(d, check_id="GATE-A-NO-METRIC", result=r) for d, r in ((29, "pass"), (3, "catch"))]
+        rows += [rec(d, result="error", error_class="報告金額單位寫錯") for d in (10, 2)] + [rec(2, result="error", error_class="第一次的錯")]
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "log.jsonl"
+            path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+            text = run_cli("weekly_audit.py", "--input", path, "--now", NOW.isoformat()).stdout
+        self.assertEqual([l for l in text.splitlines() if "建議檢討移除或合併" in l],
+                         ["| GATE-B-SCRATCH-TRACKED | 整個 28 天區間真攔截 0 次 | 建議檢討移除或合併 |"])
+        self.assertEqual([l for l in text.splitlines() if "建議升級為硬閘門" in l], ["| 報告金額單位寫錯 | 2 | 建議升級為硬閘門 |"])
+
+
 class TestCli(unittest.TestCase):
     def setUp(self):
         self._td = tempfile.TemporaryDirectory()
@@ -144,7 +205,7 @@ class TestCli(unittest.TestCase):
     def test_markdown_report_is_traditional_chinese_without_emoji(self):
         p = run_cli("weekly_audit.py", "--input", self.path, "--now", "2026-12-26T00:00:00Z")
         self.assertEqual(p.returncode, 0, p.stderr)
-        for heading in ("三個 P 的失敗分布", "每項檢查的投資報酬", "決策者注意力帳單", "自動修剪候選", "升級為硬閘門的候選",
+        for heading in ("三個 P 的失敗分布", "每項檢查的投資報酬", "決策者注意力帳單", "模型分工", "四項個人目標", "自動修剪候選", "升級為硬閘門的候選",
                         "建議檢討移除或合併", "建議升級為硬閘門", "低風險過度升級", "略過 2 行"):
             self.assertIn(heading, p.stdout)
         self.assertIsNone(re.search("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF]", p.stdout))

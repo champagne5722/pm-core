@@ -4,23 +4,24 @@
 
 - 使用方專案釘選一個不可變的 40 碼提交雜湊來取用，不需要權杖、部署金鑰或任何機密。
 - 全部腳本只用 Python 3 標準函式庫，在各家代理工具、本機與 GitHub Actions 上的行為相同。
-- 閘門只檢查產出物的內容，不認任何技能包、指令名稱或代理框架。
-- 個人目標、報告工具箱、專案登記表與私有錯誤紀錄不放在這裡，放在私有的 `champagne5722/pm-agent-playbook`。
+- 閘門只檢查產出物的內容，不看用了哪個方法、工具或 AI。
+- 流程規則的唯一正本是 [docs/workflow.md](docs/workflow.md)。本檔只說明工具的用法。
+- 個人目標、報告工具箱、專案登記表與私有錯誤紀錄不放在這裡，放在私有的 `champagne5722/pm-agent-playbook`（Home Repo）。
 
 ## 目錄
 
 ```
-pm-gate/bin/pm_gate.py            閘門 1、2、3，加上設定檔與流程檔檢查
-pm-gate/bin/weekly_audit.py       閘門 4：每週防腐化健康稽核
+docs/workflow.md                  流程規則的正本：每個變更交什麼、五類風險誰放行
+pm-gate/bin/pm_gate.py            閘門 1、2、3、4，加上設定檔與流程檔檢查
+pm-gate/bin/weekly_audit.py       每週防腐化健康稽核
+pm-gate/bin/fetch_gate_logs.py    取得雲端檢查紀錄，供每週稽核使用
 pm-gate/bin/gh_account_guard.py   帳號與專案擁有者不符時，拒絕對 GitHub 寫入
-pm-gate/bin/bootstrap_skill.py    載入核心技能：本機快取、公開下載、離線底線
-pm-gate/bin/init_project.py       用 starter-template 建立四道檢查全開的新專案
-pm-gate/skills/pm-core/SKILL.md   核心工作流程技能
-pm-gate/packs/                    選用技能包
+pm-gate/bin/init_project.py       建立新專案、接上既有專案、自我檢查
 pm-gate/ci/caller-workflow-template.yml    PR 檢查的流程範本
 pm-gate/ci/handoff-workflow-template.yml   交接白板檢查的流程範本
 starter-template/                 新專案範本
 bin/gh_safe.sh                    帳號防護的包裝指令
+bin/git_pre_push_guard.sh         直接 git push 前的帳號防護，供 pre-push 掛鉤呼叫
 tests/                            python3 -m unittest discover -s tests
 ```
 
@@ -28,10 +29,12 @@ tests/                            python3 -m unittest discover -s tests
 
 | 閘門 | 別名 | 檢查對象 | 擋下什麼 |
 | --- | --- | --- | --- |
-| 1 三個 P 的輸入完整度 | `a` | 規格 | 沒有可量測的成功指標、沒有反指標、沒有不做範圍或停損、沒有風險分級、高風險沒有決策者核准、依據文件不存在或已變動、高風險沒有外部基準 |
+| 1 三個 P 的輸入完整度 | `a` | 規格 | 沒有可量測的成功指標、沒有驗收時點、沒有反指標、沒有不做範圍、沒有止損線、沒有未知風險清單、沒有風險分級、高風險沒有決策者核准、依據文件不存在或已變動、依據還沒查證、沒有系統現況衝擊表、高風險沒有事前驗屍、前三大未知、外部對標或換賽道替代方案、新動線沒有可點擊雛形或案例推演；改到把關設定卻沒有決策者核准 |
 | 2 專案衛生與邊界 | `b` | 整個專案 | `.scratch/` 暫存檔進版本控制、寫死真實的本機使用者路徑、文件內部連結失效、`AGENTS.md` 過長、`project.yaml` 格式錯誤 |
-| 3 獨立盲審與證據 | `c` | 交付文件與 PM 報告 | 沒有獨立盲審、自己審自己、沒有證據對照、沒有說明缺口、空口宣稱完成；PM 網頁報告另外擋缺圖 |
-| 4 每週防腐化稽核 | 無 | 檢查紀錄 | 不擋交付，只列出該修剪的檢查與該升級成硬閘門的重複錯誤 |
+| 3 獨立盲審與證據 | `c` | PR 的正式審查、交付文件與 PM 報告 | 沒有獨立盲審、審查的是舊版本、審查結論不是通過、自己審自己、沒有證據對照、沒有說明缺口、沒有結案數字或商業回推鏈；PM 報告另外擋缺少「資深產品經理會多看的一點」，網頁報告擋缺圖 |
+| 4 出過的錯變成檢查 | `d` | 專案的錯誤紀錄檔 | 紀錄的任一欄空白；同一類錯誤第二次起，沒有附上實際存在的測試或檢查程式 |
+
+每週健檢不擋交付。它讀檢查紀錄，提出該刪除的檢查與該變成檢查的重複錯誤，見「每週健檢」一節。
 
 ## pm_gate.py
 
@@ -39,24 +42,26 @@ tests/                            python3 -m unittest discover -s tests
 python3 pm-gate/bin/pm_gate.py --repo . --gate 1 --spec specs/checkout.md --lock specs/checkout.lock.json
 python3 pm-gate/bin/pm_gate.py --repo . --gate 2
 python3 pm-gate/bin/pm_gate.py --repo . --gate 3
+python3 pm-gate/bin/pm_gate.py --repo . --gate 4
 python3 pm-gate/bin/pm_gate.py --repo . --config project.yaml --gate all --log-jsonl .pm-gate/log.jsonl
 ```
 
 | 參數 | 說明 |
 | --- | --- |
-| `--gate 1` `--gate 2` `--gate 3` | 執行單一閘門。舊寫法 `--gate a` `--gate b` `--gate c` 完全等價 |
-| `--gate all` | 預設值。執行閘門 1、2、3，加上設定檔與流程檔檢查 |
-| `--gate config` `--gate ci` | 只檢查 `project.yaml` 與技能包，或只檢查流程檔是否釘選 40 碼提交雜湊 |
+| `--gate 1` `--gate 2` `--gate 3` `--gate 4` | 執行單一閘門。`--gate a` `--gate b` `--gate c` `--gate d` 完全等價 |
+| `--gate all` | 預設值。執行閘門 1、2、3、4，加上設定檔與流程檔檢查 |
+| `--gate config` `--gate ci` | 只檢查 `project.yaml`，或只檢查流程檔是否釘選 40 碼提交雜湊 |
 | `--config` | `project.yaml` 的位置。省略時讀 `<repo>/project.yaml`，沒有這個檔就用預設值 |
 | `--spec` | 閘門 1 要檢查的規格檔，可重複。另外也會檢查 `gates.spec_globs` 比對到的檔案 |
-| `--lock` `--refresh-lock` | 三角失效鎖定檔。依據文件變動後閘門 1 會失敗，重新確認 P1 與 P2 後用 `--refresh-lock` 更新 |
+| `--lock` `--refresh-lock` | 三角失效鎖定檔。依據文件變動後閘門 1 會失敗，重新確認 P1 與 P2 後用 `--refresh-lock` 更新。搭配 `--spec` 時只更新指定的規格。省略 `--lock` 時用規格旁的 `<規格檔名>.p3lock.json` |
 | `--handoff` `--latest-comment-date` | 選用。檢查交接白板與是否過期，見下方「交接白板」 |
-| `--diff-files` | 選用。文字檔，每行一個本次變更的檔案路徑（從專案根目錄起算）。`spec_globs`、`delivery_globs`、`pm_report_globs` 只檢查清單內的檔案，歷史舊檔不會擋下新的 PR |
-| `--pr-body` `--pr-comments` | 選用。PR 說明，以及留言與審查合併後的文字檔。搭配 `require_pr_spec` 與 `require_pr_review` 使用 |
+| `--diff-files` | 選用。文字檔，每行一個本次變更的檔案路徑（從專案根目錄起算）。`spec_globs`、`delivery_globs`、`pm_report_globs` 只檢查清單內的檔案。沒有列入也沒有被 PR 連結的舊檔，只在依據文件變動時比對鎖定檔 |
+| `--pr-body` | 選用。PR 說明的文字檔。搭配 `require_pr_spec` 與 `require_pr_review` 使用。小修的宣告與改到把關設定的決策者核准也從這裡讀 |
+| `--pr-reviews` | 選用。PR 正式審查的 JSON 檔，由流程範本產生。內容是目前最新提交，以及每則審查的內文、狀態、對應的提交、時間與送出帳號的權限 |
 | `--summary-md` | 選用。輸出白話的 Markdown 摘要，開頭帶固定標記，供流程更新同一則留言 |
 | `--log-jsonl` | 把每項檢查的結果附加到 JSONL 檔，供 `weekly_audit.py` 讀取 |
 
-結果以 JSON 印出。全部通過時結束碼是 0，任何一項失敗時是 1。`--diff-files`、`--pr-body`、`--pr-comments` 指定的檔案不存在時也算失敗。
+結果以 JSON 印出。全部通過時結束碼是 0，任何一項失敗時是 1。`--diff-files`、`--pr-body`、`--pr-reviews` 指定的檔案不存在時也算失敗。
 
 ### 閘門 1 認得的欄位
 
@@ -64,48 +69,99 @@ python3 pm-gate/bin/pm_gate.py --repo . --config project.yaml --gate all --log-j
 
 | P | 必要欄位 | 標籤範例 |
 | --- | --- | --- |
-| P1 成功的定義 | 帶數字的主要成功指標 | `成功指標` `成功定義` `Success metric` |
+| P1 成功的定義 | 帶數字與單位的主要成功指標，或用 `>=`、`≤` 這類門檻。`第 1 個` 這類序數不算 | `成功指標` `成功定義` `Success metric` |
 | P1 | 反指標 | `反指標` `護欄指標` `Guardrail` |
-| P1 | 不做範圍或停損 | `不做範圍` `停損` `Out-of-scope` `Stop-loss` |
+| P1 | 不做範圍 | `不做範圍` `範圍外` `Out-of-scope` |
+| P1 | 止損線，和不做範圍分開寫。兩者共用一行時算缺少止損線 | `止損線` `停損` `Stop-loss` |
+| P1 | 驗收時點：什麼時候、用什麼驗證。要有日期、期間或「上線後」這類時間，而且至少 8 個字 | `驗收時點` `之後怎麼驗證` `When to verify` |
 | P2 正確的方向 | 目標重述 | `目標重述` `Restated goal` |
 | P2 | 風險分級，五選一 | `風險分級` `Risk tier` |
-| P2 | 決策者核准（核准人加日期） | `決策者核准` `Approved by` |
+| P2 | 決策者核准，只寫核准人與日期。含有「不、未、沒、無、免」這類否定字、駁回或待定時不算 | `決策者核准` `Approved by` |
 | P3 內部 | 至少一個連到專案內依據文件的連結 | `[術語表](GLOSSARY.md)` |
-| P3 外部 | 業界基準、替代方案比較或事前驗屍、資料來源 | `外部基準` `External benchmark` |
+| P3 內部 | 系統現況衝擊表，格式見下方 | `系統現況衝擊表` `System impact` |
+| P3 | 未知風險，至少一項。沒有時寫「無」並附原因 | `未知風險` `Unknowns` |
+| P3，後三類 | 事前驗屍，四個角色各有內容：`一線反對者`、`極端例外`、`現況衝突`、`商業護欄` | `事前驗屍` `Pre-mortem` |
+| P3，後三類 | 前三大未知，至少三項，每項有 `案例`、`不處理會怎樣`、`選項`、`建議` | `前三大未知` `Top three unknowns` |
+| P3 外部，後三類 | 至少兩個外部做法，每個寫在自己的一行或表格列並附來源（網址，或 `來源：` 加出處，可用《書名》或連結） | `外部對標` `外部基準` `External benchmark` |
+| P3 外部，後三類 | 一個換賽道替代方案 | `換賽道替代方案` `Pivot` |
+| 只有 `usability-new-flow` | 可點擊雛形的位置：網址，或專案內存在的檔案（`.md` 不算） | `可點擊雛形` `Clickable prototype` |
+| 只有 `usability-new-flow` | 實際案例推演，至少一筆有案例與結果 | `案例推演` `Case walkthrough` |
 
-五級產品風險分流：
+系統現況衝擊表的每一列要有模組名稱、影響與現況衝突。影響從 `沿用`、`要改`、`不影響` 選一個，可在後面加說明。沒有衝突寫「無」；沒有衝突欄時，在表格下方寫一行 `與現況衝突：無`。
 
-| 風險分級 | 放行條件 |
-| --- | --- |
-| `feasibility`、`usability-routine` | 機器驗證加獨立盲審即可，不打斷決策者。規格標明 `變更核心範圍：是` 時仍需決策者核准 |
-| `usability-new-flow`、`value`、`viability-irreversible` | 開工前必須有決策者核准，並且要有外部基準段落 |
+```
+### 系統現況衝擊表
 
-三角失效：閘門 1 把規格引用的依據文件算成雜湊 `p3_hash` 存進鎖定檔。依據文件之後有變動，閘門 1 以 `GATE-A-TRIANGLE-INVALIDATED` 失敗，表示 P1 與 P2 必須重新確認。用 `gates.spec_globs` 時，鎖定檔是規格旁的 `<規格檔名>.p3lock.json`，需要提交進版本控制。
+| 模組 | 影響 | 與現況衝突 |
+| --- | --- | --- |
+| 結帳頁 | 要改 | 折扣欄位已被會員折扣占用 |
+| 付款 | 沿用 | 無 |
+```
+
+不碰系統的變更不用表格，寫一行 `不碰系統：原因`。
+
+五類產品風險各由誰放行，見 [工作流程](docs/workflow.md#五類產品風險由誰放行)。後三類缺少決策者核准，或缺少上表標明「後三類」的任一項時，閘門 1 不通過。新動線缺少雛形或案例推演時也不通過。前兩類的規格標明 `變更核心範圍：是` 時，也需要決策者核准。
+
+標籤後面沒有內容時算缺少，不會把下一個欄位當成它的內容。`<!-- -->` 內的文字不算內容。
+
+P3 的依據還沒查證時不通過：標題或標籤含 `P3`、`背景知識`、`依據`、`外部對標` 的段落出現「未查證」「還沒查證」「待查證」「尚未確認」「待確認」這類詞，閘門 1 以 `GATE-A-P3-UNVERIFIED` 失敗，並指出行號。未知風險、前三大未知與事前驗屍的段落可以使用這些詞。連結名稱與「」內的字不檢查，業務用語（例如訂單狀態「待確認」）請加上引號。檢查只比對文字，寫「沒有未查證的項目」也會被擋。
+
+三角失效：閘門 1 把規格引用的依據文件算成雜湊 `p3_hash` 存進鎖定檔。依據文件之後有變動，閘門 1 以 `GATE-A-TRIANGLE-INVALIDATED` 失敗，表示 P1 與 P2 必須重新確認。用 `gates.spec_globs` 時，鎖定檔是規格旁的 `<規格檔名>.p3lock.json`，用 `--refresh-lock` 產生，需要提交進版本控制。
+
+提供 `--diff-files` 時，閘門也找出引用了本次變更檔案的其他規格，只比對它們的鎖定檔，不檢查其他欄位。沒有鎖定檔的規格不會連動，閘門也不會提示。
 
 ### 閘門 3 認得的欄位
 
 | 必要內容 | 標籤範例 |
 | --- | --- |
-| 建置者識別 | `建置者` `Built by`，或 HTML 的 `<meta name="builder">` |
-| 獨立盲審者識別，必須與建置者不同 | `獨立盲審者` `審查者` `Reviewed by`，或 `<meta name="reviewer">` |
 | 證據對照，至少一筆 | 標題或表頭含 `證據` `Evidence` |
 | 缺口說明，沒有缺口也要寫 | `缺口：無` `Gaps: none` |
+| 看不懂次數，0 或正整數 | `看不懂次數` `Confusion count` |
+| 親自抓漏次數，0 或正整數 | `親自抓漏次數` `User-caught count` |
+| 介入回合數，0 或正整數 | `介入回合數` `Intervention rounds` |
+| 沒講清楚的卡點數，0 或正整數 | `沒講清楚的卡點數` `Unclear points` |
+| 設計條目對回目標句的比例，寫成 `12/12`。只寫百分比不算 | `設計條目對回目標句的比例` `Design items traced to the goal` |
+| 商業回推鏈 | `商業回推鏈` `Business chain` |
 
-`gates.pm_report_globs` 比對到的 HTML 報告還要有內嵌 SVG 圖。`gates.delivery_globs` 比對到的檔案只檢查盲審與證據。兩者都沒列到的檔案不檢查。
+最後六項是結案紀錄，只要求交付文件，以及代替交付文件的 PR 說明與審查。
+
+`gates.pm_report_globs` 比對到的報告不要求結案紀錄，但要有一句 `資深產品經理會多看的一點`（`Senior PM note`）。HTML 報告還要有內嵌 SVG 圖。`gates.pm_report_globs` 與 `gates.delivery_globs` 都沒列到的檔案不檢查。
+
+誰建置、誰審查不寫在交付檔與報告裡，見「PR 層的強制檢查」。
 
 PM 報告的文字是否白話好懂，由獨立盲審者判斷，閘門不用固定的禁用詞清單檢查。
+
+### 閘門 4 讀的錯誤紀錄檔
+
+預設位置是 `docs/error-log.md`，用 `gates.error_log` 改位置。內容是一張表，一列是一次出錯：
+
+```
+| 日期 | 類別 | 觸發條件 | 根本原因 | 補了什麼檢查 |
+| --- | --- | --- | --- | --- |
+| 2026-12-20 | 金額單位寫錯 | 報告從試算表複製 | 沒有標單位 | 只記錄 |
+| 2026-12-27 | 金額單位寫錯 | 換了另一份試算表 | 沒有自動核對 | tests/test_unit.py |
+```
+
+| 情況 | 結果 |
+| --- | --- |
+| 檔案不存在，或沒有任何一列 | 通過 |
+| 任何一欄空白，或只寫「待補」「無」 | 不通過，指出行號與欄位 |
+| 同一個類別只有一列 | 「補了什麼檢查」可以寫「只記錄」 |
+| 同一個類別有兩列以上 | 只有一列可以寫「只記錄」，其餘每一列的「補了什麼檢查」都要指到專案內實際存在的程式檔，否則不通過，寫出類別與第幾次 |
+
+檔案路徑從專案根目錄或錯誤紀錄檔的位置起算。只有程式檔（例如 `.py`、`.js`、`.mjs`、`.ts`、`.sh`）與 `.github/workflows/` 的流程檔算檢查。類別只比對文字，忽略大小寫、空白與粗體；同一類錯誤用了不同名稱時，閘門看不出來。檔案是否真的擋得住這類錯誤，由獨立盲審者判斷。
 
 ### 交接白板（選用）
 
 ```
 python3 pm-gate/bin/pm_gate.py --repo . --gate handoff --handoff ticket.md
-python3 pm-gate/bin/pm_gate.py --repo . --gate handoff --handoff ticket.md --latest-comment-date 2026-12-21
+python3 pm-gate/bin/pm_gate.py --repo . --gate handoff --handoff ticket.md --latest-comment-date "2026-12-20 14:20"
 ```
 
 議題或交接筆記的開頭四行就是白板。檢查只讀這四行文字，不看也不需要任何 GitHub 標籤。標題行與空白行不算在四行內。
 
 ```
-狀態：AI 可自動執行 2026-12-20
+狀態：AI 可自動執行 2026-12-20 14:05
 目標與三個 P：P1 結帳完成率 >= 92%；P2 回訪客戶三步內完成結帳；P3 docs/checkout.md 與同業基準
 已定案決定：不改付款方式；折扣只給回訪客戶
 下一步：AI 補齊外部基準後交獨立盲審
@@ -113,12 +169,22 @@ python3 pm-gate/bin/pm_gate.py --repo . --gate handoff --handoff ticket.md --lat
 
 | 行 | 規則 |
 | --- | --- |
-| 1 狀態 | 五種狀態擇一：`待評估`、`等資訊`、`AI 可自動執行`、`待決策者拍板`（也可寫 `待你拍板`）、`不做`，再加 `YYYY-MM-DD` 日期 |
-| 2 目標與三個 P | 分別寫出 P1、P2、P3 |
+| 1 狀態 | 五種狀態擇一：`待評估`、`等資訊`、`AI 可自動執行`、`待決策者拍板`（也可寫 `待你拍板`）、`不做`，再加 `YYYY-MM-DD HH:MM` 日期時間。只寫日期時，同一天有新留言就要補上時間。日期後面有時間但中間夾了逗號或括號時，視為格式錯誤 |
+| 2 目標與三個 P | 分別寫出 P1、P2、P3。任何一個寫「待補」都算未填 |
 | 3 已定案決定 | 還沒有決定時寫「無」 |
 | 4 下一步 | 不可留空或寫「待定」 |
 
-`--latest-comment-date` 比白板日期新時，以 `HANDOFF-STALE` 失敗：代理必須先依最新留言更新白板，並向決策者確認後才能繼續。不加 `--gate handoff` 而只加 `--handoff` 時，白板檢查會跟著其他閘門一起執行。
+比對方式：
+
+| 白板與最新留言的寫法 | 比對到 |
+| --- | --- |
+| 兩邊都有 `HH:MM` | 分鐘。同一天稍晚的留言也算過期 |
+| 白板只有日期，留言有 `HH:MM` | 日期。同一天的留言無法判斷先後，算過期，要補上時間 |
+| 留言只有日期 | 日期。同一天的留言不算過期 |
+
+`--latest-comment-date` 也接受 `YYYY-MM-DDTHH:MM` 的寫法。GitHub 的 UTC 時間要先換算成白板所用的時區；結尾帶 `Z` 或時區偏移時，檢查以 `HANDOFF-STALE` 不通過。
+
+最新留言比白板新時，以 `HANDOFF-STALE` 失敗：代理必須先依最新留言更新白板，並向決策者確認後才能繼續。不加 `--gate handoff` 而只加 `--handoff` 時，白板檢查會跟著其他閘門一起執行。
 
 ### project.yaml
 
@@ -128,9 +194,6 @@ python3 pm-gate/bin/pm_gate.py --repo . --gate handoff --handoff ticket.md --lat
 project: demo
 ssot_dirs:
   - docs
-skills:
-  packs: []
-  extra: .agents/skills
 gates:
   agents_max_lines: 150       # AGENTS.md 行數上限，預設 150
   forbid_scratch: true
@@ -144,13 +207,14 @@ gates:
     - reports/*.html
   require_pr_spec: true       # 選用，預設 false
   require_pr_review: true     # 選用，預設 false
+  error_log: docs/error-log.md  # 選用，錯誤紀錄檔的位置，這是預設值
   local_path_ignore_globs:    # 選用，不掃描本機路徑的檔案
     - vendor/*
 ```
 
 `gates.local_path_ignore_globs` 是檔案樣式的清單，比對從專案根目錄起算的相對路徑，`*` 也會比對到子目錄。符合的檔案不檢查本機使用者路徑，暫存檔與文件連結仍照常檢查。檔名以 `.min.js` 或 `.min.mjs` 結尾的壓縮檔自動略過，不用列出。
 
-閘門 2 檢查失效連結時，自動略過專案根目錄下的 `.claude/skills/` 與 `.agents/skills/`。這兩處放安裝進來的第三方技能，專案不應該為了通過檢查去修改它們。本機使用者路徑仍照常檢查。
+閘門 2 檢查失效連結時，自動略過專案根目錄下的 `.claude/skills/` 與 `.agents/skills/`。這兩處放別人裝的工具，專案不應該為了通過檢查去修改它們。本機使用者路徑仍照常檢查。
 
 檔案樣式含萬用字元時，固定資料夾底下的 `README.md` 是該資料夾的說明，不算規格或交付檔。例如 `docs/specs/**/*.md` 略過 `docs/specs/README.md`，但仍檢查 `docs/specs/checkout/README.md`。
 
@@ -163,6 +227,8 @@ gates:
 | `gates.require_pr_spec` | 每個 PR 都要有規格 |
 | `gates.require_pr_review` | 每個 PR 都要有獨立盲審、證據與缺口說明 |
 
+唯一的例外是小修，見下方「小修」。
+
 `require_pr_spec` 依下列順序找規格，找到就檢查：
 
 1. 本次變更的規格檔，或 `--spec` 指定的檔案。
@@ -171,17 +237,117 @@ gates:
 
 都沒有時以 `GATE-A-MISSING-SPEC` 失敗。
 
-`require_pr_review` 先檢查本次變更的交付檔與報告。沒有這類檔案時，改為檢查 PR 說明、留言與審查：
+`require_pr_review` 檢查獨立盲審，再檢查本次變更的交付檔與報告。只有報告、沒有交付檔時，PR 說明仍要寫結案紀錄。兩者都沒有時，PR 說明要有證據、缺口說明與結案紀錄。
+
+獨立盲審只有一個定義：針對 PR 目前這個版本、由有寫入權限的帳號正式送出、結論是通過，而且審查者與建置者是不同模型的 GitHub 審查。審查者要寫的內容見 [工作流程](docs/workflow.md#審查的人要寫什麼)。閘門只看最新的一則：
+
+| 最新一則審查 | 結果 |
+| --- | --- |
+| 沒有審查，或 PR 說明沒有寫明建置者 | `GATE-C-NO-BLIND-REVIEW` |
+| 對應的提交不是目前最新的提交 | `GATE-C-NO-BLIND-REVIEW`，訊息是「審查的是舊版本，請對目前版本重新審查」 |
+| 沒有寫 `審查結論：通過`、內文另一處的審查結論不是通過，或用「要求修改」送出 | `GATE-C-NO-BLIND-REVIEW` |
+| 沒有寫 `獨立盲審者：模型名稱與版本`，或把名稱放在括號裡 | `GATE-C-NO-BLIND-REVIEW` |
+| 盲審者與建置者相同。括號內的字不比對 | `GATE-C-SELF-REVIEW` |
+| 以上都沒有 | 通過 |
+
+下列內容不當成審查，也不影響結果：
+
+- PR 說明、交付檔與一般留言裡寫的審查者。
+- 沒有寫入權限的帳號送出的審查。權限是檢查當下向 GitHub 查到的。
+- 已撤銷的審查，以及沒有內文的審查，例如回覆單行留言。
+
+有寫入權限的帳號送出的審查只要有內文，就會成為最新一則。補充說明請用一般留言，否則要再寫一次結論。
+
+審查標出「漏了、多了、不符」時，結論要寫不通過，閘門就會擋下。逐條處理後，對新版本的審查寫通過才放行。閘門只讀結論，不讀這三類的內容。
+
+空白的範本欄位與 HTML 註解不算內容。
+
+### 小修
+
+PR 說明寫明 `變更大小：小修`，並附短驗收卡時，不要求規格、獨立盲審、證據對照與結案紀錄：
+
+```
+變更大小：小修
+做了什麼：改正首頁兩個錯字
+怎麼確認：開啟首頁，逐字比對公司簡介
+```
 
 | 情況 | 結果 |
 | --- | --- |
-| 只有建置者 | `GATE-C-NO-BLIND-REVIEW` |
-| 盲審者與建置者相同 | `GATE-C-SELF-REVIEW` |
-| 另一個模型或人員在審查中寫明 `獨立盲審者：識別`，並有證據與缺口說明 | 通過 |
+| 三行都填了，而且沒有改到下列檔案 | 算小修 |
+| 改到或刪除 `spec_globs`、`delivery_globs`、`pm_report_globs` 比對到的檔案、規格的鎖定檔、`project.yaml` 或兩個把關流程檔 | 照一般變更檢查 |
+| 短驗收卡有一行沒填，或內容少於 4 個字 | 照一般變更檢查 |
+| 沒有提供 `--diff-files`，或變更清單是空的 | 照一般變更檢查 |
 
-空白的範本欄位與 HTML 註解不算內容。閘門只比對文字上的識別，不驗證留言者的真實身分。
+寫了小修卻照一般變更檢查時，結果留言會寫出原因。
 
-## weekly_audit.py
+小修仍執行閘門 2、閘門 4 與流程檔檢查。改到有鎖定檔的規格所引用的依據文件時，仍以 `GATE-A-TRIANGLE-INVALIDATED` 失敗。更新鎖定檔就不再算小修。
+
+檢查紀錄替每個小修寫一筆 `"event": "small_fix"`，每週健檢列出件數。
+
+### 改到把關設定的 PR
+
+PR 的檢查使用 PR 自己帶的設定。本次變更含下列任一檔案時，不論風險分級與強制開關，PR 說明都要有一行 `決策者核准：核准人，日期`，否則以 `GATE-A-P2-NO-DECISION-APPROVAL` 失敗：
+
+- `project.yaml`
+- `.github/workflows/pm-gate.yml`
+- `.github/workflows/pm-handoff-gate.yml`
+
+這項檢查需要 `--diff-files`，流程範本已經傳入。更新釘選的提交雜湊也算改到流程檔。
+
+### 已知限制
+
+- 流程檔也在同一個 PR 裡。上面的核准只能擋「沒有核准就改」，擋不住連檢查程式的引用一起改掉。這要靠審查者看流程檔的變更。
+- 模型名稱與核准人只比對文字，閘門無法驗證是誰寫的。只有一個帳號的專案，建置者與審查者用同一個帳號送出，閘門分不出來。
+- 同一家 AI 的兩個不同模型互審會通過。是否由另一家審查，列在每週健檢的「模型分工」。
+- 審查只綁定提交。審查之後只改 PR 說明，例如證據或缺口，舊的審查仍然有效。
+- 閘門無法判斷一個變更是不是真的只是微調。它只能限制小修可以碰的檔案，並在每週健檢列出件數。程式碼、畫面與一般文件的修改寫成小修時，閘門擋不住。
+- 每個新對話有沒有先重述目標並等決策者確認，發生在對話裡，GitHub 上的檢查看不到。閘門只能確認留下的結果：規格有目標重述、後三類風險有核准人與日期、白板的三個 P 不是「待補」。
+- 審查列出「漏了、多了、不符」卻把結論寫成通過時，閘門看不出來。
+- 閘門只核對欄位有沒有寫。衝擊表有沒有漏列模組、案例是不是真的走過、比例算得對不對，由獨立盲審者判斷。
+- 規格的「例外與填錯處置」「特批逃生門」「利害關係人」「若 P 則 Q 回推鏈」沒有自動檢查。錯誤的損失大小與出洞的是哪一個 P 也沒有。
+
+## 每週健檢
+
+一個指令取得多個 repo 的雲端檢查紀錄，合併成一頁摘要：
+
+```
+python3 pm-gate/bin/weekly_audit.py --repos OWNER/NAME OWNER/OTHER
+python3 pm-gate/bin/weekly_audit.py --repos OWNER/NAME --input manual.jsonl
+```
+
+指令使用呼叫當下的 gh 帳號或環境變數 `GH_TOKEN`，不切換帳號。不同帳號的 repo 分次執行。讀不到的 repo 在摘要開頭寫明「讀不到」與原因，其他 repo 照常統計。全部讀不到時，結束碼是 2。
+
+`--input` 加上人工記錄的誤判與錯誤，格式見下方的 `weekly_audit.py` 一節。
+
+### 只取得紀錄：fetch_gate_logs.py
+
+需要保留原始紀錄時使用：
+
+```
+python3 pm-gate/bin/fetch_gate_logs.py --repo OWNER/NAME --out /tmp/gate-log.jsonl
+```
+
+這支工具找出名稱以 `pm-gate-events-` 或 `pm-handoff-events-` 開頭的執行附件，下載後合併成一個 JSONL 檔。每個附件只讀一次，內容相同的紀錄全部保留。
+
+| 參數 | 說明 |
+| --- | --- |
+| `--repo` | 必填。`OWNER/NAME` |
+| `--days` | 選用。往回找幾天內建立的附件，預設 35，與流程範本的保留天數相同 |
+| `--out` | 必填。輸出檔。檔案已存在時整份取代 |
+
+| 情況 | 結果 |
+| --- | --- |
+| 取得紀錄 | 結束碼 0，印出筆數 |
+| 期間內沒有紀錄 | 結束碼 0，說明沒有紀錄，並寫出空檔 |
+| 附件已過期 | 略過並計數，其餘照常處理 |
+| 沒有 `gh`、未登入、讀不到該 repo，或任一附件下載失敗 | 結束碼 2 並說明原因，不改動輸出檔 |
+
+工具只讀取 GitHub，使用目前作用中的 gh 帳號或環境變數 `GH_TOKEN`。它不切換帳號，也不印出權杖。
+
+輸出檔每次整份取代。人工附加的誤判與錯誤紀錄請存在另一個檔案。
+
+### 產生摘要：weekly_audit.py
 
 ```
 python3 pm-gate/bin/weekly_audit.py --input .pm-gate/log.jsonl
@@ -189,13 +355,15 @@ python3 pm-gate/bin/weekly_audit.py --input .pm-gate/log.jsonl --window-days 28 
 python3 pm-gate/bin/weekly_audit.py --input .pm-gate/log.jsonl --json
 ```
 
-輸出一份繁體中文報告，包含下列段落：
+輸出一份繁體中文報告，包含下列段落。前四段是四本帳：
 
 1. 三個 P 的失敗分布：`P1`、`P2`、`P3-internal`、`P3-external`、`report`、`other` 各失敗幾次。
 2. 每項檢查的投資報酬：攔截次數、誤判次數、真攔截（攔截減誤判）、淨值（真攔截減誤判）。
 3. 決策者注意力帳單：依五個風險分級統計打斷決策者的次數，並標出低風險過度升級。同一份規格重跑多次只算一次。
-4. 自動修剪候選：整個區間（預設 28 天）真攔截 0 次，或誤判多於真攔截的檢查，標示「建議檢討移除或合併」。
-5. 升級為硬閘門的候選：發生 2 次以上而且還沒有自動檢查的錯誤類別，標示「建議升級為硬閘門」。
+4. 模型分工：每組建置者與審查者各交付幾件，審查是否由另一家 AI 做。只依文字上的名稱判斷，認不出名稱時寫「無法判斷」。
+5. 四項個人目標與設計對回目標的本週加總：最近 7 天交付的結案數字，以及小修的件數。同一件交付只取最新一筆，未填的件數另外列出。
+6. 自動修剪候選：整個區間（預設 28 天）真攔截 0 次，或誤判多於真攔截的檢查，標示「建議檢討移除或合併」。
+7. 升級為硬閘門的候選：發生 2 次以上而且還沒有自動檢查的錯誤類別，標示「建議升級為硬閘門」。
 
 輸入是 JSONL，一行一筆。`pm_gate.py --log-jsonl` 會自動寫入檢查結果；誤判與人工發現的錯誤由人或代理手動附加：
 
@@ -214,6 +382,40 @@ python3 pm-gate/bin/weekly_audit.py --input .pm-gate/log.jsonl --json
 | `risk_tier`、`escalated` | 風險分級，以及這次是否打斷了決策者 |
 | `error_class` | 錯誤類別的簡短名稱，用來找出重複發生的錯誤 |
 
+閘門 3 另外替每份交付寫一筆 `"event": "delivery"` 的紀錄，供每週加總：
+
+| 欄位 | 說明 |
+| --- | --- |
+| `delivery` | 交付檔的路徑。檢查 PR 說明時是 GitHub 的 PR 參照，例如 `refs/pull/7/merge`。同一份交付重跑會有多筆，加總時只取最新一筆 |
+| `builder`、`reviewer` | PR 說明寫的建置者，以及最新一則審查寫的獨立盲審者。每週健檢用這兩個名稱判斷是否由另一家審查 |
+| `confusion_count`、`user_caught_count`、`intervention_rounds`、`unclear_points` | 看不懂次數、親自抓漏次數、介入回合數、沒講清楚的卡點數。沒填時是 `null`，不是 0 |
+| `traced_items`、`design_items` | 對回目標句的設計條目數，以及設計條目總數。`12/12` 記成 12 與 12。沒填時是 `null` |
+
+小修沒有交付紀錄，閘門 2 改寫一筆 `"event": "small_fix"`，`delivery` 是同一種 PR 參照。同一個 PR 之後改成一般變更時，以最新一筆為準。
+
+## 檢查編號
+
+檢查編號共 28 個，總數只能持平或減少。計數的是寫進每週紀錄的編號：`CFG-*` 設定錯誤合併記成 `GATE-B-CONFIG-SCHEMA` 一個，`CI-*` 流程檔檢查不寫進紀錄，也不計入。一個編號可能涵蓋多種原因，結果會寫出是哪一種：
+
+| 編號 | 涵蓋的原因 |
+| --- | --- |
+| `GATE-A-NO-METRIC` | 沒有可量測的成功指標、沒有驗收時點 |
+| `GATE-A-P1-NO-BOUNDARY` | 沒有不做範圍、沒有止損線 |
+| `GATE-A-P3-NO-INTERNAL-BASIS` | 沒有依據連結、依據文件不存在、沒有系統現況衝擊表或沒填完整 |
+| `GATE-A-P3-PREMORTEM-INCOMPLETE` | 事前驗屍、前三大未知、新動線的雛形與案例推演 |
+| `GATE-C-CLOSING-INCOMPLETE` | 結案數字、設計條目對回目標句的比例、商業回推鏈 |
+
+v4.2 新增六個：`GATE-A-P3-UNVERIFIED`、`GATE-A-P3-NO-UNKNOWNS`、`GATE-A-P3-PREMORTEM-INCOMPLETE`、`GATE-C-CLOSING-INCOMPLETE`、`GATE-C-NO-SENIOR-NOTE`、`GATE-D-ERROR-LOG`。同時合併或刪除下列六個：
+
+| 取消的編號 | 去處 |
+| --- | --- |
+| `GATE-A-P3-NO-EXTERNAL` | 併入 `GATE-A-P3-EXTERNAL-INCOMPLETE` |
+| `GATE-A-MISSING-BASIS` | 併入 `GATE-A-P3-NO-INTERNAL-BASIS` |
+| `GATE-C-UNBACKED-CLAIM` | 併入 `GATE-C-NO-EVIDENCE`，兩者一定同時發生 |
+| `HANDOFF-MISSING` | 併入 `HANDOFF-INCOMPLETE` |
+| `HANDOFF-BAD-STATUS` | 併入 `HANDOFF-INCOMPLETE`，狀態行也是四行白板的一行 |
+| `GATE-C-MISSING-REPORT` | 刪除。閘門只檢查找得到的檔案，這個編號從來不會出現 |
+
 ## 建立新專案
 
 ```
@@ -224,38 +426,83 @@ python3 pm-gate/bin/init_project.py --target ../my-app --project my-app --pm-cor
 | 參數 | 說明 |
 | --- | --- |
 | `--target` | 必填。目標資料夾，不存在時自動建立 |
-| `--project` | 必填。專案名稱 |
+| `--project` | 必填，`--check` 除外。專案名稱 |
+| `--existing` | 接上既有專案，見下一節 |
+| `--check` | 自我檢查，見下方「自我檢查」 |
 | `--pm-core-ref` | 選用。流程檔要釘選的 pm-core 提交雜湊，必須是 40 碼小寫十六進位。省略時用範本內的版本 |
 | `--dry-run` | 只列出將建立、跳過、覆寫或衝突的檔案，不寫檔 |
 | `--force` | 允許覆寫既有檔案。沒有加時，只要有一個衝突就不寫入任何檔案，結束碼是 1 |
 
-新專案包含 `AGENTS.md`、`project.yaml`、兩份流程檔、Issue 與 PR 範本，以及規格、交付、報告三個資料夾的說明。先把這些檔案提交到主線，再把 `pm-gate` 設為主線的必要檢查。
+新專案包含 `AGENTS.md`、`project.yaml`、兩份流程檔、Issue 與 PR 範本，錯誤紀錄檔，以及規格、交付、報告三個資料夾的說明。先把這些檔案提交到主線，再把 `pm-gate` 設為主線的必要檢查，最後執行自我檢查。
 
-## 從使用方專案接上
+## 接上既有專案
 
-1. 把 `pm-gate/ci/caller-workflow-template.yml` 複製成 `.github/workflows/pm-gate.yml`。
-2. 把 `pm-gate/ci/handoff-workflow-template.yml` 複製成 `.github/workflows/pm-handoff-gate.yml`（選用）。
-3. 新增 `project.yaml`。要強制每個 PR 都有規格與盲審時，開啟 `require_pr_spec` 與 `require_pr_review`。
+```
+python3 pm-gate/bin/init_project.py --target ../old-app --project old-app --existing --dry-run
+python3 pm-gate/bin/init_project.py --target ../old-app --project old-app --existing
+```
+
+這個指令只補上缺的檔案：`project.yaml`、兩份流程檔、議題範本、PR 範本與錯誤紀錄檔 `docs/error-log.md`。`project.yaml` 已設定 `gates.error_log` 時不建立錯誤紀錄檔。它不覆蓋任何既有檔案，結束時列出「這個專案還要自己改的地方」。照清單改完後執行自我檢查。
+
+新增的 `project.yaml` 強制每個 PR 都有規格與盲審。
+
+### 自我檢查
+
+```
+python3 pm-gate/bin/init_project.py --target ../old-app --check
+```
+
+自我檢查只讀取，不修改檔案。每一項顯示通過或不通過，不通過時附下一步。全部通過時結束碼是 0，否則是 1。
+
+| 項目 | 通過的條件 |
+| --- | --- |
+| 設定檔 | `project.yaml` 格式正確、`require_pr_spec` 與 `require_pr_review` 都是 `true`、`spec_globs` 有設定，而且錯誤紀錄檔存在 |
+| PR 檢查流程檔、交接白板流程檔 | 檔案存在、釘選 40 碼提交雜湊，而且釘選版本的 `pm_gate.py` 和執行自我檢查的這份 pm-core 相同。流程檔也要傳入 PR 說明、正式審查、變更清單，以及精確到分鐘的留言時間 |
+| 入口檔 | `AGENTS.md` 有標題「每個變更要交什麼」與內容 |
+| 主線必過檢查 | GitHub 主線的分支保護或規則集把 `pm-gate` 設為必要檢查 |
+
+執行前先更新本機的 pm-core，否則比對的是舊版本。主線的設定用目前的 gh 帳號查詢。查不到時算不通過並寫出原因。免費方案的私有 repo 不能設定必要檢查，這一項一定不通過。
+
+### 流程檔的運作方式
 
 兩份流程都把本專案以釘選的提交雜湊簽出到 `_pm_playbook`，只使用 GitHub 內建的權杖，不需要設定任何機密。
 
 | 流程 | 執行時機 | 結果留言的標記 |
 | --- | --- | --- |
-| PR 檢查 | PR 開啟、編輯說明、推送、重新開啟、由草稿轉正式，以及送出審查。草稿不執行 | `<!-- pm-gate-summary -->` |
+| PR 檢查 | PR 開啟、編輯說明、推送、重新開啟、由草稿轉正式，以及送出、修改或撤銷審查。草稿不執行 | `<!-- pm-gate-summary -->` |
 | 交接白板 | Issue 開啟或編輯，以及新增留言。PR 的留言不執行 | `<!-- pm-handoff-gate -->` |
 
 每個 PR 與 Issue 只有一則結果留言，重跑時更新同一則。檢查失敗時，流程也會失敗。
 
-每次執行都把檢查紀錄存成 JSONL，保留 35 天，可在該次執行的 Artifacts 下載後交給 `weekly_audit.py`：PR 檢查是 `pm-gate-events-*`，交接白板是 `pm-handoff-events-*`。上傳失敗不影響檢查結果。
+每次執行都把檢查紀錄存成 JSONL，保留 35 天，用 `fetch_gate_logs.py` 取得後交給 `weekly_audit.py`：PR 檢查是 `pm-gate-events-*`，交接白板是 `pm-handoff-events-*`。上傳失敗不影響檢查結果。
 
 使用時注意下列事項：
 
-- 盲審請用「送出審查」。一般 PR 留言會列入檢查，但不會觸發重跑，需要手動重跑。
+- 盲審請用「送出審查」。一般 PR 留言不算審查，也不會觸發重跑。
+- 推送新的提交後，之前的審查就不算，要對新版本再審一次。
 - 送出審查會產生另一次執行。先前由 PR 觸發的失敗紀錄仍顯示失敗時，手動重跑該次執行；重跑會讀取最新的說明與審查。
 - 來自外部分支（fork）的 PR 只有唯讀權限，不會出現結果留言。結果仍寫在執行摘要，檢查照常擋下。
-- 留言日期以 `Asia/Taipei` 換算後與白板比對。其他時區請修改流程檔的 `BOARD_TIMEZONE`。
+- 留言時間以 `Asia/Taipei` 換算成 `YYYY-MM-DD HH:MM` 後與白板比對。其他時區請修改流程檔的 `BOARD_TIMEZONE`。
 
-升級版本時，把兩份流程檔的 `ref` 換成新的 40 碼提交雜湊。
+v4.2 之後的一般升級，把兩份流程檔的 `ref` 換成新的 40 碼提交雜湊，並在 PR 說明寫決策者核准。升級到 v4.2 還要改其他地方，見下一節。
+
+### 升級到 v4.2
+
+既有專案要改下列各處，並放在同一個 PR：
+
+| 要改的地方 | 怎麼改 | 沒改的結果 |
+| --- | --- | --- |
+| `AGENTS.md` | 加上標題「每個變更要交什麼」與內容，可照 `starter-template/AGENTS.md` | 自我檢查的「入口檔」不通過 |
+| PR 檢查流程檔 `.github/workflows/pm-gate.yml` 的全部內容 | 用 `pm-gate/ci/caller-workflow-template.yml` 整份取代，不能只換 `ref` | 使用舊參數 `--pr-comments` 的流程檔會直接失敗，因為這個參數已刪除。更早的流程檔沒有傳入 PR 說明，不會執行閘門 1 與 3 的強制檢查，也不會顯示錯誤 |
+| 交接白板流程檔 `.github/workflows/pm-handoff-gate.yml` 的全部內容 | 用 `pm-gate/ci/handoff-workflow-template.yml` 整份取代。專案改過 `BOARD_TIMEZONE` 時，取代後再改回來 | 留言時間只有日期，分鐘比對不會作用，也不會顯示錯誤 |
+| `.github/ISSUE_TEMPLATE/` 內的議題範本 | 把狀態行的 `YYYY-MM-DD` 改成 `YYYY-MM-DD HH:MM` | 新議題的白板只有日期，同一天有新留言時會被擋，要補上時間 |
+| `project.yaml` 的 `gates` | 設定 `spec_globs`、`delivery_globs`、`pm_report_globs`，並把 `require_pr_spec` 與 `require_pr_review` 設為 `true` | 閘門 1 與 3 沒有檢查對象，自我檢查的「設定檔」不通過 |
+| 錯誤紀錄檔 | 建立 `docs/error-log.md`，格式照 `starter-template/docs/error-log.md`，之後的出錯記在這裡。放在別處時設定 `gates.error_log`。欄位不同的舊紀錄檔不要用 `gates.error_log` 指過去，否則每一列都會被擋 | 閘門 4 沒有檢查對象，自我檢查的「設定檔」不通過 |
+| 之後的 PR 仍會連結的舊規格 | 先補齊「閘門 1 認得的欄位」，包含止損線、驗收時點與系統現況衝擊表 | PR 連結到這份規格時，以缺少的欄位擋下，例如 `GATE-A-P3-NO-UNKNOWNS` |
+| `project.yaml` 的 `skills` 設定 | 刪除整段 `skills` | PR 檢查以 `CFG-REMOVED-SKILLS` 失敗 |
+| `.github/PULL_REQUEST_TEMPLATE.md`，以及專案自己的規格、交付與報告範本 | 補上「閘門 1 認得的欄位」與「閘門 3 認得的欄位」新增的欄位，可照 `starter-template/` 的範本。PR 範本另外加上「變更大小」與短驗收卡 | 新的規格、交付或報告缺少欄位，檢查不通過。沒有修改、也沒有被 PR 連結的舊檔不受影響 |
+
+這個 PR 改到把關設定，說明要寫決策者核准。改完後執行自我檢查。沒有使用交接白板流程的專案，先用 `--existing` 補上該流程檔，否則自我檢查不通過。
 
 ## gh_account_guard.py
 
@@ -264,6 +511,7 @@ python3 pm-gate/bin/gh_account_guard.py active
 python3 pm-gate/bin/gh_account_guard.py check <owner/repo>
 python3 pm-gate/bin/gh_account_guard.py run <owner/repo> -- <指令...>
 python3 pm-gate/bin/gh_account_guard.py --config <路徑> check <owner/repo>
+python3 pm-gate/bin/gh_account_guard.py check-push <遠端網址或 owner/repo>
 bin/gh_safe.sh <owner/repo> -- <指令...>
 ```
 
@@ -289,6 +537,29 @@ bin/gh_safe.sh <owner/repo> -- <指令...>
 | 帳號不符、擁有者沒有規則、找不到規則檔、規則檔格式錯誤 | 在任何寫入之前以結束碼 3 拒絕 |
 
 `bin/gh_safe.sh` 等同 `run --switch`：擁有者需要的帳號不是 `default_account` 時，先切換過去，執行完一定切回 `default_account`。擁有者需要的就是 `default_account` 時不會自動切換，帳號不符就拒絕。
+
+### 擋下帳號不符的 git push
+
+`gh_safe.sh` 只保護經過它執行的指令。要保護直接輸入的 `git push`，先在專案內執行 `git config --get core.hooksPath`，查看既有的掛鉤資料夾：
+
+- 有輸出：把下列呼叫加進該資料夾的 `pre-push`，不要改 `core.hooksPath`，否則原有的掛鉤會失效。
+- 沒有輸出：建立 `.githooks/pre-push`，內容如下。
+
+```bash
+#!/usr/bin/env bash
+/path/to/pm-core/bin/git_pre_push_guard.sh "$@" || exit $?
+```
+
+執行 `chmod +x` 讓 `pre-push` 可以執行。使用 `.githooks` 時，再執行 `git config core.hooksPath .githooks`。這項設定存在本機，不會跟著版本控制走，每份新的複製（clone）都要設定一次。
+
+`check-push` 認得 HTTPS、SSH、`git@github.com:owner/repo` 三種寫法，也會解析 `~/.ssh/config` 的主機別名。帳號規則與 `check` 相同，不符就以結束碼 3 拒絕。其他主機與本機資料夾不檢查。
+
+已知限制：這項防護是本機的推送前掛鉤。推送時加 `--no-verify` 會略過它，雲端不會補做這項檢查。
+
+檢查的是 gh 目前登入的帳號。下列情況的實際推送身分，這項檢查無法看到：
+
+- 使用 SSH 金鑰推送。實際身分由金鑰決定。
+- git 的憑證來自系統鑰匙圈，而不是 gh。實際身分由鑰匙圈內的憑證決定。
 
 ## 測試
 
