@@ -156,6 +156,36 @@ class TestFetchGateLogs(unittest.TestCase):
         self.assertEqual((rep["window"]["records_in_window"], rep["window"]["skipped_lines"], rep["check_total"]), (2, 0, 2))
         self.assertEqual(sum(c["catches"] for c in rep["checks"]), 1)
 
+    def audit(self, *args):
+        (self.d / "artifacts.json").write_text(json.dumps(self.rows), encoding="utf-8")
+        return subprocess.run([sys.executable, str(BIN / "weekly_audit.py"), *args], env=self.env, capture_output=True, text=True, check=False)
+
+    def test_one_command_reads_many_repos_and_reports_the_unreadable_ones(self):
+        # The fake gh only knows acme-org/shop, so every other repo is unreadable.
+        self.artifact("pm-gate-events-1-1", [event("GATE-A-NO-METRIC", "catch")])
+        p = self.audit("--repos", "acme-org/private", REPO, "not-a-repo", "--format", "md")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout.count("# 每週防腐化健康稽核"), 1, "one page for all repos")
+        self.assertIn("- acme-org/private：讀不到。", p.stdout)
+        self.assertIn("- acme-org/shop：1 筆紀錄", p.stdout)
+        self.assertIn("- not-a-repo：讀不到。", p.stdout)
+        self.assertIn("| GATE-A-NO-METRIC | 1 |", p.stdout)
+        self.assertEqual({c[0] for c in self.calls()}, {"api"}, "never switches accounts")
+
+    def test_one_command_adds_hand_written_records(self):
+        self.artifact("pm-gate-events-1-1", [event("GATE-A-NO-METRIC", "catch")])
+        manual = self.d / "manual.jsonl"
+        manual.write_text(event("GATE-A-NO-METRIC", "false_positive") + "\n", encoding="utf-8")
+        rep = json.loads(self.audit("--repos", REPO, "--input", str(manual), "--json").stdout)
+        self.assertEqual([(c["catches"], c["false_positives"]) for c in rep["checks"]], [(1, 1)])
+        self.assertEqual(rep["repos"], [{"repo": REPO, "records": 1, "problem": ""}])
+
+    def test_one_command_fails_when_nothing_is_readable(self):
+        p = self.audit("--repos", "acme-org/private")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("- acme-org/private：讀不到。", p.stdout)
+        self.assertEqual(self.audit().returncode, 2, "an input or a repo is required")
+
     def test_missing_gh_is_explained(self):
         self.env["PATH"] = str(self.d / "empty")
         self.assert_refused(self.fetch(), "找不到 gh")

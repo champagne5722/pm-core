@@ -148,6 +148,17 @@ class TestEventLog(CliCase):
         self.assertEqual((row["delivery"], row["builder"], row["reviewer"]), ("refs/pull/7/merge", "Model Alpha 1", "model-beta-2"))
         self.assertEqual((row["confusion_count"], row["intervention_rounds"]), (1, None), "a missing number is null, never zero")
 
+    def test_approvals_written_in_two_prs_are_two_interruptions(self):
+        self.write("project.yaml", "project: demo\ngates:\n  require_pr_spec: true\n")
+        make_spec(self.repo)
+        body = self.write("in/body.md", spec_text(tier="value", approval="產品負責人，2026-12-20", external=EXTERNAL_SECTION))
+        log = self.repo / "out" / "gate.jsonl"
+        for ref in ("refs/pull/7/merge", "refs/pull/7/merge", "refs/pull/8/merge"):
+            with mock.patch.dict(os.environ, {"GITHUB_REF": ref}):
+                run_gate("--repo", self.repo, "--gate", "1", "--pr-body", body, "--log-jsonl", log)
+        rep = json.loads(run_cli("weekly_audit.py", "--input", log, "--json").stdout)
+        self.assertEqual(rep["attention_bill"]["by_tier"]["value"], 2)
+
     def test_gates_without_inputs_log_nothing(self):
         log = self.repo / "out" / "gate.jsonl"
         run_gate("--repo", self.repo, "--gate", "a", "--log-jsonl", log)
@@ -274,7 +285,7 @@ class TestZeroLockInAndZeroLeak(unittest.TestCase):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertNotIn("封存", readme)
         for needle in ("pm-agent-playbook", "40", "--gate 1", "--gate a", "--gate all", "weekly_audit.py", "gh_account_guard.py", "--log-jsonl",
-                       "check-push", "git_pre_push_guard.sh", "fetch_gate_logs.py", "--no-verify", "init_project.py", "--diff-files", "--pr-body", "--pr-comments", "--summary-md", "require_pr_spec", "require_pr_review"):
+                       "check-push", "git_pre_push_guard.sh", "fetch_gate_logs.py", "--no-verify", "init_project.py", "--existing", "--check", "--repos", "--gate 4", "error_log", "--diff-files", "--pr-body", "--pr-comments", "--summary-md", "require_pr_spec", "require_pr_review"):
             self.assertIn(needle, readme)
 
     def test_readme_push_guard_states_keychain_limit_and_hook_setup(self):

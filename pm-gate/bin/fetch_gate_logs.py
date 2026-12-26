@@ -90,31 +90,36 @@ def read_lines(repo: str, artifact: dict) -> list[str]:
     return [line for line in (raw.strip() for raw in text.split("\n")) if line]
 
 
+def fetch(repo: str, days: int = DEFAULT_DAYS) -> tuple[list[str], int, int]:
+    """(log lines, artifacts read, artifacts expired) of one repo. Raises FetchError."""
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+        raise FetchError("repo 名稱必須是 OWNER/NAME。")
+    lines: list[str] = []
+    fetched = expired = 0
+    for artifact in list_logs(repo, dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)):
+        if artifact.get("expired"):
+            expired += 1
+            continue
+        try:
+            lines += read_lines(repo, artifact)
+            fetched += 1
+        except ArtifactExpired:
+            expired += 1
+    return lines, fetched, expired
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Merge the gate logs kept by CI into one JSONL file")
     ap.add_argument("--repo", required=True, help="OWNER/NAME")
     ap.add_argument("--days", type=int, default=DEFAULT_DAYS, help="Look back this many days (default: 35)")
     ap.add_argument("--out", required=True, help="JSONL file to write; replaced when it exists")
     args = ap.parse_args(argv)
-    if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.repo):
-        print("參數錯誤：--repo 必須是 OWNER/NAME", file=sys.stderr)
-        return 2
     if not 1 <= args.days <= 3650:
         print("參數錯誤：--days 必須介於 1 與 3650", file=sys.stderr)
         return 2
 
-    lines: list[str] = []
-    fetched = expired = 0
     try:
-        for artifact in list_logs(args.repo, dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=args.days)):
-            if artifact.get("expired"):
-                expired += 1
-                continue
-            try:
-                lines += read_lines(args.repo, artifact)
-                fetched += 1
-            except ArtifactExpired:
-                expired += 1
+        lines, fetched, expired = fetch(args.repo, args.days)
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text("".join(line + "\n" for line in lines), encoding="utf-8")

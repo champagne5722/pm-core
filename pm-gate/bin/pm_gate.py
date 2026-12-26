@@ -12,6 +12,8 @@ Gate 2 (alias b): project hygiene. Tracked .scratch/, real local user paths, bro
 Gate 3 (alias c): delivery artifacts. Independent cross-model blind review attestation, evidence and gap
     reconciliation, four closing numbers and the business chain; PM reports need the senior PM note, and an
     inline diagram when they are HTML. Plain wording is judged by the blind reviewer.
+Gate 4 (alias d): the project's error log (default docs/error-log.md). Every row is complete, and a category that
+    happened twice or more names an existing check file. The first time is only recorded.
 Handoff (optional, --handoff): four-line whiteboard at the top of a ticket or handoff note, plus a staleness
     check against the newest comment date. Reads text only; never depends on tracker labels.
 PR layer (optional, --diff-files / --pr-body / --pr-comments): only changed specs and deliveries are checked, and
@@ -35,7 +37,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, NamedTuple
 
-GATE_ALIASES = {"1": "a", "2": "b", "3": "c"}
+GATE_ALIASES = {"1": "a", "2": "b", "3": "c", "4": "d"}
 LOW_RISK_TIERS = ("feasibility", "usability-routine")
 ESCALATION_TIERS = ("usability-new-flow", "value", "viability-irreversible")
 RISK_TIERS = LOW_RISK_TIERS + ESCALATION_TIERS
@@ -67,7 +69,7 @@ CHECKS: dict[str, tuple[str, str]] = {
     "GATE-C-CLOSING-INCOMPLETE": ("3", "report"),
     "GATE-C-NO-DIAGRAM": ("3", "report"),
     "GATE-C-NO-SENIOR-NOTE": ("3", "report"),
-    "HANDOFF-BAD-STATUS": ("handoff", "other"),
+    "GATE-D-ERROR-LOG": ("4", "other"),
     "HANDOFF-INCOMPLETE": ("handoff", "other"),
     "HANDOFF-STALE": ("handoff", "other"),
 }
@@ -149,6 +151,8 @@ CLAIM_RE = re.compile(r"全部完成|全部通過|全數通過|都沒問題|一�
 YES_RE = re.compile(r"^\W*(是|yes|true|y)\b", re.I)
 VERDICT_RE = re.compile(r"^(?:已?通過|已?完成|是|否|yes|no|ok|pass(?:ed)?|approved?|lgtm|done)$", re.I)
 PR_NAME = "PR 說明"
+ERROR_LOG_DEFAULT = "docs/error-log.md"
+ERROR_LOG_COLUMNS = (("日期", "日期"), ("類別", "類別"), ("觸發條件", "觸發"), ("根本原因", "原因"), ("補了什麼檢查", "檢查"))  # (name, word in the header)
 EMPTY_TABLE = "\0empty-table"
 HANDOFF_STATES = ("待評估", "等資訊", "AI 可自動執行", "待決策者拍板", "待你拍板", "不做")
 HANDOFF_STATE_RE = re.compile(r"待評估|等資訊|AI\s*可自動執行|待決策者拍板|待你拍板|不做")
@@ -242,6 +246,7 @@ GATES_KEYS = {
     "delivery_globs": list,
     "pm_report_globs": list,
     "local_path_ignore_globs": list,
+    "error_log": str,  # default ERROR_LOG_DEFAULT
     "require_pr_spec": bool,  # default false; needs --pr-body
     "require_pr_review": bool,  # default false; needs --pr-body
 }
@@ -886,6 +891,11 @@ def _drop_empty_fields(text: str) -> str:
     return "\n".join(l for l in reversed(kept) if l != EMPTY_TABLE)
 
 
+def _pr_key() -> str:
+    """On GitHub the ref names the PR, so reruns of one PR are counted once and two PRs are counted twice."""
+    return os.environ.get("GITHUB_REF") or PR_NAME
+
+
 def check_pr_review(pr_body: str, pr_comments: str = "", closing_only: bool = False) -> tuple[list[str], dict[str, Any]]:
     """Gate 3 on the PR itself. The builder writes the body; the reviewer may attest in a review or comment.
 
@@ -899,8 +909,52 @@ def check_pr_review(pr_body: str, pr_comments: str = "", closing_only: bool = Fa
     text = body + "\n\n" + comments
     findings = [] if closing_only else _delivery_findings(PR_NAME, text, builder, reviewer, max(_evidence_items(body), _evidence_items(comments)))
     closing, record = _closing(PR_NAME, text)
-    # On GitHub the ref names the PR, so reruns of one PR can be counted once.
-    return findings + closing, {"delivery": os.environ.get("GITHUB_REF") or PR_NAME, "builder": builder, "reviewer": reviewer, **record}
+    return findings + closing, {"delivery": _pr_key(), "builder": builder, "reviewer": reviewer, **record}
+
+
+# ---------------------------------------------------------------- Gate 4
+
+def _names_check_file(cell: str, base: Path, repo: Path) -> bool:
+    """True when the cell names an existing file inside the repo. Documents do not count: text does not stop a mistake."""
+    for token in re.split(r"[\s`、，；,;()（）\[\]<>「」]+", cell):
+        found = _resolve_link(base, repo, re.split(r"[:：#]", token)[0].rstrip("。."), inside_only=True)
+        if found and found.is_file() and found.suffix.lower() not in (".md", ".txt"):
+            return True
+    return False
+
+
+def check_error_log(path: Path, repo: Path) -> tuple[list[str], int]:
+    """Gate 4: findings and the number of rows. A missing file or an empty table passes."""
+    if not _inside(path, repo):
+        return ["GATE-D-ERROR-LOG: 錯誤紀錄檔必須放在專案內，請修正 project.yaml 的 gates.error_log"], 0
+    # Examples and template hints are not rows. Keep their line breaks, so the line numbers match the file.
+    text = re.sub(r"<!--[\s\S]*?-->|```[\s\S]*?```", lambda m: "\n" * m.group(0).count("\n"), _read(path) if path.is_file() else "")
+    findings: list[str] = []
+    seen: dict[str, tuple[str, list[str]]] = {}  # category key -> (name as first written, check cells)
+    header: list[str] = []
+    rows = 0
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if not line.lstrip().startswith("|"):
+            header = []
+            continue
+        cells = [c.replace("**", "").strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+        if not header:
+            header = cells
+            continue
+        if not any(c.strip(":- ") for c in cells):
+            continue  # the rule under the header, or an unfilled row
+        rows += 1
+        row = {name: next((c for h, c in zip(header, cells) if word in h), "") for name, word in ERROR_LOG_COLUMNS}
+        blank = [name for name, value in row.items() if _blank(value)]
+        if blank:
+            findings.append(f"GATE-D-ERROR-LOG: {path.name} 第 {lineno} 行沒有填：{'、'.join(blank)}（第一次發生時，「補了什麼檢查」寫「只記錄」）")
+        if "類別" not in blank:
+            seen.setdefault(_norm(row["類別"]), (row["類別"], []))[1].append(row["補了什麼檢查"])
+    for category, checks in seen.values():
+        if len(checks) > 1 and not any(_names_check_file(c, path.parent, repo) for c in checks):
+            findings.append(f"GATE-D-ERROR-LOG: {path.name} 的類別「{category}」已經是第 {len(checks)} 次發生，"
+                            "「補了什麼檢查」要寫出專案內實際存在的測試或檢查程式路徑")
+    return findings, rows
 
 
 # ---------------------------------------------------------------- handoff whiteboard
@@ -975,7 +1029,7 @@ def check_whiteboard(board: Whiteboard, name: str, latest_comment_date: str = ""
     findings: list[str] = []
     if not board.state:
         findings.append(
-            f"HANDOFF-BAD-STATUS: {name} 第 1 行必須是「狀態：<狀態> YYYY-MM-DD HH:MM」（時間可省略，日期與時間之間只用一個空白），狀態只能是下列其中一個：{'、'.join(HANDOFF_STATES)}"
+            f"HANDOFF-INCOMPLETE: {name} 第 1 行必須是「狀態：<狀態> YYYY-MM-DD HH:MM」（時間可省略，日期與時間之間只用一個空白），狀態只能是下列其中一個：{'、'.join(HANDOFF_STATES)}"
         )
     if board.missing:
         findings.append(f"HANDOFF-INCOMPLETE: {name} 開頭四行白板缺少或未填：{'、'.join(board.missing)}（第 2 行要分別寫出 P1、P2、P3）")
@@ -1072,6 +1126,7 @@ def render_gate_summary(out: dict[str, Any], repo: Path) -> str:
         ("檔案衛生與設定", any(k in out for k in ("config_findings", "gate_b")), hygiene),
         ("三個 P 規格", "gate_a" in out, out.get("gate_a", [])),
         ("交付物與獨立盲審", "gate_c" in out, out.get("gate_c", [])),
+        ("錯誤紀錄", "gate_d" in out, out.get("gate_d", [])),
         ("CI 安全", "ci_findings" in out, out.get("ci_findings", [])),
     ]
     if "handoff" in out:
@@ -1130,7 +1185,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="pm-gate v4: cross-project hard-gate engine")
     ap.add_argument("--repo", required=True)
     ap.add_argument("--config", default="", help="project.yaml path (default: <repo>/project.yaml when present)")
-    ap.add_argument("--gate", choices=["all", "a", "b", "c", "1", "2", "3", "ci", "config", "handoff"], default="all")
+    ap.add_argument("--gate", choices=["all", "a", "b", "c", "d", "1", "2", "3", "4", "ci", "config", "handoff"], default="all")
     ap.add_argument("--spec", action="append", default=[], help="Spec file for Gate 1 (repeatable); adds to gates.spec_globs")
     ap.add_argument("--lock", default="", help="Triangle Invalidation lockfile for a single --spec")
     ap.add_argument("--refresh-lock", action="store_true", help="Re-attest P1 and P2, then rewrite the lockfile")
@@ -1195,7 +1250,7 @@ def main(argv: list[str] | None = None) -> int:
         ok = ok and not out["gate_a"]
         if results or missing_spec:
             _log_events(args.log_jsonl, project, "1", out["gate_a"], [
-                {"event": "spec", "spec": r["spec"], "risk_tier": r["risk_tier"], "escalated": r["escalated"]} for r in results
+                {"event": "spec", "spec": _pr_key() if r["spec"] == PR_NAME else r["spec"], "risk_tier": r["risk_tier"], "escalated": r["escalated"]} for r in results
             ])
 
     if gate in ("all", "b"):
@@ -1222,6 +1277,13 @@ def main(argv: list[str] | None = None) -> int:
         ok = ok and not gate_c
         if pm_reports or deliveries or review_pr:
             _log_events(args.log_jsonl, project, "3", gate_c, [{"event": "delivery", **r} for r in records])
+
+    if gate in ("all", "d"):
+        location = gates.get("error_log")
+        out["gate_d"], rows = check_error_log(repo / (location if isinstance(location, str) and location else ERROR_LOG_DEFAULT), repo)
+        ok = ok and not out["gate_d"]
+        if rows or out["gate_d"]:
+            _log_events(args.log_jsonl, project, "4", out["gate_d"])
 
     if gate in ("all", "ci"):
         ci_findings: list[str] = []

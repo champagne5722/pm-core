@@ -48,18 +48,18 @@ class TestFourLineWhiteboard(HandoffCase):
 
     def test_unknown_or_label_style_state_rejected(self):
         for status in ("狀態：進行中 2026-12-20", "狀態：needs-triage 2026-12-20", "狀態：ready-for-agent 2026-12-20", "狀態： 2026-12-20"):
-            self.assertEqual(ids(self.check(board(status=status))), {"HANDOFF-BAD-STATUS"}, status)
+            self.assertEqual(ids(self.check(board(status=status))), {"HANDOFF-INCOMPLETE"}, status)
 
     def test_two_states_at_once_rejected(self):
-        self.assertEqual(ids(self.check(board(status="狀態：待評估 / 不做 2026-12-20"))), {"HANDOFF-BAD-STATUS"})
+        self.assertEqual(ids(self.check(board(status="狀態：待評估 / 不做 2026-12-20"))), {"HANDOFF-INCOMPLETE"})
 
     def test_missing_or_non_iso_date_rejected(self):
         for status in ("狀態：待評估", "狀態：待評估 12/20", "狀態：待評估 2026/12/20", "狀態：待評估 2026-13-45"):
-            self.assertEqual(ids(self.check(board(status=status))), {"HANDOFF-BAD-STATUS"}, status)
+            self.assertEqual(ids(self.check(board(status=status))), {"HANDOFF-INCOMPLETE"}, status)
 
     def test_status_must_be_the_first_line(self):
         text = "\n".join((LINE2, "狀態：待評估 2026-12-20", LINE3, LINE4)) + "\n"
-        self.assertLessEqual({"HANDOFF-BAD-STATUS", "HANDOFF-INCOMPLETE"}, ids(self.check(text)))
+        self.assertLessEqual({"HANDOFF-INCOMPLETE"}, ids(self.check(text)))
 
     def test_goal_line_must_name_all_three_ps(self):
         found = self.check(board(goal="目標與三個 P：把結帳做好，P1 結帳完成率 >= 92%"))
@@ -75,16 +75,16 @@ class TestFourLineWhiteboard(HandoffCase):
 
     def test_whiteboard_buried_below_other_text_rejected(self):
         text = "先講一段背景。\n\n" + board()
-        self.assertLessEqual({"HANDOFF-BAD-STATUS", "HANDOFF-INCOMPLETE"}, ids(self.check(text)))
+        self.assertLessEqual({"HANDOFF-INCOMPLETE"}, ids(self.check(text)))
 
     def test_empty_and_missing_files(self):
-        self.assertEqual(ids(self.check("")), {"HANDOFF-BAD-STATUS", "HANDOFF-INCOMPLETE"})
+        self.assertEqual(ids(self.check("")), {"HANDOFF-INCOMPLETE"})
         self.assertEqual(ids(pm_gate.check_handoff(self.path.with_name("nope.md"))), {"HANDOFF-INCOMPLETE"})
 
     def test_check_never_depends_on_labels(self):
         # Tracker labels anywhere in the export change nothing: only the four lines count.
         self.assertEqual(self.check(board(tail="\n\nLabels: needs-triage, wontfix, ready-for-human\n")), [])
-        self.assertEqual(ids(self.check("Labels: ready-for-agent\n" + board())), {"HANDOFF-BAD-STATUS", "HANDOFF-INCOMPLETE"})
+        self.assertEqual(ids(self.check("Labels: ready-for-agent\n" + board())), {"HANDOFF-INCOMPLETE"})
 
 
 class TestStaleness(HandoffCase):
@@ -102,7 +102,7 @@ class TestStaleness(HandoffCase):
         self.assertEqual(self.check(board(), latest=""), [])
 
     def test_undated_whiteboard_with_comments_is_stale(self):
-        self.assertEqual(ids(self.check(board(status="狀態：待評估"), latest="2026-12-21")), {"HANDOFF-BAD-STATUS", "HANDOFF-STALE"})
+        self.assertEqual(ids(self.check(board(status="狀態：待評估"), latest="2026-12-21")), {"HANDOFF-INCOMPLETE", "HANDOFF-STALE"})
 
     def test_malformed_comment_date_fails_closed(self):
         for latest in ("yesterday", "12/21/2026", "2026-02-30"):
@@ -132,7 +132,7 @@ class TestMinutePrecision(HandoffCase):
     def test_unread_time_after_the_date_is_a_format_error(self):
         for tail in ("，14:05", ", 14:05", "（14:05）", " (14:05)", " 下午 2：05", " 14:055", " 14 時 05 分"):
             found = self.check(board(status=f"狀態：待評估 2026-12-27{tail}"), latest="2026-12-27 14:00")
-            self.assertEqual(ids(found), {"HANDOFF-BAD-STATUS"}, tail)
+            self.assertEqual(ids(found), {"HANDOFF-INCOMPLETE"}, tail)
         self.assertEqual(self.check(board(status="狀態：待評估 2026-12-27，第 2 版")), [])
 
     def test_whiteboard_accepts_iso_and_bracketed_time(self):
@@ -147,7 +147,7 @@ class TestMinutePrecision(HandoffCase):
         self.assertEqual(ids(self.check(board(status="狀態：待評估 2026-12-27"), latest="2026-12-28 00:01")), {"HANDOFF-STALE"})
 
     def test_impossible_time_fails_closed(self):
-        self.assertEqual(ids(self.check(board(status="狀態：待評估 2026-12-27 25:99"))), {"HANDOFF-BAD-STATUS"})
+        self.assertEqual(ids(self.check(board(status="狀態：待評估 2026-12-27 25:99"))), {"HANDOFF-INCOMPLETE"})
         for latest in ("2026-12-27 25:99", "2026-12-27 14:20 later", "x 2026-12-27 14:20"):
             self.assertEqual(ids(self.check(board(status=self.AT), latest=latest)), {"HANDOFF-STALE"}, latest)
 
@@ -180,7 +180,7 @@ class TestHandoffCli(HandoffCase):
         self.assertEqual((code, ids(out["handoff"])), (1, {"HANDOFF-STALE"}))
         self.path.write_text(board(status="狀態：進行中 2026-12-20"), encoding="utf-8")
         code, out = run_gate("--repo", repo, "--gate", "handoff", "--handoff", self.path)
-        self.assertEqual((code, ids(out["handoff"])), (1, {"HANDOFF-BAD-STATUS"}))
+        self.assertEqual((code, ids(out["handoff"])), (1, {"HANDOFF-INCOMPLETE"}))
 
     def test_handoff_rides_along_with_other_gates_and_is_optional(self):
         self.path.write_text(board(status="狀態：進行中 2026-12-20"), encoding="utf-8")
@@ -190,7 +190,7 @@ class TestHandoffCli(HandoffCase):
         self.assertEqual(code, 0)
         self.assertNotIn("handoff", out)
         code, out = run_gate("--repo", repo, "--gate", "b", "--handoff", self.path)
-        self.assertEqual((code, out["gate_b"]["findings"], ids(out["handoff"])), (1, [], {"HANDOFF-BAD-STATUS"}))
+        self.assertEqual((code, out["gate_b"]["findings"], ids(out["handoff"])), (1, [], {"HANDOFF-INCOMPLETE"}))
 
     def test_gate_handoff_without_file_fails_cleanly(self):
         code, out = run_gate("--repo", self.path.parent, "--gate", "handoff")
@@ -201,7 +201,7 @@ class TestHandoffCli(HandoffCase):
         log = self.path.parent / "log.jsonl"
         run_gate("--repo", self.path.parent, "--gate", "handoff", "--handoff", self.path, "--latest-comment-date", "2026-12-25", "--log-jsonl", log)
         rows = {r["check_id"]: r["result"] for r in map(json.loads, log.read_text(encoding="utf-8").splitlines())}
-        self.assertEqual(rows, {"HANDOFF-BAD-STATUS": "pass", "HANDOFF-INCOMPLETE": "pass", "HANDOFF-STALE": "catch"})
+        self.assertEqual(rows, {"HANDOFF-INCOMPLETE": "pass", "HANDOFF-STALE": "catch"})
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gate 4: weekly anti-rot health audit (Python 3 stdlib only).
+"""Weekly anti-rot health audit (Python 3 stdlib only).
 
 Reads JSONL records written by `pm_gate.py --log-jsonl` plus hand-appended records, and reports which
 checks earn their keep. One JSON object per line:
@@ -12,18 +12,27 @@ checks earn their keep. One JSON object per line:
   escalated    true when a decision-maker was interrupted
   error_class  short name of the mistake, used to spot repeats that still have no check
 
+Delivery records ("event": "delivery") also carry builder, reviewer and the four closing numbers.
+
 Usage:
+  weekly_audit.py --repos OWNER/NAME [OWNER/NAME ...] [--input manual.jsonl]   fetch the CI logs, then one page for all
   weekly_audit.py --input gate-log.jsonl [--window-days 28] [--format md|json] [--json] [--now ISO]
+
+--repos uses the active gh account or GH_TOKEN and never switches accounts. A repo it cannot read is listed as such and
+does not stop the others. Exit 2: bad arguments, or none of the repos could be read.
 """
 from __future__ import annotations
 
 import argparse
 import datetime as dt
 import json
+import re
 import sys
 from collections import Counter
 from pathlib import Path
 from typing import Any
+
+from fetch_gate_logs import DEFAULT_DAYS, FetchError, fetch
 
 CATEGORIES = ("P1", "P2", "P3-internal", "P3-external", "report", "other")
 LOW_RISK_TIERS = ("feasibility", "usability-routine")
@@ -32,6 +41,9 @@ UNTIERED = "未分級"
 PRUNE_ADVICE = "建議檢討移除或合併"
 HARDEN_ADVICE = "建議升級為硬閘門"
 HARDEN_MIN_REPEATS = 2
+CLOSING_NUMBERS = {"confusion_count": "看不懂次數", "user_caught_count": "親自抓漏次數",
+                   "intervention_rounds": "介入回合數", "unclear_points": "沒講清楚的卡點數"}
+VENDORS = {"Anthropic": r"claude|anthropic|\b(?:opus|sonnet|haiku)\b", "OpenAI": r"gpt|openai|codex", "Google": r"gemini|google"}
 
 
 def parse_ts(value: Any) -> dt.datetime | None:
@@ -59,11 +71,23 @@ def category_of(rec: dict) -> str:
     return "P1" if any(k in cid for k in ("P1", "METRIC", "WEASEL", "STUB")) else "other"
 
 
-def load_records(path: Path) -> tuple[list[dict], int]:
+def other_vendor(builder: str, reviewer: str) -> str:
+    """Was the review done by another AI vendor? Judged by the written names only; an unknown name is never guessed."""
+    if not reviewer:
+        return "沒有審查者"
+    if builder and re.sub(r"[\W_]+", "", builder.lower()) == re.sub(r"[\W_]+", "", reviewer.lower()):
+        return "否"
+    a, b = ([v for v, rx in VENDORS.items() if re.search(rx, name, re.I)] for name in (builder, reviewer))
+    if len(a) != 1 or len(b) != 1:
+        return "無法判斷"
+    return "否" if a == b else "是"
+
+
+def load_records(text: str) -> tuple[list[dict], int]:
     """Returns (records with a valid ts, number of skipped lines)."""
     records: list[dict] = []
     skipped = 0
-    for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+    for line in text.split("\n"):
         if not line.strip():
             continue
         try:
@@ -102,7 +126,7 @@ def audit(records: list[dict], now: dt.datetime, window_days: int = 28, skipped:
             distribution[category_of(r)] += weight
         if cid and result in ("catch", "pass", "false_positive"):
             per_check.setdefault(cid, Counter())[result] += weight
-        spec_key = (r.get("project"), r["spec"]) if r.get("spec") else None
+        spec_key = (r.get("repo"), r.get("project"), r["spec"]) if r.get("spec") else None
         if r.get("escalated") is True and spec_key not in billed_specs:
             if spec_key:
                 billed_specs.add(spec_key)  # repeated gate runs on one spec are one interruption
@@ -126,6 +150,16 @@ def audit(records: list[dict], now: dt.datetime, window_days: int = 28, skipped:
         elif real == 0 and full_window:
             pruning.append({"check_id": cid, "reason": f"整個 {window_days} 天區間真攔截 0 次", "advice": PRUNE_ADVICE})
 
+    latest: dict[tuple, dict] = {}  # one delivery is checked many times; only its newest record counts
+    for r in window:
+        if r.get("event") == "delivery":
+            key = (r.get("repo"), r.get("project"), r.get("delivery"))
+            if key not in latest or r["_ts"] >= latest[key]["_ts"]:
+                latest[key] = r
+    split = Counter((str(r.get("builder") or ""), str(r.get("reviewer") or "")) for r in latest.values())
+    this_week = [r for r in latest.values() if r["_ts"] >= now - dt.timedelta(days=7)]
+    numbers = {k: [r[k] for r in this_week if type(r.get(k)) is int] for k in CLOSING_NUMBERS}
+
     hardening = [
         {"error_class": name, "count": n, "advice": HARDEN_ADVICE}
         for name, n in sorted(unchecked_errors.items(), key=lambda kv: (-kv[1], kv[0])) if n >= HARDEN_MIN_REPEATS
@@ -138,6 +172,9 @@ def audit(records: list[dict], now: dt.datetime, window_days: int = 28, skipped:
         "checks": checks,
         "check_total": len(checks),
         "attention_bill": {"total": sum(attention.values()), "by_tier": dict(attention), "low_risk_over_escalations": low_over},
+        "model_split": [{"builder": b, "reviewer": rv, "other_vendor": other_vendor(b, rv), "count": n} for (b, rv), n in sorted(split.items())],
+        "weekly_numbers": {"deliveries": len(this_week), "totals": {k: sum(v) for k, v in numbers.items()},
+                           "unfilled": {k: len(this_week) - len(v) for k, v in numbers.items()}},
         "pruning_candidates": pruning,
         "hardening_candidates": hardening,
     }
@@ -146,6 +183,16 @@ def audit(records: list[dict], now: dt.datetime, window_days: int = 28, skipped:
 def _table(header: list[str], rows: list[list[Any]]) -> list[str]:
     out = ["| " + " | ".join(header) + " |", "|" + "|".join(" --- " for _ in header) + "|"]
     return out + ["| " + " | ".join(str(c) for c in row) + " |" for row in rows]
+
+
+def _repo_lines(repos: list[dict[str, Any]]) -> list[str]:
+    if not repos:
+        return []
+    return ["讀取的專案：", "", *(f"- {r['repo']}：" + (f"讀不到。{r['problem']}" if r["problem"] else f"{r['records']} 筆紀錄") for r in repos), ""]
+
+
+def _cell(text: str) -> str:
+    return re.sub(r"[|<>`\[\]@]", " ", text).strip()[:80] or "未填"
 
 
 def render_md(rep: dict[str, Any]) -> str:
@@ -157,6 +204,7 @@ def render_md(rep: dict[str, Any]) -> str:
         f"統計區間：{w['start'][:10]} 至 {w['end'][:10]}（{w['days']} 天）。區間內 {w['records_in_window']} 筆紀錄，"
         f"略過 {w['skipped_lines']} 行無法解析的資料。目前有紀錄的檢查共 {rep['check_total']} 項。",
         "",
+        *_repo_lines(rep.get("repos", [])),
         "## 1. 三個 P 的失敗分布",
         "",
         *_table(["類別", "失敗次數"], [[c, rep["failure_distribution"][c]] for c in CATEGORIES]),
@@ -176,12 +224,21 @@ def render_md(rep: dict[str, Any]) -> str:
         [t, n, "低風險過度升級，應改由機器驗證加獨立盲審放行" if t in bill["low_risk_over_escalations"] else ""]
         for t, n in bill["by_tier"].items()
     ])
-    lines += ["", "## 4. 自動修剪候選", ""]
+    lines += ["", "## 4. 模型分工", ""]
+    if rep["model_split"]:
+        lines += _table(["建置者", "審查者", "由另一家審查", "交付件數"],
+                        [[_cell(m["builder"]), _cell(m["reviewer"]), m["other_vendor"], m["count"]] for m in rep["model_split"]])
+    else:
+        lines.append("區間內沒有交付紀錄。")
+    week = rep["weekly_numbers"]
+    lines += ["", "## 5. 四項個人目標的本週加總", "", f"最近 7 天共 {week['deliveries']} 件交付。未填的件數不算 0，另外列出。", ""]
+    lines += _table(["目標數字", "本週加總", "未填件數"], [[name, week["totals"][k], week["unfilled"][k]] for k, name in CLOSING_NUMBERS.items()])
+    lines += ["", "## 6. 自動修剪候選", ""]
     if rep["pruning_candidates"]:
         lines += _table(["檢查", "原因", "建議"], [[p["check_id"], p["reason"], p["advice"]] for p in rep["pruning_candidates"]])
     else:
         lines.append("沒有修剪候選。")
-    lines += ["", "## 5. 升級為硬閘門的候選", ""]
+    lines += ["", "## 7. 升級為硬閘門的候選", ""]
     if rep["hardening_candidates"]:
         lines += _table(["錯誤類別", "發生次數", "建議"], [[h["error_class"], h["count"], h["advice"]] for h in rep["hardening_candidates"]])
     else:
@@ -190,29 +247,44 @@ def render_md(rep: dict[str, Any]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Gate 4: weekly anti-rot health audit")
-    ap.add_argument("--input", required=True, help="JSONL file of gate and error records")
+    ap = argparse.ArgumentParser(description="Weekly anti-rot health audit")
+    ap.add_argument("--repos", nargs="+", default=[], metavar="OWNER/NAME", help="Fetch the CI logs of these repos first")
+    ap.add_argument("--input", default="", help="JSONL file of gate and error records; with --repos, extra hand-written records")
     ap.add_argument("--window-days", type=int, default=28)
     ap.add_argument("--format", choices=["md", "json"], default="md")
     ap.add_argument("--json", action="store_true", help="Same as --format json")
     ap.add_argument("--now", default="", help="Override the window end (ISO 8601); for reproducible runs")
     args = ap.parse_args(argv)
 
-    path = Path(args.input)
-    if not path.is_file():
+    if not (args.input or args.repos):
+        print("參數錯誤：--input 與 --repos 至少要有一個", file=sys.stderr)
+        return 2
+    if args.input and not Path(args.input).is_file():
         print(f"找不到輸入檔：{args.input}", file=sys.stderr)
         return 2
     now = parse_ts(args.now) if args.now else dt.datetime.now(dt.timezone.utc)
     if now is None or args.window_days < 1:
         print("參數錯誤：--now 必須是 ISO 8601 時間，--window-days 必須大於 0", file=sys.stderr)
         return 2
-    records, skipped = load_records(path)
+    records, skipped = load_records(Path(args.input).read_text(encoding="utf-8", errors="ignore")) if args.input else ([], 0)
+    repos: list[dict[str, Any]] = []
+    for repo in dict.fromkeys(args.repos):
+        found, bad, problem = [], 0, ""
+        try:
+            found, bad = load_records("\n".join(fetch(repo, max(DEFAULT_DAYS, args.window_days))[0]))
+        except FetchError as exc:
+            problem = " ".join(str(exc).split())
+        records += [{**r, "repo": repo} for r in found]
+        skipped += bad
+        repos.append({"repo": repo, "records": len(found), "problem": problem})
     rep = audit(records, now, args.window_days, skipped)
+    if repos:
+        rep["repos"] = repos
     if args.json or args.format == "json":
         print(json.dumps(rep, ensure_ascii=False, indent=2))
     else:
         print(render_md(rep), end="")
-    return 0
+    return 2 if repos and all(r["problem"] for r in repos) else 0
 
 
 if __name__ == "__main__":

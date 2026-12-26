@@ -207,11 +207,11 @@ class TestSummary(PrCase):
         self.assertIsNone(EMOJI.search(text))
         return code, out, text
 
-    def test_all_mode_lists_four_items_in_plain_words(self):
+    def test_all_mode_lists_every_item_in_plain_words(self):
         code, _, text = self.summary("--gate", "all")
         self.assertEqual(code, 0)
         self.assertTrue(text.startswith("<!-- pm-gate-summary -->\n"))
-        for title in ("檔案衛生與設定", "三個 P 規格", "交付物與獨立盲審", "CI 安全"):
+        for title in ("檔案衛生與設定", "三個 P 規格", "交付物與獨立盲審", "錯誤紀錄", "CI 安全"):
             self.assertIn(f"| {title} | 通過 |", text)
 
         self.config("require_pr_spec", "require_pr_review")
@@ -254,6 +254,29 @@ class TestSummary(PrCase):
         self.assertEqual(len(board.splitlines()), 4)
         issue.write_text(board, encoding="utf-8")
         self.assertEqual(pm_gate.check_handoff(issue, dt.date.today().isoformat()), [], "the offered whiteboard has the accepted layout")
+
+
+class TestBasisWrittenBack(PrCase):
+    """A surprise written back to a basis file makes the linked spec need re-confirmation, on the PR path that CI runs."""
+
+    def test_both_ways_block_and_then_clear(self):
+        self.config("require_pr_spec")
+        self.write("GLOSSARY.md", "# 術語表\n\n更新日期：2026-12-20\n")
+        dated = spec_text(basis="[術語表](../../GLOSSARY.md)") + "- 驗證日期：2026-12-20\n"
+        gate = lambda *extra: ids(self.gate("1", ["GLOSSARY.md"], "規格：docs/specs/a.md", None, *extra)[1]["gate_a"])
+
+        self.write("docs/specs/a.md", dated)
+        self.assertEqual(gate(), set())
+        self.write("GLOSSARY.md", "# 術語表\n\n更新日期：2026-12-21\n\n實測發現：分期付款也算結帳\n")
+        self.assertEqual(gate(), {"GATE-A-P3-NO-INTERNAL-BASIS"})
+        self.write("docs/specs/a.md", dated.replace("驗證日期：2026-12-20", "驗證日期：2026-12-21"))
+        self.assertEqual(gate(), set())
+
+        self.assertEqual(gate("--refresh-lock"), set())
+        self.write("GLOSSARY.md", "# 術語表\n\n更新日期：2026-12-21\n\n實測發現：退款不算結帳\n")
+        self.assertEqual(gate(), {"GATE-A-TRIANGLE-INVALIDATED"})
+        self.assertEqual(gate("--refresh-lock"), set())
+        self.assertEqual(gate(), set())
 
 
 class TestWorkflowTemplates(unittest.TestCase):
@@ -321,7 +344,8 @@ class TestRegistryDoesNotGrow(unittest.TestCase):
         self.assertLessEqual(len(pm_gate.CHECKS), 28)
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         for gone, kept in (("GATE-A-P3-NO-EXTERNAL", "GATE-A-P3-EXTERNAL-INCOMPLETE"), ("GATE-A-MISSING-BASIS", "GATE-A-P3-NO-INTERNAL-BASIS"),
-                           ("GATE-C-UNBACKED-CLAIM", "GATE-C-NO-EVIDENCE"), ("HANDOFF-MISSING", "HANDOFF-INCOMPLETE"), ("GATE-C-MISSING-REPORT", "")):
+                           ("GATE-C-UNBACKED-CLAIM", "GATE-C-NO-EVIDENCE"), ("HANDOFF-MISSING", "HANDOFF-INCOMPLETE"), ("GATE-C-MISSING-REPORT", ""),
+                           ("HANDOFF-BAD-STATUS", "HANDOFF-INCOMPLETE")):
             self.assertNotIn(gone, pm_gate.CHECKS)
             row = next((l for l in readme.splitlines() if l.startswith(f"| `{gone}`")), "")
             self.assertIn(kept or "刪除", row, gone)
