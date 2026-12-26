@@ -29,9 +29,9 @@ tests/                            python3 -m unittest discover -s tests
 
 | 閘門 | 別名 | 檢查對象 | 擋下什麼 |
 | --- | --- | --- | --- |
-| 1 三個 P 的輸入完整度 | `a` | 規格 | 沒有可量測的成功指標、沒有反指標、沒有不做範圍或停損、沒有風險分級、高風險沒有決策者核准、依據文件不存在或已變動、高風險沒有外部基準 |
+| 1 三個 P 的輸入完整度 | `a` | 規格 | 沒有可量測的成功指標、沒有反指標、沒有不做範圍或停損、沒有未知風險清單、沒有風險分級、高風險沒有決策者核准、依據文件不存在或已變動、依據還沒查證、高風險沒有事前驗屍、前三大未知、外部對標或換賽道替代方案 |
 | 2 專案衛生與邊界 | `b` | 整個專案 | `.scratch/` 暫存檔進版本控制、寫死真實的本機使用者路徑、文件內部連結失效、`AGENTS.md` 過長、`project.yaml` 格式錯誤 |
-| 3 獨立盲審與證據 | `c` | 交付文件與 PM 報告 | 沒有獨立盲審、自己審自己、沒有證據對照、沒有說明缺口、空口宣稱完成；PM 網頁報告另外擋缺圖 |
+| 3 獨立盲審與證據 | `c` | 交付文件與 PM 報告 | 沒有獨立盲審、自己審自己、沒有證據對照、沒有說明缺口、沒有四項結案數字或商業回推鏈；PM 報告另外擋缺少「資深產品經理會多看的一點」，網頁報告擋缺圖 |
 | 4 每週防腐化稽核 | 無 | 檢查紀錄 | 不擋交付，只列出該修剪的檢查與該升級成硬閘門的重複錯誤 |
 
 ## pm_gate.py
@@ -72,9 +72,17 @@ python3 pm-gate/bin/pm_gate.py --repo . --config project.yaml --gate all --log-j
 | P2 | 風險分級，五選一 | `風險分級` `Risk tier` |
 | P2 | 決策者核准（核准人加日期） | `決策者核准` `Approved by` |
 | P3 內部 | 至少一個連到專案內依據文件的連結 | `[術語表](GLOSSARY.md)` |
-| P3 外部 | 業界基準、替代方案比較或事前驗屍、資料來源 | `外部基準` `External benchmark` |
+| P3 | 未知風險，至少一項。沒有時寫「無」並附原因 | `未知風險` `Unknowns` |
+| P3，後三類 | 事前驗屍，四個角色各有內容：`一線反對者`、`極端例外`、`現況衝突`、`商業護欄` | `事前驗屍` `Pre-mortem` |
+| P3，後三類 | 前三大未知，至少三項，每項有 `案例`、`不處理會怎樣`、`選項`、`建議` | `前三大未知` `Top three unknowns` |
+| P3 外部，後三類 | 至少兩個外部做法，每個寫在自己的一行或表格列並附來源（網址，或 `來源：` 加出處） | `外部對標` `外部基準` `External benchmark` |
+| P3 外部，後三類 | 一個換賽道替代方案 | `換賽道替代方案` `Pivot` |
 
-五類產品風險各由誰放行，見 [工作流程](docs/workflow.md#五類產品風險由誰放行)。後三類缺少決策者核准或外部基準段落時，閘門 1 不通過。前兩類的規格標明 `變更核心範圍：是` 時，也需要決策者核准。
+五類產品風險各由誰放行，見 [工作流程](docs/workflow.md#五類產品風險由誰放行)。後三類缺少決策者核准，或缺少上表標明「後三類」的任一項時，閘門 1 不通過。前兩類的規格標明 `變更核心範圍：是` 時，也需要決策者核准。
+
+標籤後面沒有內容時算缺少，不會把下一個欄位當成它的內容。
+
+P3 的依據還沒查證時不通過：標題或標籤含 `P3`、`背景知識`、`依據`、`外部對標` 的段落出現「未查證」「待查證」「待確認」，閘門 1 以 `GATE-A-P3-UNVERIFIED` 失敗，並指出行號。未知風險、前三大未知與事前驗屍的段落可以使用這些詞。檢查只比對文字，寫「沒有未查證的項目」也會被擋。
 
 三角失效：閘門 1 把規格引用的依據文件算成雜湊 `p3_hash` 存進鎖定檔。依據文件之後有變動，閘門 1 以 `GATE-A-TRIANGLE-INVALIDATED` 失敗，表示 P1 與 P2 必須重新確認。用 `gates.spec_globs` 時，鎖定檔是規格旁的 `<規格檔名>.p3lock.json`，需要提交進版本控制。
 
@@ -88,8 +96,15 @@ python3 pm-gate/bin/pm_gate.py --repo . --config project.yaml --gate all --log-j
 | 獨立盲審者識別，必須與建置者不同 | `獨立盲審者` `審查者` `Reviewed by`，或 `<meta name="reviewer">` |
 | 證據對照，至少一筆 | 標題或表頭含 `證據` `Evidence` |
 | 缺口說明，沒有缺口也要寫 | `缺口：無` `Gaps: none` |
+| 看不懂次數，0 或正整數 | `看不懂次數` `Confusion count` |
+| 親自抓漏次數，0 或正整數 | `親自抓漏次數` `User-caught count` |
+| 介入回合數，0 或正整數 | `介入回合數` `Intervention rounds` |
+| 沒講清楚的卡點數，0 或正整數 | `沒講清楚的卡點數` `Unclear points` |
+| 商業回推鏈 | `商業回推鏈` `Business chain` |
 
-`gates.pm_report_globs` 比對到的 HTML 報告還要有內嵌 SVG 圖。`gates.delivery_globs` 比對到的檔案只檢查盲審與證據。兩者都沒列到的檔案不檢查。
+最後五項是結案紀錄，只要求交付文件，以及代替交付文件的 PR 說明與審查。
+
+`gates.pm_report_globs` 比對到的報告不要求結案紀錄，但要有一句 `資深產品經理會多看的一點`（`Senior PM note`）。HTML 報告還要有內嵌 SVG 圖。`gates.pm_report_globs` 與 `gates.delivery_globs` 都沒列到的檔案不檢查。
 
 PM 報告的文字是否白話好懂，由獨立盲審者判斷，閘門不用固定的禁用詞清單檢查。
 
@@ -175,13 +190,13 @@ gates:
 
 都沒有時以 `GATE-A-MISSING-SPEC` 失敗。
 
-`require_pr_review` 先檢查本次變更的交付檔與報告。沒有這類檔案時，改為檢查 PR 說明、留言與審查：
+`require_pr_review` 先檢查本次變更的交付檔與報告。只有報告、沒有交付檔時，PR 說明仍要寫結案紀錄。兩者都沒有時，改為檢查 PR 說明、留言與審查：
 
 | 情況 | 結果 |
 | --- | --- |
 | 只有建置者 | `GATE-C-NO-BLIND-REVIEW` |
 | 盲審者與建置者相同 | `GATE-C-SELF-REVIEW` |
-| 另一個模型或人員在審查中寫明 `獨立盲審者：識別`，並有證據與缺口說明 | 通過 |
+| 另一個模型或人員在審查中寫明 `獨立盲審者：識別`，並有證據、缺口說明與結案紀錄 | 通過 |
 
 空白的範本欄位與 HTML 註解不算內容。閘門只比對文字上的識別，不驗證留言者的真實身分。
 
@@ -248,6 +263,26 @@ python3 pm-gate/bin/weekly_audit.py --input .pm-gate/log.jsonl --json
 | `risk_tier`、`escalated` | 風險分級，以及這次是否打斷了決策者 |
 | `error_class` | 錯誤類別的簡短名稱，用來找出重複發生的錯誤 |
 
+閘門 3 另外替每份交付寫一筆 `"event": "delivery"` 的紀錄，供每週加總：
+
+| 欄位 | 說明 |
+| --- | --- |
+| `delivery` | 交付檔的路徑。檢查 PR 說明時是 GitHub 的 PR 參照，例如 `refs/pull/7/merge`。同一份交付重跑會有多筆，加總時每個值只取最新一筆 |
+| `builder`、`reviewer` | 建置者與獨立盲審者的名稱 |
+| `confusion_count`、`user_caught_count`、`intervention_rounds`、`unclear_points` | 看不懂次數、親自抓漏次數、介入回合數、沒講清楚的卡點數。沒填時是 `null`，不是 0 |
+
+## 檢查編號
+
+檢查編號共 28 個，總數只能持平或減少。v4.2 新增五個：`GATE-A-P3-UNVERIFIED`、`GATE-A-P3-NO-UNKNOWNS`、`GATE-A-P3-PREMORTEM-INCOMPLETE`、`GATE-C-CLOSING-INCOMPLETE`、`GATE-C-NO-SENIOR-NOTE`。同時合併或刪除下列五個：
+
+| 取消的編號 | 去處 |
+| --- | --- |
+| `GATE-A-P3-NO-EXTERNAL` | 併入 `GATE-A-P3-EXTERNAL-INCOMPLETE` |
+| `GATE-A-MISSING-BASIS` | 併入 `GATE-A-P3-NO-INTERNAL-BASIS` |
+| `GATE-C-UNBACKED-CLAIM` | 併入 `GATE-C-NO-EVIDENCE`，兩者一定同時發生 |
+| `HANDOFF-MISSING` | 併入 `HANDOFF-INCOMPLETE` |
+| `GATE-C-MISSING-REPORT` | 刪除。閘門只檢查找得到的檔案，這個編號從來不會出現 |
+
 ## 建立新專案
 
 ```
@@ -293,7 +328,7 @@ python3 pm-gate/bin/init_project.py --target ../my-app --project my-app --pm-cor
 
 ### 升級到 v4.2
 
-既有專案要改下列四處，並放在同一個 PR：
+既有專案要改下列各處，並放在同一個 PR：
 
 | 要改的地方 | 怎麼改 | 沒改的結果 |
 | --- | --- | --- |
@@ -301,6 +336,7 @@ python3 pm-gate/bin/init_project.py --target ../my-app --project my-app --pm-cor
 | 交接白板流程檔 `.github/workflows/pm-handoff-gate.yml` 的全部內容 | 用 `pm-gate/ci/handoff-workflow-template.yml` 整份取代。專案改過 `BOARD_TIMEZONE` 時，取代後再改回來 | 留言時間只有日期，分鐘比對不會作用，也不會顯示錯誤 |
 | `.github/ISSUE_TEMPLATE/` 內的議題範本 | 把狀態行的 `YYYY-MM-DD` 改成 `YYYY-MM-DD HH:MM` | 新議題的白板只有日期，同一天稍晚的留言不算過期 |
 | `project.yaml` 的 `skills` 設定 | 刪除整段 `skills` | PR 檢查以 `CFG-REMOVED-SKILLS` 失敗 |
+| `.github/PULL_REQUEST_TEMPLATE.md`，以及專案自己的規格、交付與報告範本 | 補上「閘門 1 認得的欄位」與「閘門 3 認得的欄位」新增的欄位，可照 `starter-template/` 的範本 | 新的規格、交付或報告缺少欄位，檢查不通過。沒有修改的舊檔不受影響 |
 
 沒有使用交接白板流程的專案，略過該流程檔的兩項修改。
 

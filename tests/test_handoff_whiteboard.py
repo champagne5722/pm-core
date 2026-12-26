@@ -79,7 +79,7 @@ class TestFourLineWhiteboard(HandoffCase):
 
     def test_empty_and_missing_files(self):
         self.assertEqual(ids(self.check("")), {"HANDOFF-BAD-STATUS", "HANDOFF-INCOMPLETE"})
-        self.assertEqual(ids(pm_gate.check_handoff(self.path.with_name("nope.md"))), {"HANDOFF-MISSING"})
+        self.assertEqual(ids(pm_gate.check_handoff(self.path.with_name("nope.md"))), {"HANDOFF-INCOMPLETE"})
 
     def test_check_never_depends_on_labels(self):
         # Tracker labels anywhere in the export change nothing: only the four lines count.
@@ -194,14 +194,14 @@ class TestHandoffCli(HandoffCase):
 
     def test_gate_handoff_without_file_fails_cleanly(self):
         code, out = run_gate("--repo", self.path.parent, "--gate", "handoff")
-        self.assertEqual((code, ids(out["handoff"])), (1, {"HANDOFF-MISSING"}))
+        self.assertEqual((code, ids(out["handoff"])), (1, {"HANDOFF-INCOMPLETE"}))
 
     def test_handoff_results_are_logged_for_the_weekly_audit(self):
         self.path.write_text(board(), encoding="utf-8")
         log = self.path.parent / "log.jsonl"
         run_gate("--repo", self.path.parent, "--gate", "handoff", "--handoff", self.path, "--latest-comment-date", "2026-12-25", "--log-jsonl", log)
         rows = {r["check_id"]: r["result"] for r in map(json.loads, log.read_text(encoding="utf-8").splitlines())}
-        self.assertEqual(rows, {"HANDOFF-MISSING": "pass", "HANDOFF-BAD-STATUS": "pass", "HANDOFF-INCOMPLETE": "pass", "HANDOFF-STALE": "catch"})
+        self.assertEqual(rows, {"HANDOFF-BAD-STATUS": "pass", "HANDOFF-INCOMPLETE": "pass", "HANDOFF-STALE": "catch"})
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from helpers import ROOT, run_cli, run_gate
+from helpers import ROOT, ids, run_cli, run_gate
 
 import pm_gate
 
@@ -51,6 +51,29 @@ class TestInitProject(InitCase):
             self.assertEqual(pm_gate.check_ci_workflow_safety(text), [])
         code, out = run_gate("--repo", self.target, "--gate", "all")
         self.assertEqual((code, out["ok"], out["project"]), (0, True, "my-app"), out)
+
+    def template(self, folder):
+        text = (self.target / f"docs/{folder}/README.md").read_text(encoding="utf-8")
+        return re.search(r"```markdown\n([\s\S]*?)```", text).group(1)
+
+    def test_filled_spec_and_delivery_templates_pass_the_first_time(self):
+        self.init()
+        spec, delivery = self.template("specs"), self.template("deliveries")
+        (self.target / "docs/deliveries/d.md").write_text(delivery, encoding="utf-8")
+        self.assertEqual(ids(run_gate("--repo", self.target, "--gate", "3")[1]["gate_c"]), {"GATE-C-CLOSING-INCOMPLETE"}, "numbers must be filled in")
+        delivery = re.sub(r"(次數|回合數|卡點數)：.*", r"\1：0", delivery)
+        (self.target / "docs/deliveries/d.md").write_text(delivery, encoding="utf-8")
+        spec = spec.replace("(相對路徑)", "(../../AGENTS.md)").replace("YYYY-MM-DD", "2026-12-20")
+        self.assertIn("## 高風險", spec)
+        low = spec.split("## 高風險", 1)[0]
+        for tier, text in (("feasibility", low), ("value", spec), ("value", low)):
+            (self.target / "docs/specs/s.md").write_text(text.replace("風險分級：feasibility", f"風險分級：{tier}"), encoding="utf-8")
+            code, out = run_gate("--repo", self.target, "--gate", "all")
+            if (tier, text) == ("value", low):
+                self.assertEqual(ids(out["gate_a"]), {"GATE-A-P3-PREMORTEM-INCOMPLETE", "GATE-A-P3-EXTERNAL-INCOMPLETE"})
+            else:
+                self.assertEqual((code, out["gate_a"], out["gate_c"]), (0, [], []), tier)
+        self.assertIn("資深產品經理會多看的一點", (self.target / "docs/reports/README.md").read_text(encoding="utf-8"))
 
     def test_existing_files_are_refused_without_force(self):
         self.target.mkdir()

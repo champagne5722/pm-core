@@ -34,16 +34,39 @@ def run_gate(*args, cwd=None):
         raise AssertionError(f"pm_gate.py did not print JSON: {proc.stdout!r} {proc.stderr!r}")
 
 
-EXTERNAL_SECTION = """
-## 外部基準
-- 業界基準：同業訂閱產品的月流失率中位數約 5%（來源：https://example.com/benchmark-2026）。
-- 替代方案比較：維持現狀、只發提醒信、提供年繳折扣，三者的成本與預期留存差異已列表。
-- 事前驗屍：假設上線半年後失敗，最可能原因是折扣吸引到本來就不會流失的客戶。
+EXTERNAL_ONLY = """
+## 外部對標
+- 同業甲：回訪客戶免填地址，完成率 90%（來源：https://example.com/a-2026）
+- 同業乙：結帳頁只留一個按鈕（來源：2026 產業調查報告第 12 頁）
+- 換賽道替代方案：不改結帳頁，改成每月自動出貨的訂閱制
 """
+PREMORTEM_SECTION = """
+## 事前驗屍
+- 一線反對者：客服覺得多一種折扣就多一種客訴
+- 極端例外：同一位客戶在兩台裝置同時結帳
+- 現況衝突：現有會員折扣已經占用同一個欄位
+- 商業護欄：折扣超過毛利時沒有人會發現
+"""
+TOP_THREE_SECTION = """
+## 前三大未知
+
+| 未知 | 案例 | 不處理會怎樣 | 選項與建議 |
+| --- | --- | --- | --- |
+| 折扣疊加 | 王小姐同時用兩張折價券 | 每單少收 200 元 | A 禁止疊加，B 設上限；建議 A |
+| 重複結帳 | 陳先生按了兩次付款 | 每週約 5 筆退款 | A 鎖按鈕，B 事後退款；建議 A |
+| 缺貨 | 林小姐付款後才知道缺貨 | 客訴率上升 | A 先扣庫存，B 事後通知；建議 A |
+"""
+# Everything an escalation tier must add on top of an ordinary spec.
+EXTERNAL_SECTION = EXTERNAL_ONLY + PREMORTEM_SECTION + TOP_THREE_SECTION
+
+NUMBERS = "- 看不懂次數：1\n- 親自抓漏次數：0\n- 介入回合數：2 回合\n- 沒講清楚的卡點數：0\n"
+CHAIN = "- 商業回推鏈：營收來自回訪客戶，回訪客戶卡在結帳步驟，所以先減步驟\n"
+CLOSING = "\n## 結案紀錄\n\n" + NUMBERS + CHAIN
 
 
 def spec_text(tier="feasibility", approval="", external="", basis="[術語表](GLOSSARY.md)",
-              success="結帳完成率 >= 92%，量測區間 28 天", guardrail="客訴率 < 1%", boundary="不處理退款流程；連續 2 週未達 85% 即停損"):
+              success="結帳完成率 >= 92%，量測區間 28 天", guardrail="客訴率 < 1%", boundary="不處理退款流程；連續 2 週未達 85% 即停損",
+              unknowns="回訪客戶是否會同時使用兩張折價券"):
     """A spec that passes Gate 1 for a low-risk tier; arguments knock out one requirement at a time."""
     lines = [
         "# 規格：結帳流程調整",
@@ -60,6 +83,8 @@ def spec_text(tier="feasibility", approval="", external="", basis="[術語表](G
         "",
         "## P3 背景知識",
         f"- 內部依據：{basis}" if basis else "- 內部依據：口頭討論",
+        "",
+        f"## 未知風險\n- {unknowns}" if unknowns else "",
         external,
     ]
     return "\n".join(lines) + "\n"

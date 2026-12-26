@@ -1,13 +1,15 @@
 """CLI contract (backward-compatible aliases, end-to-end CI command, event log) and core guardrails."""
 import json
+import os
 import re
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from helpers import BIN, EXTERNAL_SECTION, REAL_HOME, ROOT, ids, init_repo, make_spec, run_cli, run_gate, spec_text
+from helpers import BIN, CLOSING, EXTERNAL_SECTION, REAL_HOME, ROOT, ids, init_repo, make_spec, run_cli, run_gate, spec_text
 
 import pm_gate
 import weekly_audit
@@ -15,7 +17,7 @@ import weekly_audit
 TEMPLATE = ROOT / "pm-gate" / "ci" / "caller-workflow-template.yml"
 GOOD_DELIVERY = (
     "# 交付報告\n\n- 建置者：model-alpha-1\n- 獨立盲審者：model-beta-2\n\n"
-    "## 證據對照\n\n| 完成聲明 | 證據 | 缺口 |\n| --- | --- | --- |\n| 步驟減為 3 步 | 測試紀錄第 12 筆 | 無 |\n"
+    "## 證據對照\n\n| 完成聲明 | 證據 | 缺口 |\n| --- | --- | --- |\n| 步驟減為 3 步 | 測試紀錄第 12 筆 | 無 |\n" + CLOSING
 )
 
 
@@ -104,7 +106,7 @@ class TestEndToEndCiCommand(CliCase):
         proc = subprocess.run(cmd, cwd=self.repo, capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 1)
         found = ids(json.loads(proc.stdout)["gate_c"])
-        self.assertLessEqual({"GATE-C-NO-DIAGRAM", "GATE-C-NO-BLIND-REVIEW", "GATE-C-NO-EVIDENCE", "GATE-C-UNBACKED-CLAIM"}, found)
+        self.assertLessEqual({"GATE-C-NO-DIAGRAM", "GATE-C-NO-BLIND-REVIEW", "GATE-C-NO-EVIDENCE", "GATE-C-NO-SENIOR-NOTE"}, found)
 
 
 class TestEventLog(CliCase):
@@ -125,11 +127,26 @@ class TestEventLog(CliCase):
         spec_rows = [r for r in rows if r.get("event") == "spec"]
         self.assertEqual([(r["risk_tier"], r["escalated"]) for r in spec_rows], [("value", True)])
 
+        self.assertEqual([{k: v for k, v in r.items() if k != "ts"} for r in rows if r.get("event") == "delivery"], [
+            {"project": "demo", "gate": "3", "event": "delivery", "delivery": "deliveries/d1.md", "builder": "model-alpha-1", "reviewer": "model-alpha-1",
+             "confusion_count": 1, "user_caught_count": 0, "intervention_rounds": 2, "unclear_points": 0}])
+
         p = run_cli("weekly_audit.py", "--input", log, "--json")
         rep = json.loads(p.stdout)
         self.assertEqual((rep["failure_distribution"]["P1"], rep["failure_distribution"]["report"]), (1, 1))
         self.assertEqual(rep["attention_bill"]["by_tier"]["value"], 1)
         self.assertEqual(rep["check_total"], len(gate_checks))
+
+    def test_pr_text_logs_the_closing_record_with_a_key_per_pr(self):
+        self.write("project.yaml", "project: demo\ngates:\n  require_pr_review: true\n")
+        body = self.write("in/body.md", "- 建置者：Model Alpha 1（主要）\n" + CLOSING.replace("- 介入回合數：2 回合\n", ""))
+        review = self.write("in/review.md", "獨立盲審者：model-beta-2\n")
+        log = self.repo / "out" / "gate.jsonl"
+        with mock.patch.dict(os.environ, {"GITHUB_REF": "refs/pull/7/merge"}):
+            run_gate("--repo", self.repo, "--gate", "3", "--pr-body", body, "--pr-comments", review, "--log-jsonl", log)
+        row = next(r for r in map(json.loads, log.read_text(encoding="utf-8").splitlines()) if r.get("event") == "delivery")
+        self.assertEqual((row["delivery"], row["builder"], row["reviewer"]), ("refs/pull/7/merge", "Model Alpha 1", "model-beta-2"))
+        self.assertEqual((row["confusion_count"], row["intervention_rounds"]), (1, None), "a missing number is null, never zero")
 
     def test_gates_without_inputs_log_nothing(self):
         log = self.repo / "out" / "gate.jsonl"
@@ -273,7 +290,8 @@ class TestZeroLockInAndZeroLeak(unittest.TestCase):
 
     def test_workflow_doc_is_the_only_copy_of_the_rules(self):
         doc = (ROOT / "docs/workflow.md").read_text(encoding="utf-8")
-        for needle in ("P1", "P2", "P3", "三角失效", "外部", *pm_gate.RISK_TIERS, "事前驗屍", "盲審", "每週", "關卡 1", "關卡 2", "關卡 3", "關卡 4"):
+        for needle in ("P1", "P2", "P3", "三角失效", "外部", *pm_gate.RISK_TIERS, "事前驗屍", "一線反對者", "極端例外", "現況衝突", "商業護欄", "前三大未知", "外部對標", "換賽道", "未知風險", "未查證",
+                       "看不懂次數", "親自抓漏次數", "介入回合數", "沒講清楚的卡點數", "商業回推鏈", "資深產品經理會多看的一點", "盲審", "每週", "關卡 1", "關卡 2", "關卡 3", "關卡 4"):
             self.assertIn(needle, doc)
         self.assertFalse(doc.startswith("---"), "a plain document has no tool-specific header")
         for rel in ("README.md", "starter-template/AGENTS.md", "starter-template/README.md", "starter-template/docs/specs/README.md"):

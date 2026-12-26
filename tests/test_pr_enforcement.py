@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from helpers import ROOT, ids, init_repo, run_gate, spec_text
+from helpers import CHAIN, CLOSING, NUMBERS, ROOT, ids, init_repo, run_gate, spec_text
 
 import pm_gate
 
@@ -18,7 +18,7 @@ CONFIG = (
 )
 SPEC = spec_text(basis="[術語表](../../GLOSSARY.md)")
 EVIDENCE = "## 證據對照\n\n| 完成聲明 | 證據 |\n| --- | --- |\n| 步驟減為 3 步 | 測試紀錄第 12 筆 |\n\n"
-BODY = "## 建置\n\n- 建置者：model-alpha-1\n\n" + EVIDENCE + "- 缺口：無\n"
+BODY = "## 建置\n\n- 建置者：model-alpha-1\n\n" + EVIDENCE + "- 缺口：無\n" + CLOSING
 REVIEW = "獨立盲審者：model-beta-2\n"
 PR_TEMPLATE = (ROOT / "starter-template/.github/PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")
 
@@ -135,7 +135,7 @@ class TestRequirePrSpec(PrCase):
         (self.base / "outside.md").write_text(SPEC, encoding="utf-8")
         self.assertEqual(self.found("[規格](../outside.md)"), ({"GATE-A-MISSING-SPEC"}, []))
         for target in ("../outside.md", str(self.base / "outside.md"), "x" * 5000):
-            self.assertEqual(self.found(spec_text(basis=f"[依據]({target})"))[0], {"GATE-A-MISSING-BASIS"}, target[:40])
+            self.assertEqual(self.found(spec_text(basis=f"[依據]({target})"))[0], {"GATE-A-P3-NO-INTERNAL-BASIS"}, target[:40])
         (self.repo / "docs" / "specs").mkdir(parents=True)
         (self.repo / "docs" / "specs" / "link.md").symlink_to(self.base / "outside.md")
         self.assertEqual(self.found("docs/specs/link.md"), ({"GATE-A-MISSING-SPEC"}, []))
@@ -155,7 +155,7 @@ class TestRequirePrReview(PrCase):
         self.assertEqual(self.found(BODY), {"GATE-C-NO-BLIND-REVIEW"})
         self.assertEqual(self.found(BODY, REVIEW), set())
         self.assertEqual(self.found(BODY + "- 獨立盲審者：待補\n", "看過了\n\n" + REVIEW), set())
-        self.assertEqual(self.found("建置者：model-alpha-1", REVIEW + "\n" + EVIDENCE + "缺口：無\n"), set())
+        self.assertEqual(self.found("建置者：model-alpha-1", REVIEW + "\n" + EVIDENCE + "缺口：無\n" + CLOSING), set())
 
     def test_self_review_is_blocked_and_a_later_independent_review_clears_it(self):
         self.assertEqual(self.found(BODY, "獨立盲審者：Model Alpha-1（自審）"), {"GATE-C-SELF-REVIEW"})
@@ -166,7 +166,7 @@ class TestRequirePrReview(PrCase):
             self.assertEqual(self.found(BODY, text), {"GATE-C-NO-BLIND-REVIEW"}, text)
 
     def test_unfilled_pr_template_proves_nothing(self):
-        want = {"GATE-C-NO-BLIND-REVIEW", "GATE-C-NO-EVIDENCE", "GATE-C-NO-GAP-STATEMENT"}
+        want = {"GATE-C-NO-BLIND-REVIEW", "GATE-C-NO-EVIDENCE", "GATE-C-NO-GAP-STATEMENT", "GATE-C-CLOSING-INCOMPLETE"}
         self.assertEqual(self.found(PR_TEMPLATE), want)
         self.assertEqual(self.found(PR_TEMPLATE.replace("\n", "\r\n")), want)
         self.assertEqual(self.found(""), want)
@@ -174,6 +174,11 @@ class TestRequirePrReview(PrCase):
     def test_filled_pr_template_passes_with_a_review(self):
         body = (PR_TEMPLATE.replace("- 建置者：", "- 建置者：model-alpha-1").replace("|  |  |", "| 步驟減為 3 步 | 測試紀錄第 12 筆 |")
                 .replace("- 缺口：\n", "- 缺口：\n  - 跨幣別：還沒測\n"))
+        self.assertEqual(self.found(body, REVIEW), {"GATE-C-CLOSING-INCOMPLETE"})
+        for line in (NUMBERS + CHAIN).splitlines():
+            label = line.split("：")[0]
+            self.assertIn(label + "：\n", body)
+            body = body.replace(label + "：\n", line + "\n")
         self.assertEqual(self.found(body, REVIEW), set())
 
     def test_changed_delivery_file_is_checked_directly(self):
@@ -181,6 +186,12 @@ class TestRequirePrReview(PrCase):
         self.assertEqual(self.found("無", REVIEW, ["docs/deliveries/d.md"]), {"GATE-C-NO-BLIND-REVIEW"})
         self.write("docs/deliveries/d.md", BODY + REVIEW)
         self.assertEqual(self.found("無", None, ["docs/deliveries/d.md"]), set())
+
+    def test_a_report_alone_does_not_skip_the_closing_record(self):
+        self.write("docs/reports/r.html", "<p>建置者：model-alpha-1</p><p>獨立盲審者：model-beta-2</p><p>資深產品經理會多看的一點：折扣用完後的回訪率</p>"
+                   "<h2>證據</h2><ul><li>28 筆樣本訂單逐筆比對</li></ul><p>缺口：無</p><svg></svg>")
+        self.assertEqual(self.found("無", None, ["docs/reports/r.html"]), {"GATE-C-CLOSING-INCOMPLETE"})
+        self.assertEqual(self.found(CLOSING, None, ["docs/reports/r.html"]), set())
 
     def test_off_by_default_or_without_a_body(self):
         self.assertEqual(self.gate("3", ["src/app.py"])[0], 0)
@@ -306,8 +317,14 @@ class TestWorkflowTemplates(unittest.TestCase):
 
 
 class TestRegistryDoesNotGrow(unittest.TestCase):
-    def test_still_28_checks(self):
-        self.assertEqual(len(pm_gate.CHECKS), 28)
+    def test_at_most_28_checks_and_readme_names_the_merged_ones(self):
+        self.assertLessEqual(len(pm_gate.CHECKS), 28)
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        for gone, kept in (("GATE-A-P3-NO-EXTERNAL", "GATE-A-P3-EXTERNAL-INCOMPLETE"), ("GATE-A-MISSING-BASIS", "GATE-A-P3-NO-INTERNAL-BASIS"),
+                           ("GATE-C-UNBACKED-CLAIM", "GATE-C-NO-EVIDENCE"), ("HANDOFF-MISSING", "HANDOFF-INCOMPLETE"), ("GATE-C-MISSING-REPORT", "")):
+            self.assertNotIn(gone, pm_gate.CHECKS)
+            row = next((l for l in readme.splitlines() if l.startswith(f"| `{gone}`")), "")
+            self.assertIn(kept or "刪除", row, gone)
 
 
 if __name__ == "__main__":

@@ -4,12 +4,14 @@
 Gate 1 (alias a): Three Ps input completeness of a spec.
     P1 measurable success metric + guardrail metric + out-of-scope / stop-loss boundary.
     P2 restated goal + one of five product risk tiers; escalation tiers need decision-maker approval.
-    P3 internal basis links exist + Triangle Invalidation (hash lock, or a basis updated after the spec's
-    verification date); external benchmark for escalation tiers.
+    P3 internal basis links exist, nothing in it is still unverified + Triangle Invalidation (hash lock, or a basis
+    updated after the spec's verification date); a list of unknown risks. Escalation tiers also need a pre-mortem,
+    the top three unknowns, two sourced outside practices and one pivot alternative.
 Gate 2 (alias b): project hygiene. Tracked .scratch/, real local user paths, broken markdown links
     (installed skills are skipped), AGENTS.md line limit (default 150), strict project.yaml schema.
 Gate 3 (alias c): delivery artifacts. Independent cross-model blind review attestation, evidence and gap
-    reconciliation; PM reports additionally need an inline diagram. Plain wording is judged by the blind reviewer.
+    reconciliation, four closing numbers and the business chain; PM reports need the senior PM note, and an
+    inline diagram when they are HTML. Plain wording is judged by the blind reviewer.
 Handoff (optional, --handoff): four-line whiteboard at the top of a ticket or handoff note, plus a staleness
     check against the newest comment date. Reads text only; never depends on tracker labels.
 PR layer (optional, --diff-files / --pr-body / --pr-comments): only changed specs and deliveries are checked, and
@@ -48,23 +50,23 @@ CHECKS: dict[str, tuple[str, str]] = {
     "GATE-A-P2-NO-RISK-TIER": ("1", "P2"),
     "GATE-A-P2-NO-DECISION-APPROVAL": ("1", "P2"),
     "GATE-A-P3-NO-INTERNAL-BASIS": ("1", "P3-internal"),
-    "GATE-A-MISSING-BASIS": ("1", "P3-internal"),
+    "GATE-A-P3-UNVERIFIED": ("1", "P3-internal"),
+    "GATE-A-P3-NO-UNKNOWNS": ("1", "P3-internal"),
+    "GATE-A-P3-PREMORTEM-INCOMPLETE": ("1", "P3-internal"),
     "GATE-A-TRIANGLE-INVALIDATED": ("1", "P3-internal"),
-    "GATE-A-P3-NO-EXTERNAL": ("1", "P3-external"),
     "GATE-A-P3-EXTERNAL-INCOMPLETE": ("1", "P3-external"),
     "GATE-B-SCRATCH-TRACKED": ("2", "other"),
     "GATE-B-LOCAL-PATH": ("2", "other"),
     "GATE-B-BROKEN-LINK": ("2", "other"),
     "GATE-B-AGENTS-MD-TOO-LONG": ("2", "other"),
     "GATE-B-CONFIG-SCHEMA": ("2", "other"),
-    "GATE-C-MISSING-REPORT": ("3", "report"),
     "GATE-C-NO-BLIND-REVIEW": ("3", "report"),
     "GATE-C-SELF-REVIEW": ("3", "report"),
     "GATE-C-NO-EVIDENCE": ("3", "report"),
     "GATE-C-NO-GAP-STATEMENT": ("3", "report"),
-    "GATE-C-UNBACKED-CLAIM": ("3", "report"),
+    "GATE-C-CLOSING-INCOMPLETE": ("3", "report"),
     "GATE-C-NO-DIAGRAM": ("3", "report"),
-    "HANDOFF-MISSING": ("handoff", "other"),
+    "GATE-C-NO-SENIOR-NOTE": ("3", "report"),
     "HANDOFF-BAD-STATUS": ("handoff", "other"),
     "HANDOFF-INCOMPLETE": ("handoff", "other"),
     "HANDOFF-STALE": ("handoff", "other"),
@@ -102,7 +104,7 @@ DATE_RE = re.compile(r"\b20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}\b")
 
 # Field labels. Matching is by label only, so any authoring tool or template can satisfy the gates.
 L_SUCCESS = r"成功的?定義|成功指標|主要指標|success metric|primary metric|definition of success"
-L_GUARDRAIL = r"反指標|護欄指標|護欄|guardrail|counter[- ]?metric"
+L_GUARDRAIL = r"反指標|護欄指標|(?<!商業)護欄|(?<!business )guardrail|counter[- ]?metric"
 L_BOUNDARY = r"不做範圍|不做的事|範圍外|停損|out[- ]of[- ]scope|non[- ]goals?|stop[- ]loss"
 L_GOAL = r"目標重述|重述目標|restated goal|goal restatement|problem statement"
 L_TIER = r"風險分級|風險等級|風險層級|risk[ _-]?tier"
@@ -113,9 +115,35 @@ L_EXTERNAL = r"外部基準|外部對標|外部背景|外部知識|external benc
 L_BUILDER = r"建置者|製作者|執行者|產出者|builder|built[- ]by|author[- ]model"
 L_REVIEWER = r"盲審者|審查者|獨立審查|獨立盲審|reviewer|reviewed[- ]by|blind[- ]review"
 L_EVIDENCE = r"證據|佐證|驗證結果|evidence|verification"
-EXT_BENCHMARK_RE = re.compile(r"業界|產業|同業|市場|industry|benchmark", re.I)
-EXT_ALTERNATIVE_RE = re.compile(r"替代|競品|比較|alternative|comparison|pre-?mortem|事前驗屍|未知", re.I)
-EXT_SOURCE_RE = re.compile(r"https?://|來源|出處|source", re.I)
+L_UNKNOWNS = r"(?<!三大)(?<!3大)(?<!3 大)未知(?:的)?(?:風險|清單|事項|未知)|(?<!three )(?<!top 3 )unknowns?\b"
+L_P3 = r"P3|背景知識|依據|\bbasis\b|" + L_EXTERNAL
+L_PREMORTEM = r"事前驗屍|pre-?mortem"
+L_TOP_THREE = r"[前三3]\s*大(?:的)?(?:未知|情境)|top[- ](?:three|3)"
+L_PIVOT = r"(?<!不)換(?:個)?賽道|\bpivot\b"
+L_CHAIN = r"商業回推鏈?|business chain"
+L_SENIOR_NOTE = r"資深(?:產品經理|\s*PM)會?多看(?:的?一點)?|senior PM note"
+PREMORTEM_ROLES = (
+    ("一線反對者", r"一線(?:的)?反對|反對者|第一線|front[- ]?line|objector"),
+    ("極端例外", r"極端(?:的)?(?:例外|情境|案例|狀況)|例外(?:情境|狀況)|edge[- ]case"),
+    ("現況衝突", r"現況(?:的)?衝突|衝突|conflict"),
+    ("商業護欄", r"商業(?:護欄|風險|底線)|護欄|business (?:guardrail|risk)|guardrail"),
+)
+TOP_THREE_PARTS = (
+    ("案例", r"案例|\bcase\b"),
+    ("不處理會怎樣", r"不處理(?:會怎樣|會|的後果)?|後果|if ignored|consequence"),
+    ("選項", r"選項|\boptions?\b"),
+    ("建議", r"建議|recommend(?:ation|ed)?"),
+)
+CLOSING_NUMBERS = (  # (key in the event log, human name, label)
+    ("confusion_count", "看不懂次數", r"看不懂(?:的)?次數|confusion count"),
+    ("user_caught_count", "親自抓漏次數", r"抓漏(?:的)?次數|user[- ]caught count"),
+    ("intervention_rounds", "介入回合數", r"介入(?:的)?回合數?|intervention rounds"),
+    ("unclear_points", "沒講清楚的卡點數", r"卡點數|unclear points"),
+)
+UNVERIFIED_RE = re.compile(r"未查證|待查證|待確認|unverified|to be confirmed", re.I)
+# "無" on its own is not an answer to "which risks are unknown"; what remains after this prefix is the reason.
+NO_UNKNOWNS_RE = re.compile(r"^\W*(?:目前|暫時)?(?:無|沒有|none\b|n/?a\b)(?:任何|已知|未知|的|風險)*\W*(?:原因|理由|因為|reason|because)?\W*", re.I)
+SOURCE_RE = re.compile(r"https?://\w|(?:來源|出處|\bsource)[^:：\n]{0,8}[:：]\s*(?!無|沒有|未|待|none|n/?a|tbd|todo)\w", re.I)
 GAP_RE = re.compile(r"缺口|未驗證|尚未驗證|未完成|未涵蓋|\bgaps?\b|unverified|not verified", re.I)
 CLAIM_RE = re.compile(r"全部完成|全部通過|全數通過|都沒問題|一切正常|沒有問題|all good|all done|all passed|\bLGTM\b|100\s*%\s*完成", re.I)
 YES_RE = re.compile(r"^\W*(是|yes|true|y)\b", re.I)
@@ -295,6 +323,8 @@ def field(text: str, label: str, mode: str = "any") -> str | None:
             rest = m.group(1).strip().strip("*|").strip()
             if rest:
                 return rest
+            if _empty_row(line):
+                continue
             body = []
             for nxt in lines[i + 1:]:
                 if not nxt.strip() or HEADING_RE.match(nxt.strip()):
@@ -320,6 +350,74 @@ def field(text: str, label: str, mode: str = "any") -> str | None:
 
 def _blank(content: str | None) -> bool:
     return content is None or bool(PLACEHOLDER_RE.match(content))
+
+
+def _empty_row(line: str) -> bool:
+    """For a line whose label has no value: True when it is a table row, so the lines below belong to other fields."""
+    return line.lstrip().startswith("|") and line.count("|") >= 3
+
+
+def _labelled(text: str, label: str) -> dict[int, str]:
+    """Every line that belongs to a label, by line index: the labelled line's own value, its nested lines, or its section."""
+    rx = re.compile(r"^[\s>|*\-+\d.#]*[^:：|\n]{0,16}?(?:" + label + r")([^:：|\n]*)(?:[:：|](.*))?$", re.I)
+    lines = text.splitlines()
+    picked: dict[int, str] = {}
+    for i, line in enumerate(lines):
+        m = rx.match(line)
+        if not m:
+            continue
+        heading = HEADING_RE.match(line.strip())
+        value = (m.group(1) if m.group(2) is None else m.group(2)).strip("*| \t")
+        picked.setdefault(i, "" if heading else value)
+        open_ended = not (m.group(2) or "").strip("*| \t") and not _empty_row(line)  # its list follows below
+        indent, bulleted = len(line) - len(line.lstrip()), bool(re.match(r"\s*[-*+]\s", line))
+        started = False
+        for j, nxt in enumerate(lines[i + 1:], i + 1):
+            h = HEADING_RE.match(nxt.strip())
+            if h and not (heading and len(h.group(1)) > len(heading.group(1))):
+                break
+            if not heading:
+                if not nxt.strip():
+                    if open_ended and not started:
+                        continue
+                    break
+                nested = len(nxt) - len(nxt.lstrip()) > indent
+                if not nested and not (open_ended and not bulleted):
+                    break
+            started = True
+            picked.setdefault(j, nxt)
+    return picked
+
+
+def _filled(lines: Any) -> bool:
+    """True when at least one line says something, not just a placeholder or a stray word."""
+    return any(not _blank(l) and len(re.sub(r"\W", "", l)) >= 4 for l in lines)
+
+
+def _entries(lines: Any) -> list[list[str]]:
+    """Each line or table row as 'label：value' parts. Table cells take their label from the header and the first column."""
+    lines, out, header = list(lines), [], []
+    is_rule = lambda l: bool(re.fullmatch(r"[\s|:\-]+", l)) and "-" in l and "|" in l
+    for i, line in enumerate(lines):
+        if not line.lstrip().startswith("|"):
+            header = []
+            out.append([part for part in re.split("[；;。]", line) if part.strip()])
+        elif i + 1 < len(lines) and is_rule(lines[i + 1]):
+            header = [c.strip() for c in line.strip().strip("|").split("|")]
+        elif not is_rule(line):
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            pairs = [(cells[0], " ".join(cells[1:])), *zip(header[1:], cells[1:])]
+            out.append([f"{name}：{value}" for name, value in pairs if not _blank(value)])
+    return [e for e in out if e]
+
+
+def _states(parts: list[str], i: int, label: str) -> bool:
+    """True when part i carries the label with a value, on the same line or, for a bare label, in the next part."""
+    m = (re.match(r"^(?:[^:：]{0,30}[:：])?[^:：]{0,16}?(?:" + label + r")[^:：]{0,16}[:：](.*)$", parts[i], re.I)
+         or re.match(r"^(?:[^:：]{0,30}[:：])?[\W\d_]*(?:" + label + r")([^:：]*)$", parts[i], re.I))
+    if not m:
+        return False
+    return not _blank(m.group(1)) or (not m.group(1).strip("* \t") and i + 1 < len(parts) and not _blank(parts[i + 1]))
 
 
 def _inside(path: Path, repo: Path) -> bool:
@@ -358,34 +456,51 @@ def _latest_date(rx: re.Pattern[str], text: str) -> dt.date | None:
 
 def _internal_basis_links(text: str) -> list[str]:
     """Local link targets on the internal-basis lines: the labelled line, its nested lines, or the labelled section."""
-    label = re.compile(r"^[\s>|*\-+\d.#]*[^:：|\n]{0,16}?(?:" + L_INTERNAL + r")[^:：|\n]*(?:[:：|](.*))?$", re.I)
     lines = text.splitlines()
-    picked: list[str] = []
-    for i, line in enumerate(lines):
-        m = label.match(line)
-        if not m:
-            continue
-        picked.append(line)
-        heading = HEADING_RE.match(line.strip())
-        open_ended = not (m.group(1) or "").strip("*| \t")  # nothing after the label: its list follows below
-        indent, bulleted = len(line) - len(line.lstrip()), bool(re.match(r"\s*[-*+]\s", line))
-        started = False
-        for nxt in lines[i + 1:]:
-            h = HEADING_RE.match(nxt.strip())
-            if h and not (heading and len(h.group(1)) > len(heading.group(1))):
-                break
-            if not heading:
-                if not nxt.strip():
-                    if open_ended and not started:
-                        continue
-                    break
-                nested = len(nxt) - len(nxt.lstrip()) > indent
-                if not nested and not (open_ended and not bulleted):
-                    break
-            started = True
-            picked.append(nxt)
-    targets = MD_LINK_RE.findall("\n".join(picked))
+    targets = MD_LINK_RE.findall("\n".join(lines[i] for i in sorted(_labelled(text, L_INTERNAL))))
     return list(dict.fromkeys(t for t in targets if not URL_SCHEME_RE.match(t)))
+
+
+def _unverified_basis(text: str, name: str) -> list[str]:
+    """P3 lines that still say they are unverified. The lists of unknowns are where open questions belong."""
+    lines = text.splitlines()
+    open_questions = _labelled(text, "|".join((L_UNKNOWNS, L_TOP_THREE, L_PREMORTEM)))
+    return [f"GATE-A-P3-UNVERIFIED: {name} 第 {i + 1} 行的依據還沒查證，查證並附出處後才能開工：{lines[i].strip()[:80]}"
+            for i in sorted(_labelled(text, L_P3)) if i not in open_questions and UNVERIFIED_RE.search(lines[i])]
+
+
+def _escalation_sections(text: str, name: str, tier: str) -> list[str]:
+    """Pre-mortem, top three unknowns, outside comparison and pivot alternative. Only what is written counts."""
+    missing: list[str] = []
+    parts = [part for entry in _entries(_labelled(text, L_PREMORTEM).values()) for part in entry]
+    roles = [human for human, label in PREMORTEM_ROLES if not any(_states(parts, i, label) for i in range(len(parts)))]
+    if roles:
+        missing.append(f"事前驗屍的{'、'.join(roles)}")
+
+    parts = [part for entry in _entries(_labelled(text, L_TOP_THREE).values()) for part in entry]
+    counts, previous = dict.fromkeys((human for human, _ in TOP_THREE_PARTS), 0), set()
+    for i, part in enumerate(parts):
+        said = {human for human, label in TOP_THREE_PARTS if _states(parts, i, label)}
+        if "選項" in said and re.search(r"建議\s*[^\s:：]|recommend", part, re.I):
+            said.add("建議")  # "選項：A 或 B，建議 A" on one line
+        if said:
+            for human in said - previous:  # "選項 A：" directly followed by "選項 B：" is still one unknown
+                counts[human] += 1
+            previous = said
+    missing += [f"前三大未知的{human}（只有 {n} 項，至少 3 項）" for human, n in counts.items() if n < 3]
+    findings = [f"GATE-A-P3-PREMORTEM-INCOMPLETE: {name} 的風險分級是 {tier}，缺少：{'、'.join(missing)}"] if missing else []
+
+    missing = []
+    pivot = _labelled(text, L_PIVOT)
+    entries = _entries(line for i, line in _labelled(text, L_EXTERNAL).items() if i not in pivot)
+    sourced = len({tuple(e) for e in entries if any(SOURCE_RE.search(part) for part in e)})
+    if sourced < 2:
+        missing.append(f"外部對標（附來源的外部做法只有 {sourced} 個，至少 2 個，每個寫在自己的一行並附來源）")
+    if not _filled(pivot.values()):
+        missing.append("換賽道替代方案")
+    if missing:
+        findings.append(f"GATE-A-P3-EXTERNAL-INCOMPLETE: {name} 的風險分級是 {tier}，缺少：{'、'.join(missing)}")
+    return findings
 
 
 def _outdated_basis(text: str, name: str, base: Path, repo: Path) -> list[str]:
@@ -416,7 +531,9 @@ def analyze_spec_text(text: str, name: str, base: Path, repo: Path, lock_path: P
     """Gate 1 rules on spec text. inside_only refuses basis links that leave the repo (used for untrusted PR text)."""
     res: dict[str, Any] = {"spec": name, "findings": [], "risk_tier": None, "escalated": False, "p3_hash": None}
     findings: list[str] = res["findings"]
-    text = text.strip()
+    findings += _unverified_basis(text, name)  # before trimming, so the line numbers match the file
+    original = text.strip()
+    text = _drop_empty_fields(original)  # an empty label must not borrow the next field as its value
 
     # P1 成功的定義
     other_p1 = re.compile(L_GUARDRAIL + "|" + L_BOUNDARY, re.I)
@@ -453,16 +570,16 @@ def analyze_spec_text(text: str, name: str, base: Path, repo: Path, lock_path: P
 
     # P3 內部背景知識：依據連結存在 + 三角失效雜湊
     p3_hasher = hashlib.sha256()
-    internal = [t for t in MD_LINK_RE.findall(text) if not URL_SCHEME_RE.match(t)]
+    internal = [t for t in MD_LINK_RE.findall(original) if not URL_SCHEME_RE.match(t)]
     if not internal:
         findings.append(f"GATE-A-P3-NO-INTERNAL-BASIS: {name} 沒有連到任何專案內的依據文件")
     for target in internal:
         found = _resolve_link(base, repo, target, inside_only)
         if not found:
-            findings.append(f"GATE-A-MISSING-BASIS: {name} 引用的依據文件不存在：{target}")
+            findings.append(f"GATE-A-P3-NO-INTERNAL-BASIS: {name} 引用的依據文件不存在：{target}")
         elif found.is_file():
             p3_hasher.update(found.read_bytes())
-    findings += _outdated_basis(text, name, base, repo)
+    findings += _outdated_basis(original, name, base, repo)
     p3_hash = p3_hasher.hexdigest()[:16]
     res["p3_hash"] = p3_hash
 
@@ -474,18 +591,15 @@ def analyze_spec_text(text: str, name: str, base: Path, repo: Path, lock_path: P
         if prev != p3_hash:
             findings.append(f"GATE-A-TRIANGLE-INVALIDATED: {name} 的依據文件已變動（{prev} -> {p3_hash}），P1 與 P2 必須重新確認後再更新鎖定檔")
     elif lock_path:
-        p12_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+        p12_hash = hashlib.sha256(original.encode("utf-8")).hexdigest()[:16]
         lock_path.write_text(json.dumps({"p12_hash": p12_hash, "p3_hash": p3_hash}, indent=2) + "\n", encoding="utf-8")
 
-    # P3 外部背景知識：需要升級的風險分級必須有外部基準
+    # P3 還不知道的事：每份規格都要列，後三類風險另外要事前驗屍、前三大未知與外部對標
+    unknowns = [l for l in _labelled(text, L_UNKNOWNS).values() if not _blank(l)]
+    if not any(len(re.sub(r"\W", "", NO_UNKNOWNS_RE.sub("", l))) >= (3 if NO_UNKNOWNS_RE.match(l) else 1) for l in unknowns):
+        findings.append(f"GATE-A-P3-NO-UNKNOWNS: {name} 沒有列出未知風險。至少寫一項，真的沒有時寫「無」並附原因")
     if tier in ESCALATION_TIERS:
-        ext = field(text, L_EXTERNAL)
-        if _blank(ext) or len((ext or "").encode("utf-8")) < 40:
-            findings.append(f"GATE-A-P3-NO-EXTERNAL: {name} 的風險分級是 {tier}，必須有外部基準段落（業界基準、替代方案比較或事前驗屍、資料來源）")
-        else:
-            missing = [label for label, rx in (("業界基準", EXT_BENCHMARK_RE), ("替代方案比較或事前驗屍", EXT_ALTERNATIVE_RE), ("資料來源", EXT_SOURCE_RE)) if not rx.search(ext)]
-            if missing:
-                findings.append(f"GATE-A-P3-EXTERNAL-INCOMPLETE: {name} 的外部基準段落缺少：{'、'.join(missing)}")
+        findings += _escalation_sections(text, name, tier)
     return res
 
 
@@ -630,7 +744,7 @@ def _visible_text(path: Path, raw: str) -> str:
 
 
 def _identity(raw: str, visible: str, label: str, meta_names: tuple[str, ...]) -> str:
-    """Normalised builder / reviewer identifier: visible label first, then <meta name=...>."""
+    """Builder / reviewer name: visible label first, then <meta name=...>. Compare names with _norm()."""
     value = field(visible, label, mode="inline") or ""
     if not value:
         for name in meta_names:
@@ -639,7 +753,11 @@ def _identity(raw: str, visible: str, label: str, meta_names: tuple[str, ...]) -
                 value = m.group(1)
                 break
     value = re.sub(r"[（(][^）)]*[）)]", "", value.splitlines()[0] if value else "")
-    return "" if PLACEHOLDER_RE.match(value) else re.sub(r"[\W_]+", "", value.lower())
+    return "" if PLACEHOLDER_RE.match(value) else value.strip("*_`| \t")
+
+
+def _norm(identity: str) -> str:
+    return re.sub(r"[\W_]+", "", identity.lower())
 
 
 def _evidence_items(visible: str) -> int:
@@ -668,40 +786,55 @@ def _evidence_items(visible: str) -> int:
     return len([l for l in rows if len(l.strip()) >= 8])
 
 
-def check_gate_c(report_path: Path, is_pm_report: bool, is_delivery: bool | None = None) -> list[str]:
-    """Gate 3. Delivery artifacts need blind review + evidence; HTML PM reports also need a diagram.
-
-    Files that are neither a declared delivery artifact nor a PM report are never flagged.
-    """
-    if is_delivery is None:
-        is_delivery = is_pm_report
-    if not (is_pm_report or is_delivery):
-        return []
-    name = report_path.name
-    if not report_path.is_file():
-        return [f"GATE-C-MISSING-REPORT: 找不到交付文件 {report_path}"]
-    raw = _read(report_path)
-    visible = _visible_text(report_path, raw)
+def analyze_delivery(path: Path, name: str, is_pm_report: bool, is_delivery: bool) -> tuple[list[str], dict[str, Any]]:
+    """Gate 3 on one file: findings, plus the closing record for the event log."""
+    raw = _read(path)
+    visible = _visible_text(path, raw)
     builder = _identity(raw, visible, L_BUILDER, ("builder", "built-by"))
     reviewer = _identity(raw, visible, L_REVIEWER, ("reviewer", "reviewed-by", "blind-reviewer"))
-    findings = _delivery_findings(name, visible, builder, reviewer, _evidence_items(visible))
-    if is_pm_report and report_path.suffix.lower() in (".html", ".htm") and "<svg" not in raw:
-        findings.append(f"GATE-C-NO-DIAGRAM: {name} 沒有內嵌 SVG 圖")
-    return findings
+    findings = _delivery_findings(path.name, visible, builder, reviewer, _evidence_items(visible))
+    if is_pm_report:
+        if path.suffix.lower() in (".html", ".htm") and "<svg" not in raw:
+            findings.append(f"GATE-C-NO-DIAGRAM: {path.name} 沒有內嵌 SVG 圖")
+        if not _filled(_labelled(_drop_empty_fields(visible), L_SENIOR_NOTE).values()):
+            findings.append(f"GATE-C-NO-SENIOR-NOTE: {path.name} 沒有寫「資深產品經理會多看的一點」")
+    closing, record = _closing(path.name, visible)
+    return findings + (closing if is_delivery else []), {"delivery": name, "builder": builder, "reviewer": reviewer, **record}
+
+
+def check_gate_c(report_path: Path, is_pm_report: bool, is_delivery: bool = False) -> list[str]:
+    """Gate 3. Files that are neither a declared delivery artifact nor a PM report are never flagged."""
+    if not (is_pm_report or is_delivery):
+        return []
+    return analyze_delivery(report_path, report_path.name, is_pm_report, is_delivery)[0]
+
+
+def _closing(name: str, visible: str) -> tuple[list[str], dict[str, int | None]]:
+    """The four closing numbers and the business chain. A missing number is None in the record, never zero."""
+    record: dict[str, int | None] = {}
+    missing = []
+    for key, human, label in CLOSING_NUMBERS:
+        m = re.search(r"^[\s>|*_\-+\d.#]*[^:：|\n]{0,8}?(?:" + label + r")[*_ \t]*(?:[（(][^）)\n]*[）)][*_ \t]*)?(?:[:：|]|\n)[\s*_]*(\d+)(?!\d|[ \t]*[.%％~～\-])",
+                      visible, re.I | re.M)
+        record[key] = int(m.group(1)) if m else None
+        if not m:
+            missing.append(human)
+    if not _filled(_labelled(_drop_empty_fields(visible), L_CHAIN).values()):
+        missing.append("商業回推鏈")
+    return ([f"GATE-C-CLOSING-INCOMPLETE: {name} 缺少或未填：{'、'.join(missing)}（次數寫 0 或正整數，沒有發生就寫 0）"] if missing else []), record
 
 
 def _delivery_findings(name: str, visible: str, builder: str, reviewer: str, items: int) -> list[str]:
     """Blind review, evidence and gap rules shared by delivery files and PR text."""
     findings: list[str] = []
-    if not builder or not reviewer:
+    if not _norm(builder) or not _norm(reviewer):
         findings.append(f"GATE-C-NO-BLIND-REVIEW: {name} 沒有同時寫明建置者與獨立盲審者（各自的模型或人員識別）")
-    elif builder == reviewer:
+    elif _norm(builder) == _norm(reviewer):
         findings.append(f"GATE-C-SELF-REVIEW: {name} 的盲審者與建置者相同，自己審自己不算獨立盲審")
 
     if items < 1:
-        findings.append(f"GATE-C-NO-EVIDENCE: {name} 沒有證據對照段落或表格（每項完成聲明要對到一筆證據）")
-        if CLAIM_RE.search(visible):
-            findings.append(f"GATE-C-UNBACKED-CLAIM: {name} 宣稱完成或全部通過，但沒有附證據")
+        claim = "宣稱完成或全部通過，但" if CLAIM_RE.search(visible) else ""
+        findings.append(f"GATE-C-NO-EVIDENCE: {name} {claim}沒有證據對照段落或表格（每項完成聲明要對到一筆證據）")
     if not GAP_RE.search(visible):
         findings.append(f"GATE-C-NO-GAP-STATEMENT: {name} 沒有說明缺口（沒有缺口也要明寫「缺口：無」）")
     return findings
@@ -716,9 +849,9 @@ def _pr_identities(text: str, label: str) -> list[str]:
         if not m:
             continue
         value = re.sub(r"[（(][^）)]*[）)]", "", m.group(1))
-        ident = re.sub(r"[\W_]+", "", value.lower())
+        ident = _norm(value)
         if ident and not PLACEHOLDER_RE.match(value) and not NOT_APPROVED_RE.search(value) and not VERDICT_RE.match(ident):
-            found.append(ident)
+            found.append(value.strip("*_`| \t"))
     return found
 
 
@@ -753,18 +886,21 @@ def _drop_empty_fields(text: str) -> str:
     return "\n".join(l for l in reversed(kept) if l != EMPTY_TABLE)
 
 
-def check_pr_review(pr_body: str, pr_comments: str = "") -> list[str]:
-    """Gate 3 on the PR itself. The builder writes the body; the reviewer may attest in a review or comment."""
+def check_pr_review(pr_body: str, pr_comments: str = "", closing_only: bool = False) -> tuple[list[str], dict[str, Any]]:
+    """Gate 3 on the PR itself. The builder writes the body; the reviewer may attest in a review or comment.
+
+    closing_only: a changed report already carries the review, so the PR text only has to close the work item.
+    """
     body, comments = _drop_empty_fields(_pr_text(pr_body)), _drop_empty_fields(_pr_text(pr_comments))
     builders = _pr_identities(body, L_BUILDER) or _pr_identities(comments, L_BUILDER)
     reviewers = _pr_identities(body, L_REVIEWER) + _pr_identities(comments, L_REVIEWER)
-    independent = [r for r in reviewers if r not in builders]
-    return _delivery_findings(
-        PR_NAME, body + "\n\n" + comments,
-        builders[0] if builders else "",
-        (independent or reviewers or [""])[0],
-        max(_evidence_items(body), _evidence_items(comments)),
-    )
+    independent = [r for r in reviewers if _norm(r) not in map(_norm, builders)]
+    builder, reviewer = (builders or [""])[0], (independent or reviewers or [""])[0]
+    text = body + "\n\n" + comments
+    findings = [] if closing_only else _delivery_findings(PR_NAME, text, builder, reviewer, max(_evidence_items(body), _evidence_items(comments)))
+    closing, record = _closing(PR_NAME, text)
+    # On GitHub the ref names the PR, so reruns of one PR can be counted once.
+    return findings + closing, {"delivery": os.environ.get("GITHUB_REF") or PR_NAME, "builder": builder, "reviewer": reviewer, **record}
 
 
 # ---------------------------------------------------------------- handoff whiteboard
@@ -831,7 +967,7 @@ def check_handoff(path: Path, latest_comment_date: str = "") -> list[str]:
     A comment newer than the whiteboard makes it stale: to the minute when both sides have HH:MM, else by date.
     """
     if not path.is_file():
-        return [f"HANDOFF-MISSING: 找不到交接白板 {path}"]
+        return [f"HANDOFF-INCOMPLETE: 找不到交接白板 {path}"]
     return check_whiteboard(parse_whiteboard(_read(path)), path.name, latest_comment_date)
 
 
@@ -969,7 +1105,7 @@ def _finish(args: argparse.Namespace, out: dict[str, Any], repo: Path, ok: bool)
 
 
 def _log_events(log_path: str, project: Any, gate: str, findings: list[str], extra: list[dict] | None = None) -> None:
-    """Append one record per check of the executed gate (catch or pass), plus optional spec records."""
+    """Append one record per check of the executed gate (catch or pass), plus optional spec and delivery records."""
     if not log_path:
         return
     ts = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1070,19 +1206,22 @@ def main(argv: list[str] | None = None) -> int:
 
     if gate in ("all", "c"):
         pm_reports = _glob_files(repo, gates.get("pm_report_globs"), changed)
-        deliveries = [p for p in _glob_files(repo, gates.get("delivery_globs"), changed) if p not in pm_reports]
+        deliveries = _glob_files(repo, gates.get("delivery_globs"), changed)
         gate_c: list[str] = []
-        for p in pm_reports:
-            gate_c += check_gate_c(p, is_pm_report=True)
-        for p in deliveries:
-            gate_c += check_gate_c(p, is_pm_report=False, is_delivery=True)
-        review_pr = gates.get("require_pr_review") is True and bool(args.pr_body) and not pm_reports and not deliveries
+        records: list[dict[str, Any]] = []
+        for p in dict.fromkeys(pm_reports + deliveries):
+            found, record = analyze_delivery(p, p.relative_to(repo).as_posix(), p in pm_reports, p in deliveries)
+            gate_c += found
+            records += [record] if p in deliveries else []
+        review_pr = gates.get("require_pr_review") is True and bool(args.pr_body) and not deliveries
         if review_pr:
-            gate_c += check_pr_review(pr_body, _read(Path(args.pr_comments)) if args.pr_comments else "")
+            found, record = check_pr_review(pr_body, _read(Path(args.pr_comments)) if args.pr_comments else "", closing_only=bool(pm_reports))
+            gate_c += found
+            records.append(record)
         out["gate_c"] = gate_c
         ok = ok and not gate_c
         if pm_reports or deliveries or review_pr:
-            _log_events(args.log_jsonl, project, "3", gate_c)
+            _log_events(args.log_jsonl, project, "3", gate_c, [{"event": "delivery", **r} for r in records])
 
     if gate in ("all", "ci"):
         ci_findings: list[str] = []
@@ -1095,7 +1234,7 @@ def main(argv: list[str] | None = None) -> int:
         ok = ok and not ci_findings
 
     if args.handoff or gate == "handoff":
-        handoff = check_handoff(Path(args.handoff), args.latest_comment_date) if args.handoff else ["HANDOFF-MISSING: --gate handoff 需要搭配 --handoff <檔案>"]
+        handoff = check_handoff(Path(args.handoff), args.latest_comment_date) if args.handoff else ["HANDOFF-INCOMPLETE: --gate handoff 需要搭配 --handoff <檔案>"]
         out["handoff"] = handoff
         ok = ok and not handoff
         _log_events(args.log_jsonl, project, "handoff", handoff)
