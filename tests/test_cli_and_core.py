@@ -213,7 +213,7 @@ class TestCiWorkflowSafety(unittest.TestCase):
 
 class TestZeroLockInAndZeroLeak(unittest.TestCase):
     SOURCES = ["pm-gate/bin/pm_gate.py", "pm-gate/bin/weekly_audit.py", "pm-gate/skills/pm-core/SKILL.md", "pm-gate/ci/caller-workflow-template.yml",
-               "pm-gate/ci/handoff-workflow-template.yml", "pm-gate/bin/init_project.py"]
+               "pm-gate/ci/handoff-workflow-template.yml", "pm-gate/bin/init_project.py", "pm-gate/bin/handoff_board.py"]
 
     def test_no_framework_or_pack_names_in_gates_skill_or_template(self):
         for rel in self.SOURCES:
@@ -256,14 +256,24 @@ class TestZeroLockInAndZeroLeak(unittest.TestCase):
         res = pm_gate.resolve_skills(ROOT, {"skills": {"packs": [removed]}})
         self.assertIn("SKILL-PACK-MISSING", ids(res["errors"]))
 
-    def test_shipped_pack_resolves(self):
-        shipped = sorted(p.name for p in (ROOT / "pm-gate" / "packs").iterdir() if p.is_dir())
-        res = pm_gate.resolve_skills(ROOT, {"skills": {"packs": shipped}})
-        self.assertTrue(res["ok"], res)
+    def test_core_ships_no_skill_pack(self):
+        # Shared skills live only in the user's Home Repo; a missing or empty packs folder is normal.
+        packs = ROOT / "pm-gate" / "packs"
+        self.assertEqual([p.name for p in packs.iterdir() if p.is_dir()] if packs.is_dir() else [], [])
+        self.assertEqual([p for p in ROOT.rglob("SKILL.md") if ".git" not in p.parts], [ROOT / "pm-gate/skills/pm-core/SKILL.md"])
+
+    def test_empty_or_omitted_packs_are_valid_without_a_packs_folder(self):
+        with tempfile.TemporaryDirectory() as td:
+            empty = Path(td) / "empty"
+            empty.mkdir()
+            for pdir in (None, empty, Path(td) / "missing"):
+                for cfg in ({"skills": {"packs": []}}, {"skills": {"extra": ""}}, {}):
+                    res = pm_gate.resolve_skills(Path(td), cfg, packs_dir=pdir)
+                    self.assertEqual((res["ok"], res["errors"], res["pack_skill_count"]), (True, [], 0), (pdir, cfg))
 
     def test_scripts_are_stdlib_only(self):
         stdlib = {"__future__", "argparse", "collections", "datetime", "fnmatch", "hashlib", "html", "json", "os", "pathlib", "re",
-                  "subprocess", "sys", "typing", "urllib"}
+                  "subprocess", "sys", "typing", "urllib", "zoneinfo"} | {p.stem for p in BIN.glob("*.py")}
         for script in sorted(BIN.glob("*.py")):
             mods = set(re.findall(r"^(?:from|import)\s+([a-zA-Z_]+)", script.read_text(encoding="utf-8"), re.M))
             self.assertLessEqual(mods, stdlib, script.name)
@@ -279,7 +289,7 @@ class TestZeroLockInAndZeroLeak(unittest.TestCase):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertNotIn("封存", readme)
         for needle in ("pm-agent-playbook", "40", "--gate 1", "--gate a", "--gate all", "weekly_audit.py", "gh_account_guard.py", "--log-jsonl",
-                       "init_project.py", "--diff-files", "--pr-body", "--pr-comments", "--summary-md", "require_pr_spec", "require_pr_review"):
+                       "handoff_board.py", "check-push", "git_pre_push_guard.sh", "init_project.py", "--diff-files", "--pr-body", "--pr-comments", "--summary-md", "require_pr_spec", "require_pr_review"):
             self.assertIn(needle, readme)
 
     def test_skill_covers_v4_topics(self):

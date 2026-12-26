@@ -4,7 +4,8 @@
 Gate 1 (alias a): Three Ps input completeness of a spec.
     P1 measurable success metric + guardrail metric + out-of-scope / stop-loss boundary.
     P2 restated goal + one of five product risk tiers; escalation tiers need decision-maker approval.
-    P3 internal basis links exist + Triangle Invalidation hash; external benchmark for escalation tiers.
+    P3 internal basis links exist + Triangle Invalidation (hash lock, or a basis updated after the spec's
+    verification date); external benchmark for escalation tiers.
 Gate 2 (alias b): project hygiene. Tracked .scratch/, real local user paths, broken markdown links
     (installed skills are skipped), AGENTS.md line limit (default 150), strict project.yaml schema.
 Gate 3 (alias c): delivery artifacts. Independent cross-model blind review attestation, evidence and gap
@@ -30,7 +31,7 @@ import subprocess
 import sys
 import urllib.parse
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 DEFAULT_PACKS_DIR = Path(__file__).resolve().parent.parent / "packs"
 
@@ -109,6 +110,7 @@ L_GOAL = r"目標重述|重述目標|restated goal|goal restatement|problem stat
 L_TIER = r"風險分級|風險等級|風險層級|risk[ _-]?tier"
 L_APPROVAL = r"決策者核准|決策者核可|決策者簽核|decision[- ]maker approval|approved[- ]by"
 L_OVERRIDE = r"變更核心範圍|變更核心結構|覆寫核心|core[- ]scope[- ]override|schema[- ]override"
+L_INTERNAL = r"內部依據|internal basis"
 L_EXTERNAL = r"外部基準|外部對標|外部背景|外部知識|external benchmark|external p3|outside[- ]in"
 L_BUILDER = r"建置者|製作者|執行者|產出者|builder|built[- ]by|author[- ]model"
 L_REVIEWER = r"盲審者|審查者|獨立審查|獨立盲審|reviewer|reviewed[- ]by|blind[- ]review"
@@ -124,7 +126,10 @@ PR_NAME = "PR 說明"
 EMPTY_TABLE = "\0empty-table"
 HANDOFF_STATES = ("待評估", "等資訊", "AI 可自動執行", "待決策者拍板", "待你拍板", "不做")
 HANDOFF_STATE_RE = re.compile(r"待評估|等資訊|AI\s*可自動執行|待決策者拍板|待你拍板|不做")
-ISO_DATE_RE = re.compile(r"(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)")
+STAMP_RE = re.compile(r"(?<!\d)(\d{4}-\d{2}-\d{2})(?:(?:T|\s+)(\d{1,2}[:：]\d{2})(?!\d))?(?!\d)")
+STAMP_ONLY_RE = re.compile(r"(\d{4}-\d{2}-\d{2})(?:(?:T|\s+)(\d{1,2}[:：]\d{2})(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?")
+VERIFIED_ON_RE = re.compile(r"^[ \t>|*\-+]*(?:驗證日期|最後驗證(?:日期)?)[ \t]*[:：|][ \t]*(\d{4}-\d{2}-\d{2})(?!\d)", re.M)
+UPDATED_ON_RE = re.compile(r"更新日期[ \t]*[:：|][ \t]*(\d{4}-\d{2}-\d{2})(?!\d)")
 HANDOFF_LINES = (  # (line number, label pattern, human name)
     (2, r"目標", "目標與三個 P"),
     (3, r"已定案", "已定案決定"),
@@ -393,6 +398,64 @@ def _resolve_link(base: Path, repo: Path, target: str, inside_only: bool = False
 
 # ---------------------------------------------------------------- Gate 1
 
+def _latest_date(rx: re.Pattern[str], text: str) -> dt.date | None:
+    """Newest valid date matched by the pattern; bold markers are ignored."""
+    found = []
+    for day in rx.findall(text.replace("**", "")):
+        try:
+            found.append(dt.date.fromisoformat(day))
+        except ValueError:
+            continue
+    return max(found, default=None)
+
+
+def _internal_basis_links(text: str) -> list[str]:
+    """Local link targets on the internal-basis lines: the labelled line, its nested lines, or the labelled section."""
+    label = re.compile(r"^[\s>|*\-+\d.#]*[^:：|\n]{0,16}?(?:" + L_INTERNAL + r")[^:：|\n]*(?:[:：|](.*))?$", re.I)
+    lines = text.splitlines()
+    picked: list[str] = []
+    for i, line in enumerate(lines):
+        m = label.match(line)
+        if not m:
+            continue
+        picked.append(line)
+        heading = HEADING_RE.match(line.strip())
+        open_ended = not (m.group(1) or "").strip("*| \t")  # nothing after the label: its list follows below
+        indent, bulleted = len(line) - len(line.lstrip()), bool(re.match(r"\s*[-*+]\s", line))
+        started = False
+        for nxt in lines[i + 1:]:
+            h = HEADING_RE.match(nxt.strip())
+            if h and not (heading and len(h.group(1)) > len(heading.group(1))):
+                break
+            if not heading:
+                if not nxt.strip():
+                    if open_ended and not started:
+                        continue
+                    break
+                nested = len(nxt) - len(nxt.lstrip()) > indent
+                if not nested and not (open_ended and not bulleted):
+                    break
+            started = True
+            picked.append(nxt)
+    targets = MD_LINK_RE.findall("\n".join(picked))
+    return list(dict.fromkeys(t for t in targets if not URL_SCHEME_RE.match(t)))
+
+
+def _outdated_basis(text: str, name: str, base: Path, repo: Path) -> list[str]:
+    """Internal basis files updated after the spec's verification date. Both dates are optional."""
+    verified = _latest_date(VERIFIED_ON_RE, text)
+    if verified is None:
+        return []
+    findings: dict[str, None] = {}
+    for target in _internal_basis_links(text):
+        found = _resolve_link(base, repo, target, inside_only=True)
+        updated = _latest_date(UPDATED_ON_RE, _read(found)) if found and found.is_file() else None
+        if updated and updated > verified:
+            rel = found.relative_to(repo.resolve()).as_posix()
+            findings[f"GATE-A-P3-NO-INTERNAL-BASIS: 三角連動失效：{name} 驗證日期 {verified} 早於內部依據 {rel} 更新日期 {updated}，底層變更後需重新核對 P1/P2/P3"] = None
+    return list(findings)
+
+
 def analyze_spec(spec_path: Path, repo: Path, lock_path: Path | None = None, refresh_lock: bool = False) -> dict[str, Any]:
     """Gate 1 on one spec file. Returns findings plus the declared risk tier and whether a decision-maker was involved."""
     if not spec_path.is_file():
@@ -452,6 +515,7 @@ def analyze_spec_text(text: str, name: str, base: Path, repo: Path, lock_path: P
             findings.append(f"GATE-A-MISSING-BASIS: {name} 引用的依據文件不存在：{target}")
         elif found.is_file():
             p3_hasher.update(found.read_bytes())
+    findings += _outdated_basis(text, name, base, repo)
     p3_hash = p3_hasher.hexdigest()[:16]
     res["p3_hash"] = p3_hash
 
@@ -758,54 +822,91 @@ def check_pr_review(pr_body: str, pr_comments: str = "") -> list[str]:
 
 # ---------------------------------------------------------------- handoff whiteboard
 
-def _iso_date(text: str) -> dt.date | None:
-    m = ISO_DATE_RE.search(text or "")
+class Stamp(NamedTuple):
+    """A date, plus HH:MM when it was written. Times are wall-clock times in the whiteboard's timezone."""
+    date: dt.date
+    time: dt.time | None = None
+
+    def __str__(self) -> str:
+        return self.date.isoformat() + (f" {self.time:%H:%M}" if self.time is not None else "")
+
+    def newer_than(self, other: "Stamp") -> bool:
+        """Compare to the minute when both sides have a time, otherwise by date only."""
+        if self.time is not None and other.time is not None:
+            return (self.date, self.time) > (other.date, other.time)
+        return self.date > other.date
+
+
+def parse_stamp(text: str, whole: bool = False) -> Stamp | None:
+    """First 'YYYY-MM-DD[ HH:MM]' or ISO 8601 time in the text. whole: the text must hold nothing else."""
+    m = STAMP_ONLY_RE.fullmatch((text or "").strip()) if whole else STAMP_RE.search(text or "")
+    if not m:
+        return None
     try:
-        return dt.date.fromisoformat(m.group(1)) if m else None
+        clock = dt.time(*map(int, re.split("[:：]", m.group(2)))) if m.group(2) else None
+        return Stamp(dt.date.fromisoformat(m.group(1)), clock)
     except ValueError:
         return None
+
+
+class Whiteboard(NamedTuple):
+    state: str              # one of HANDOFF_STATES, or "" when line 1 is not valid
+    stamp: Stamp | None
+    contents: dict[int, str]  # line number -> text after the label, only for lines that are filled in
+    missing: list[str]
+
+
+def parse_whiteboard(text: str) -> Whiteboard:
+    """The four-line whiteboard at the top of a ticket. Headings and blank lines do not count."""
+    board = [re.sub(r"^[\s>*\-+]*(?:\d+[.)、]\s*)?", "", l).replace("**", "").strip()
+             for l in text.splitlines() if l.strip() and not l.lstrip().startswith("#")][:4]
+    board += [""] * (4 - len(board))
+    states = set(re.sub(r"\s+", "", s) for s in HANDOFF_STATE_RE.findall(board[0]))
+    stamp = parse_stamp(board[0])
+    valid = board[0].startswith("狀態") and len(states) == 1 and stamp is not None
+    state = next(s for s in HANDOFF_STATES if re.sub(r"\s+", "", s) in states) if valid else ""
+    contents: dict[int, str] = {}
+    missing = []
+    for lineno, label, human in HANDOFF_LINES:
+        line = board[lineno - 1]
+        content = re.split(r"[:：]", line, maxsplit=1)[1].strip() if re.search(r"[:：]", line) else ""
+        ok = bool(re.match(label, line)) and (content.rstrip("。. ") == "無" or not PLACEHOLDER_RE.match(content))
+        if ok:
+            contents[lineno] = content
+        if ok and lineno == 2:
+            ok = all(p in line for p in ("P1", "P2", "P3"))
+        if not ok:
+            missing.append(f"第 {lineno} 行 {human}")
+    return Whiteboard(state, stamp, contents, missing)
 
 
 def check_handoff(path: Path, latest_comment_date: str = "") -> list[str]:
     """Four-line handoff whiteboard at the top of a ticket or handoff note. Reads text only, never labels.
 
-    Line 1 狀態: one of five plain states + ISO date. Line 2 目標與三個 P. Line 3 已定案決定. Line 4 下一步.
-    A comment newer than the whiteboard date makes the whiteboard stale.
+    Line 1 狀態: one of five plain states + date and time. Line 2 目標與三個 P. Line 3 已定案決定. Line 4 下一步.
+    A comment newer than the whiteboard makes it stale: to the minute when both sides have HH:MM, else by date.
     """
-    name = path.name
     if not path.is_file():
         return [f"HANDOFF-MISSING: 找不到交接白板 {path}"]
-    board = [re.sub(r"^[\s>*\-+]*(?:\d+[.)、]\s*)?", "", l).replace("**", "").strip()
-             for l in _read(path).splitlines() if l.strip() and not l.lstrip().startswith("#")][:4]
-    board += [""] * (4 - len(board))
-    findings: list[str] = []
+    return check_whiteboard(parse_whiteboard(_read(path)), path.name, latest_comment_date)
 
-    status = board[0]
-    states = set(re.sub(r"\s+", "", s) for s in HANDOFF_STATE_RE.findall(status))
-    board_date = _iso_date(status)
-    if not status.startswith("狀態") or len(states) != 1 or board_date is None:
+
+def check_whiteboard(board: Whiteboard, name: str, latest_comment_date: str = "") -> list[str]:
+    findings: list[str] = []
+    if not board.state:
         findings.append(
-            f"HANDOFF-BAD-STATUS: {name} 第 1 行必須是「狀態：<狀態> YYYY-MM-DD」，狀態只能是下列其中一個：{'、'.join(HANDOFF_STATES)}"
+            f"HANDOFF-BAD-STATUS: {name} 第 1 行必須是「狀態：<狀態> YYYY-MM-DD HH:MM」（時間可省略），狀態只能是下列其中一個：{'、'.join(HANDOFF_STATES)}"
         )
-    missing = []
-    for lineno, label, human in HANDOFF_LINES:
-        line = board[lineno - 1]
-        content = re.split(r"[:：]", line, 1)[1].strip() if re.search(r"[:：]", line) else ""
-        ok = bool(re.match(label, line)) and (content.rstrip("。. ") == "無" or not PLACEHOLDER_RE.match(content))
-        if ok and lineno == 2:
-            ok = all(p in line for p in ("P1", "P2", "P3"))
-        if not ok:
-            missing.append(f"第 {lineno} 行 {human}")
-    if missing:
-        findings.append(f"HANDOFF-INCOMPLETE: {name} 開頭四行白板缺少或未填：{'、'.join(missing)}（第 2 行要分別寫出 P1、P2、P3）")
+    if board.missing:
+        findings.append(f"HANDOFF-INCOMPLETE: {name} 開頭四行白板缺少或未填：{'、'.join(board.missing)}（第 2 行要分別寫出 P1、P2、P3）")
 
     if latest_comment_date:
-        latest = _iso_date(latest_comment_date)
-        if latest is None or latest_comment_date.strip() != latest.isoformat():
-            findings.append(f"HANDOFF-STALE: 無法判斷白板是否過期，--latest-comment-date 必須是 YYYY-MM-DD，收到 {latest_comment_date!r}")
-        elif board_date is None or latest > board_date:
+        latest = parse_stamp(latest_comment_date, whole=True)
+        if latest is None:
+            findings.append(f"HANDOFF-STALE: 無法判斷白板是否過期，--latest-comment-date 必須是 YYYY-MM-DD HH:MM 或 YYYY-MM-DD，收到 {latest_comment_date!r}")
+        elif board.stamp is None or latest.newer_than(board.stamp):
             findings.append(
-                f"HANDOFF-STALE: {name} 的白板日期是 {board_date or '未填'}，最新留言是 {latest}。"
+                f"HANDOFF-STALE: {name} 的白板日期是 {board.stamp or '未填'}，最新留言是 {latest}。"
                 "白板已過期：先依最新留言更新四行白板，並向決策者確認後才能繼續"
             )
     return findings
@@ -839,14 +940,20 @@ EMOJI_RE = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u2
 SUMMARY_MAX_ITEMS = 20
 
 
+def safe_text(text: str, limit: int = 500) -> str:
+    """Quoted project text on one line. It must not become a mention, a link, or HTML in the rendered Markdown."""
+    text = EMOJI_RE.sub("", " ".join(text.split()))[:limit]
+    for raw, safe in (("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"), ("[", "\\["), ("`", "'"), ("@", "＠")):
+        text = text.replace(raw, safe)
+    return text
+
+
 def _summary_line(finding: str, repo: Path) -> str:
-    """One finding as a list item. Quoted project text must not become a mention, a link, or HTML in the comment."""
+    """One finding as a list item."""
     cid, _, reason = finding.partition(": ")
     if not reason:
         cid, reason = "", finding
-    reason = EMOJI_RE.sub("", " ".join(reason.replace(str(repo) + os.sep, "").split()))[:500]
-    for raw, safe in (("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"), ("[", "\\["), ("`", "'"), ("@", "＠")):
-        reason = reason.replace(raw, safe)
+    reason = safe_text(reason.replace(str(repo) + os.sep, ""))
     return f"- {reason}" + (f"（代號 `{cid}`）" if cid else "")
 
 
@@ -863,11 +970,15 @@ def render_handoff_summary(findings: list[str], repo: Path, latest_comment_date:
         lines += ["開頭四行白板都已填寫，下列項目通過：", "", "- 狀態與日期", "- 目標與三個 P", "- 已定案決定", "- 下一步"]
         lines.append("- 白板日期不早於最新留言" if latest_comment_date else "- 目前沒有留言，不需要比對日期")
         return "\n".join(lines) + "\n"
-    latest = _iso_date(latest_comment_date)
-    day = max(dt.date.today(), latest) if latest else dt.date.today()
+    # Offer a stamp that is never older than the comment it answers, with a time whenever the comment has one.
+    latest = parse_stamp(latest_comment_date, whole=True)
+    now = dt.datetime.now()
+    stamp = Stamp(now.date(), now.time().replace(second=0, microsecond=0) if latest and latest.time is not None else None)
+    if latest and latest.newer_than(stamp):
+        stamp = latest
     lines += ["缺少或過期的項目：", "", *_summary_items(findings, repo), "",
               "請把下列四行貼到內文最前面，換成實際內容後存檔，檢查會自動重跑：", "",
-              "```", f"狀態：待評估 {day.isoformat()}",
+              "```", f"狀態：待評估 {stamp}",
               "目標與三個 P：P1 帶數字的成功指標；P2 用自己的話重述目標；P3 依據文件的位置",
               "已定案決定：無", "下一步：誰要做什麼", "```", "",
               f"狀態只能是下列其中一個：{'、'.join(HANDOFF_STATES)}。"]
@@ -944,7 +1055,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lock", default="", help="Triangle Invalidation lockfile for a single --spec")
     ap.add_argument("--refresh-lock", action="store_true", help="Re-attest P1 and P2, then rewrite the lockfile")
     ap.add_argument("--handoff", default="", help="Handoff note or exported ticket text; checks its top 4-line whiteboard")
-    ap.add_argument("--latest-comment-date", default="", help="YYYY-MM-DD of the newest comment; a newer comment makes the whiteboard stale")
+    ap.add_argument("--latest-comment-date", default="", help="YYYY-MM-DD HH:MM (or YYYY-MM-DD) of the newest comment, already in the whiteboard's timezone; offsets are not converted")
     ap.add_argument("--diff-files", default="", help="File with one changed repo path per line; limits spec, delivery and report globs to these files")
     ap.add_argument("--pr-body", default="", help="PR description text file, used by gates.require_pr_spec and gates.require_pr_review")
     ap.add_argument("--pr-comments", default="", help="Merged PR comments and reviews text file, without this gate's own comment")

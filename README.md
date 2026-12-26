@@ -5,22 +5,23 @@
 - 使用方專案釘選一個不可變的 40 碼提交雜湊來取用，不需要權杖、部署金鑰或任何機密。
 - 全部腳本只用 Python 3 標準函式庫，在各家代理工具、本機與 GitHub Actions 上的行為相同。
 - 閘門只檢查產出物的內容，不認任何技能包、指令名稱或代理框架。
-- 個人目標、報告工具箱、專案登記表與私有錯誤紀錄不放在這裡，放在私有的 `champagne5722/pm-agent-playbook`。
+- 個人目標、共用技能、報告工具箱、專案登記表與私有錯誤紀錄不放在這裡，放在私有的 `champagne5722/pm-agent-playbook`（Home Repo）。共用技能只有 Home Repo 一份正本，本專案不附任何技能包。
 
 ## 目錄
 
 ```
 pm-gate/bin/pm_gate.py            閘門 1、2、3，加上設定檔與流程檔檢查
 pm-gate/bin/weekly_audit.py       閘門 4：每週防腐化健康稽核
+pm-gate/bin/handoff_board.py      把所有進行中議題的白板彙整成一張總表
 pm-gate/bin/gh_account_guard.py   帳號與專案擁有者不符時，拒絕對 GitHub 寫入
 pm-gate/bin/bootstrap_skill.py    載入核心技能：本機快取、公開下載、離線底線
 pm-gate/bin/init_project.py       用 starter-template 建立四道檢查全開的新專案
 pm-gate/skills/pm-core/SKILL.md   核心工作流程技能
-pm-gate/packs/                    選用技能包
 pm-gate/ci/caller-workflow-template.yml    PR 檢查的流程範本
 pm-gate/ci/handoff-workflow-template.yml   交接白板檢查的流程範本
 starter-template/                 新專案範本
 bin/gh_safe.sh                    帳號防護的包裝指令
+bin/git_pre_push_guard.sh         直接 git push 前的帳號防護，供 pre-push 掛鉤呼叫
 tests/                            python3 -m unittest discover -s tests
 ```
 
@@ -82,6 +83,8 @@ python3 pm-gate/bin/pm_gate.py --repo . --config project.yaml --gate all --log-j
 
 三角失效：閘門 1 把規格引用的依據文件算成雜湊 `p3_hash` 存進鎖定檔。依據文件之後有變動，閘門 1 以 `GATE-A-TRIANGLE-INVALIDATED` 失敗，表示 P1 與 P2 必須重新確認。用 `gates.spec_globs` 時，鎖定檔是規格旁的 `<規格檔名>.p3lock.json`，需要提交進版本控制。
 
+不用鎖定檔時，也可以用日期判斷。規格寫 `驗證日期：YYYY-MM-DD` 或 `最後驗證：YYYY-MM-DD`，依據文件寫 `更新日期：YYYY-MM-DD`。`內部依據` 連到的文件更新日期晚於規格驗證日期時，閘門 1 以 `GATE-A-P3-NO-INTERNAL-BASIS`（三角連動失效）失敗。兩種日期都是選用，任何一邊沒寫就不比對。網址與專案外的路徑不讀取。
+
 ### 閘門 3 認得的欄位
 
 | 必要內容 | 標籤範例 |
@@ -99,13 +102,13 @@ PM 報告的文字是否白話好懂，由獨立盲審者判斷，閘門不用�
 
 ```
 python3 pm-gate/bin/pm_gate.py --repo . --gate handoff --handoff ticket.md
-python3 pm-gate/bin/pm_gate.py --repo . --gate handoff --handoff ticket.md --latest-comment-date 2026-12-21
+python3 pm-gate/bin/pm_gate.py --repo . --gate handoff --handoff ticket.md --latest-comment-date "2026-12-20 14:20"
 ```
 
 議題或交接筆記的開頭四行就是白板。檢查只讀這四行文字，不看也不需要任何 GitHub 標籤。標題行與空白行不算在四行內。
 
 ```
-狀態：AI 可自動執行 2026-12-20
+狀態：AI 可自動執行 2026-12-20 14:05
 目標與三個 P：P1 結帳完成率 >= 92%；P2 回訪客戶三步內完成結帳；P3 docs/checkout.md 與同業基準
 已定案決定：不改付款方式；折扣只給回訪客戶
 下一步：AI 補齊外部基準後交獨立盲審
@@ -113,12 +116,37 @@ python3 pm-gate/bin/pm_gate.py --repo . --gate handoff --handoff ticket.md --lat
 
 | 行 | 規則 |
 | --- | --- |
-| 1 狀態 | 五種狀態擇一：`待評估`、`等資訊`、`AI 可自動執行`、`待決策者拍板`（也可寫 `待你拍板`）、`不做`，再加 `YYYY-MM-DD` 日期 |
+| 1 狀態 | 五種狀態擇一：`待評估`、`等資訊`、`AI 可自動執行`、`待決策者拍板`（也可寫 `待你拍板`）、`不做`，再加 `YYYY-MM-DD HH:MM` 日期時間。只寫日期也可以 |
 | 2 目標與三個 P | 分別寫出 P1、P2、P3 |
 | 3 已定案決定 | 還沒有決定時寫「無」 |
 | 4 下一步 | 不可留空或寫「待定」 |
 
-`--latest-comment-date` 比白板日期新時，以 `HANDOFF-STALE` 失敗：代理必須先依最新留言更新白板，並向決策者確認後才能繼續。不加 `--gate handoff` 而只加 `--handoff` 時，白板檢查會跟著其他閘門一起執行。
+比對方式：
+
+| 白板與最新留言的寫法 | 比對到 |
+| --- | --- |
+| 兩邊都有 `HH:MM` | 分鐘。同一天稍晚的留言也算過期 |
+| 任何一邊只有日期 | 日期。同一天的留言不算過期 |
+
+`--latest-comment-date` 也接受 `YYYY-MM-DDTHH:MM` 開頭的 ISO 8601 時間，但不換算時區。請先換算成白板所用的時區，不要直接傳入 GitHub 的 UTC 時間。
+
+最新留言比白板新時，以 `HANDOFF-STALE` 失敗：代理必須先依最新留言更新白板，並向決策者確認後才能繼續。不加 `--gate handoff` 而只加 `--handoff` 時，白板檢查會跟著其他閘門一起執行。
+
+### 進行中工作總表
+
+```
+gh issue list --state open --limit 500 --json number,title,body,comments,url > issues.json
+python3 pm-gate/bin/handoff_board.py --issues-json issues.json --timezone Asia/Taipei
+python3 pm-gate/bin/handoff_board.py --dir issues/ --output board.md
+```
+
+同時進行多件工作時，用這張表看哪一件要先處理。白板過期或缺漏的工作排在最前面，接著是等決策者拍板的工作。
+
+- `gh issue list` 預設只列 30 個議題，請加 `--limit`。
+- 留言時間換算成 `--timezone` 後比對，預設 `UTC`。機器人的留言不計。
+- `gh issue list` 每個議題最多匯出 100 則留言。剛好 100 則時，總表標示需要人工確認。
+- `--dir` 讀取資料夾內的 `.md` 檔。檔案沒有留言時間，所以只檢查缺漏，不檢查過期。
+- 只要成功產生總表，結束碼就是 0。輸入無法讀取時是 2。
 
 ### project.yaml
 
@@ -147,6 +175,8 @@ gates:
   local_path_ignore_globs:    # 選用，不掃描本機路徑的檔案
     - vendor/*
 ```
+
+`skills.packs` 可以省略或寫 `[]`。本專案不附技能包，列出找不到的名稱會以 `SKILL-PACK-MISSING` 失敗。共用技能請從 Home Repo 安裝，專案自己的技能用 `skills.extra` 指定。
 
 `gates.local_path_ignore_globs` 是檔案樣式的清單，比對從專案根目錄起算的相對路徑，`*` 也會比對到子目錄。符合的檔案不檢查本機使用者路徑，暫存檔與文件連結仍照常檢查。檔名以 `.min.js` 或 `.min.mjs` 結尾的壓縮檔自動略過，不用列出。
 
@@ -253,7 +283,7 @@ python3 pm-gate/bin/init_project.py --target ../my-app --project my-app --pm-cor
 - 盲審請用「送出審查」。一般 PR 留言會列入檢查，但不會觸發重跑，需要手動重跑。
 - 送出審查會產生另一次執行。先前由 PR 觸發的失敗紀錄仍顯示失敗時，手動重跑該次執行；重跑會讀取最新的說明與審查。
 - 來自外部分支（fork）的 PR 只有唯讀權限，不會出現結果留言。結果仍寫在執行摘要，檢查照常擋下。
-- 留言日期以 `Asia/Taipei` 換算後與白板比對。其他時區請修改流程檔的 `BOARD_TIMEZONE`。
+- 留言時間以 `Asia/Taipei` 換算成 `YYYY-MM-DD HH:MM` 後與白板比對。其他時區請修改流程檔的 `BOARD_TIMEZONE`。
 
 升級版本時，把兩份流程檔的 `ref` 換成新的 40 碼提交雜湊。
 
@@ -264,6 +294,7 @@ python3 pm-gate/bin/gh_account_guard.py active
 python3 pm-gate/bin/gh_account_guard.py check <owner/repo>
 python3 pm-gate/bin/gh_account_guard.py run <owner/repo> -- <指令...>
 python3 pm-gate/bin/gh_account_guard.py --config <路徑> check <owner/repo>
+python3 pm-gate/bin/gh_account_guard.py check-push <遠端網址或 owner/repo>
 bin/gh_safe.sh <owner/repo> -- <指令...>
 ```
 
@@ -289,6 +320,33 @@ bin/gh_safe.sh <owner/repo> -- <指令...>
 | 帳號不符、擁有者沒有規則、找不到規則檔、規則檔格式錯誤 | 在任何寫入之前以結束碼 3 拒絕 |
 
 `bin/gh_safe.sh` 等同 `run --switch`：擁有者需要的帳號不是 `default_account` 時，先切換過去，執行完一定切回 `default_account`。擁有者需要的就是 `default_account` 時不會自動切換，帳號不符就拒絕。
+
+### 擋下帳號不符的 git push
+
+`gh_safe.sh` 只保護經過它執行的指令。要保護直接輸入的 `git push`，在各專案的 `.githooks/pre-push` 呼叫包裝指令：
+
+```bash
+#!/usr/bin/env bash
+/path/to/pm-core/bin/git_pre_push_guard.sh "$@" || exit $?
+```
+
+再執行 `chmod +x .githooks/pre-push` 與 `git config core.hooksPath .githooks`。
+
+`check-push` 認得 HTTPS、SSH、`git@github.com:owner/repo` 三種寫法，也會解析 `~/.ssh/config` 的主機別名。帳號規則與 `check` 相同，不符就以結束碼 3 拒絕。其他主機與本機資料夾不檢查。
+
+規則檔可以另外加入提交信箱的規則，只有 `check-push` 使用：
+
+```json
+{
+  "owners": {"personal-user": "personal-user", "acme-org": "work-user"},
+  "git_emails": {"acme-org": "work@example.com"},
+  "expected_git_email": "me@example.com"
+}
+```
+
+依序採用 `git_emails` 的擁有者、`git_emails` 的 gh 帳號、`expected_git_email`。都沒有時不檢查信箱。檢查的是 `git config user.email`，不是每個提交已寫入的信箱。
+
+檢查的是 gh 目前登入的帳號。使用 SSH 金鑰推送時，實際身分由金鑰決定，這項檢查無法看到。
 
 ## 測試
 

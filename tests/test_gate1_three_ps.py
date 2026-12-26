@@ -1,9 +1,10 @@
 """Gate 1: Three Ps input completeness, five-tier risk triage, Triangle Invalidation, external P3."""
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
-from helpers import EXTERNAL_SECTION, ids, make_spec, spec_text
+from helpers import EXTERNAL_SECTION, ids, make_spec, run_gate, spec_text
 
 import pm_gate
 
@@ -170,6 +171,71 @@ class TestP3InternalAndExternal(Gate1Case):
 
     def test_placeholder_external_section_rejected(self):
         self.assertEqual(self.gate(tier="value", approval=APPROVAL, external="\n## 外部基準\n待補\n"), {"GATE-A-P3-NO-EXTERNAL"})
+
+
+class TestP3BasisUpdatedAfterVerification(Gate1Case):
+    """A basis document updated after the spec's verification date invalidates the triangle."""
+    ID = "GATE-A-P3-NO-INTERNAL-BASIS"
+
+    def found(self, spec_line="- 驗證日期：2026-12-20", basis_line="更新日期：2026-12-21", basis="[結帳規則](docs/checkout.md)", spec_name="spec.md"):
+        (self.repo / "docs").mkdir(exist_ok=True)
+        (self.repo / "docs/checkout.md").write_text(f"# 結帳規則\n\n{basis_line}\n", encoding="utf-8")
+        spec = self.repo / spec_name
+        spec.parent.mkdir(exist_ok=True)
+        spec.write_text(spec_text(basis=basis) + spec_line + "\n", encoding="utf-8")
+        return pm_gate.check_gate_a(spec, self.repo)
+
+    def test_newer_basis_is_reported_with_both_dates(self):
+        want = [f"{self.ID}: 三角連動失效：spec.md 驗證日期 2026-12-20 早於內部依據 docs/checkout.md 更新日期 2026-12-21，底層變更後需重新核對 P1/P2/P3"]
+        for line in ("驗證日期：2026-12-20", "- 最後驗證：2026-12-20", "- **驗證日期**：2026-12-20", "最後驗證: 2026-12-20"):
+            self.assertEqual(self.found(spec_line=line), want, line)
+        self.assertEqual(self.found(basis_line="- **更新日期**：2026-12-21"), want)
+
+    def test_same_day_or_older_basis_passes(self):
+        for day in ("2026-12-20", "2026-12-19", "2025-12-31"):
+            self.assertEqual(self.found(basis_line=f"更新日期：{day}"), [], day)
+
+    def test_missing_or_invalid_dates_change_nothing(self):
+        self.assertEqual(self.found(spec_line=""), [])
+        self.assertEqual(self.found(basis_line="沒有日期"), [])
+        self.assertEqual(self.found(spec_line="驗證日期：YYYY-MM-DD"), [])
+        self.assertEqual(self.found(basis_line="更新日期：2026-13-45"), [])
+
+    def test_latest_of_several_dates_counts(self):
+        self.assertEqual(self.found(spec_line="驗證日期：2026-12-01\n最後驗證：2026-12-22"), [])
+        self.assertEqual(ids(self.found(basis_line="更新日期：2026-01-01\n更新日期：2026-12-21")), {self.ID})
+
+    def test_links_in_nested_list_heading_and_table_are_read(self):
+        for basis in ("[無日期](GLOSSARY.md)、[結帳規則](docs/checkout.md#rules)", "\n  - [結帳規則](docs/checkout.md)", "[無日期](GLOSSARY.md)\n  - [結帳規則](docs/checkout.md)",
+                      "見下方\n\n### 內部依據\n\n- [結帳規則](docs/checkout.md)", "見表\n\n| 內部依據 | [結帳規則](docs/checkout.md) |"):
+            (self.repo / "GLOSSARY.md").write_text("# 術語表\n", encoding="utf-8")
+            self.assertEqual(ids(self.found(basis=basis)), {self.ID}, basis)
+
+    def test_link_relative_to_a_nested_spec(self):
+        found = self.found(basis="[結帳規則](../docs/checkout.md)", spec_name="specs/spec.md")
+        self.assertEqual(ids(found), {self.ID})
+        self.assertIn("內部依據 docs/checkout.md ", found[0])
+
+    def test_only_internal_basis_lines_are_compared(self):
+        (self.repo / "GLOSSARY.md").write_text("# 術語表\n", encoding="utf-8")
+        self.assertEqual(self.found(basis="[術語表](GLOSSARY.md)\n- 相關文件：[結帳規則](docs/checkout.md)"), [])
+
+    def test_urls_and_paths_outside_the_repo_are_never_read(self):
+        outer = self.repo
+        (outer / "outside.md").write_text("更新日期：2026-12-31\n", encoding="utf-8")
+        self.repo = outer / "repo"
+        self.repo.mkdir()
+        (self.repo / "link.md").symlink_to(outer / "outside.md")
+        ok = "[結帳規則](docs/checkout.md)"
+        for extra in ("[外](../outside.md)", f"[外]({outer / 'outside.md'})", "[外](link.md)", "[外](https://example.com/a.md)", "[外](http://example.com/a.md)", "[外](#basis)"):
+            self.assertEqual(self.found(basis_line="更新日期：2026-12-01", basis=f"{ok}、{extra}"), [], extra)
+
+    def test_event_log_records_the_catch_under_the_existing_check(self):
+        self.found()
+        log = self.repo / "log.jsonl"
+        code, _ = run_gate("--repo", self.repo, "--gate", "1", "--spec", self.repo / "spec.md", "--log-jsonl", log)
+        rows = {r["check_id"]: r["result"] for r in map(json.loads, log.read_text(encoding="utf-8").splitlines()) if "check_id" in r}
+        self.assertEqual((code, rows[self.ID], len(pm_gate.CHECKS)), (1, "catch", 28))
 
 
 class TestSpecFixture(unittest.TestCase):

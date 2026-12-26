@@ -108,7 +108,7 @@ class TestStarterTemplate(unittest.TestCase):
             issue = Path(td) / "issue.md"
             issue.write_text(body, encoding="utf-8")
             self.assertTrue(pm_gate.check_handoff(issue), "an untouched template must not pass")
-            issue.write_text(body.replace("YYYY-MM-DD", "2026-12-20", 1).replace("下一步：待補", "下一步：補規格"), encoding="utf-8")
+            issue.write_text(body.replace("YYYY-MM-DD HH:MM", "2026-12-20 14:05", 1).replace("下一步：待補", "下一步：補規格"), encoding="utf-8")
             self.assertEqual(pm_gate.check_handoff(issue), [])
 
 
