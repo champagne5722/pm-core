@@ -17,6 +17,6 @@ jobs:
       - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
         with:
           repository: champagne5722/pm-core # public zero-secret core; needs no token or deploy key
-          ref: fbad946976258df4f56d753c02f9b2c85f633fef # immutable 40-char commit SHA of champagne5722/pm-core
+          ref: 20c8594cb198ab9b183d3cf8cf8a59839c7f8959 # immutable 40-char commit SHA of champagne5722/pm-core
           path: _pm_playbook
       - run: python3 _pm_playbook/pm-gate/bin/pm_gate.py --repo . --config project.yaml --gate all
