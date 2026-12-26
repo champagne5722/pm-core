@@ -272,8 +272,8 @@ class TestZeroLockInAndZeroLeak(unittest.TestCase):
                     self.assertEqual((res["ok"], res["errors"], res["pack_skill_count"]), (True, [], 0), (pdir, cfg))
 
     def test_scripts_are_stdlib_only(self):
-        stdlib = {"__future__", "argparse", "collections", "datetime", "fnmatch", "hashlib", "html", "json", "os", "pathlib", "re",
-                  "subprocess", "sys", "typing", "urllib", "zoneinfo"} | {p.stem for p in BIN.glob("*.py")}
+        stdlib = {"__future__", "argparse", "collections", "datetime", "fnmatch", "hashlib", "html", "io", "json", "os", "pathlib", "re",
+                  "subprocess", "sys", "typing", "urllib", "zipfile", "zoneinfo"} | {p.stem for p in BIN.glob("*.py")}
         for script in sorted(BIN.glob("*.py")):
             mods = set(re.findall(r"^(?:from|import)\s+([a-zA-Z_]+)", script.read_text(encoding="utf-8"), re.M))
             self.assertLessEqual(mods, stdlib, script.name)
@@ -289,8 +289,14 @@ class TestZeroLockInAndZeroLeak(unittest.TestCase):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertNotIn("封存", readme)
         for needle in ("pm-agent-playbook", "40", "--gate 1", "--gate a", "--gate all", "weekly_audit.py", "gh_account_guard.py", "--log-jsonl",
-                       "check-push", "git_pre_push_guard.sh", "init_project.py", "--diff-files", "--pr-body", "--pr-comments", "--summary-md", "require_pr_spec", "require_pr_review"):
+                       "check-push", "git_pre_push_guard.sh", "fetch_gate_logs.py", "--no-verify", "init_project.py", "--diff-files", "--pr-body", "--pr-comments", "--summary-md", "require_pr_spec", "require_pr_review"):
             self.assertIn(needle, readme)
+
+    def test_readme_upgrade_section_names_all_four_changes(self):
+        section = (ROOT / "README.md").read_text(encoding="utf-8").split("### 升級到 v4.2", 1)[-1].split("\n## ", 1)[0]
+        for needle in ("pm-gate.yml", "pm-handoff-gate.yml", "handoff-workflow-template.yml", ".github/ISSUE_TEMPLATE/", "YYYY-MM-DD HH:MM",
+                       "skills.packs", "SKILL-PACK-MISSING", "不會顯示錯誤"):
+            self.assertIn(needle, section)
 
     def test_skill_covers_v4_topics(self):
         skill = (ROOT / "pm-gate/skills/pm-core/SKILL.md").read_text(encoding="utf-8")

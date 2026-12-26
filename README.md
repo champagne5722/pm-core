@@ -12,6 +12,7 @@
 ```
 pm-gate/bin/pm_gate.py            閘門 1、2、3，加上設定檔與流程檔檢查
 pm-gate/bin/weekly_audit.py       閘門 4：每週防腐化健康稽核
+pm-gate/bin/fetch_gate_logs.py    取得雲端檢查紀錄，供每週稽核使用
 pm-gate/bin/gh_account_guard.py   帳號與專案擁有者不符時，拒絕對 GitHub 寫入
 pm-gate/bin/bootstrap_skill.py    載入核心技能：本機快取、公開下載、離線底線
 pm-gate/bin/init_project.py       用 starter-template 建立四道檢查全開的新專案
@@ -194,7 +195,37 @@ gates:
 
 空白的範本欄位與 HTML 註解不算內容。閘門只比對文字上的識別，不驗證留言者的真實身分。
 
-## weekly_audit.py
+## 每週健檢
+
+每週健檢分兩步。先取得雲端的檢查紀錄，再產生報告：
+
+```
+python3 pm-gate/bin/fetch_gate_logs.py --repo OWNER/NAME --out /tmp/gate-log.jsonl
+python3 pm-gate/bin/weekly_audit.py --input /tmp/gate-log.jsonl
+```
+
+### 第一步：fetch_gate_logs.py
+
+這支工具找出名稱以 `pm-gate-events-` 或 `pm-handoff-events-` 開頭的執行附件，下載後合併成一個 JSONL 檔。完全相同的行只留一行。
+
+| 參數 | 說明 |
+| --- | --- |
+| `--repo` | 必填。`OWNER/NAME` |
+| `--days` | 選用。往回找幾天內建立的附件，預設 35，與流程範本的保留天數相同 |
+| `--out` | 必填。輸出檔。檔案已存在時整份取代 |
+
+| 情況 | 結果 |
+| --- | --- |
+| 取得紀錄 | 結束碼 0，印出筆數 |
+| 期間內沒有紀錄 | 結束碼 0，說明沒有紀錄，並寫出空檔 |
+| 附件已過期 | 略過並計數，其餘照常處理 |
+| 沒有 `gh`、未登入、讀不到該 repo，或任一附件下載失敗 | 結束碼 2 並說明原因，不改動輸出檔 |
+
+工具只讀取 GitHub，使用目前作用中的 gh 帳號或環境變數 `GH_TOKEN`。它不切換帳號，也不印出權杖。
+
+輸出檔每次整份取代。人工附加的誤判與錯誤紀錄請存在另一個檔案，產生報告前再合併。
+
+### 第二步：weekly_audit.py
 
 ```
 python3 pm-gate/bin/weekly_audit.py --input .pm-gate/log.jsonl
@@ -259,7 +290,7 @@ python3 pm-gate/bin/init_project.py --target ../my-app --project my-app --pm-cor
 
 每個 PR 與 Issue 只有一則結果留言，重跑時更新同一則。檢查失敗時，流程也會失敗。
 
-每次執行都把檢查紀錄存成 JSONL，保留 35 天，可在該次執行的 Artifacts 下載後交給 `weekly_audit.py`：PR 檢查是 `pm-gate-events-*`，交接白板是 `pm-handoff-events-*`。上傳失敗不影響檢查結果。
+每次執行都把檢查紀錄存成 JSONL，保留 35 天，用 `fetch_gate_logs.py` 取得後交給 `weekly_audit.py`：PR 檢查是 `pm-gate-events-*`，交接白板是 `pm-handoff-events-*`。上傳失敗不影響檢查結果。
 
 使用時注意下列事項：
 
@@ -268,7 +299,20 @@ python3 pm-gate/bin/init_project.py --target ../my-app --project my-app --pm-cor
 - 來自外部分支（fork）的 PR 只有唯讀權限，不會出現結果留言。結果仍寫在執行摘要，檢查照常擋下。
 - 留言時間以 `Asia/Taipei` 換算成 `YYYY-MM-DD HH:MM` 後與白板比對。其他時區請修改流程檔的 `BOARD_TIMEZONE`。
 
-升級版本時，把兩份流程檔的 `ref` 換成新的 40 碼提交雜湊。
+一般升級時，把兩份流程檔的 `ref` 換成新的 40 碼提交雜湊。升級到 v4.2 還要改其他地方，見下一節。
+
+### 升級到 v4.2
+
+既有專案要改下列四處，並放在同一個 PR：
+
+| 要改的地方 | 怎麼改 | 沒改的結果 |
+| --- | --- | --- |
+| 兩份流程檔的版本編號：`.github/workflows/pm-gate.yml` 與 `.github/workflows/pm-handoff-gate.yml` | 把 `ref` 換成 v4.2 的 40 碼提交雜湊 | 專案繼續使用舊版檢查 |
+| 交接白板流程檔 `.github/workflows/pm-handoff-gate.yml` 的全部內容 | 用 `pm-gate/ci/handoff-workflow-template.yml` 整份取代。專案改過 `BOARD_TIMEZONE` 時，取代後再改回來 | 留言時間只有日期，分鐘比對不會作用，也不會顯示錯誤 |
+| `.github/ISSUE_TEMPLATE/` 內的議題範本 | 把狀態行的 `YYYY-MM-DD` 改成 `YYYY-MM-DD HH:MM` | 新議題的白板只有日期，同一天稍晚的留言不算過期 |
+| `project.yaml` 的 `skills.packs` | 刪除已移除的技能包名稱，例如 `diagram-design`。清單空了就寫 `[]` | PR 檢查以 `SKILL-PACK-MISSING` 失敗 |
+
+沒有使用交接白板流程的專案，略過該流程檔的兩項修改。
 
 ## gh_account_guard.py
 
@@ -328,6 +372,8 @@ bin/gh_safe.sh <owner/repo> -- <指令...>
 ```
 
 依序採用 `git_emails` 的擁有者、`git_emails` 的 gh 帳號、`expected_git_email`。都沒有時不檢查信箱。檢查的是 `git config user.email`，不是每個提交已寫入的信箱。
+
+已知限制：這項防護是本機的推送前掛鉤。推送時加 `--no-verify` 會略過它，雲端不會補做這項檢查。
 
 檢查的是 gh 目前登入的帳號。使用 SSH 金鑰推送時，實際身分由金鑰決定，這項檢查無法看到。
 
