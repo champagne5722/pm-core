@@ -1,6 +1,7 @@
 """Gate 3 on delivery files and PM reports: evidence reconciliation, closing record, diagram. The review itself belongs to the PR."""
 import re
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -64,11 +65,11 @@ class TestDeliveryFile(Gate3Case):
             self.assertEqual(self.delivery(names + delivery_md()), set(), names)
 
     def test_english_labels_and_html_accepted(self):
-        text = ("# Delivery\n\n## Evidence\n- Checkout flow verified against 28 sample orders\n\nGaps: none\n\n"
+        text = ("# Delivery\n\n## Evidence\n\n| Claim | Evidence |\n| --- | --- |\n| Checkout takes three steps | 28 sample orders |\n\nGaps: none\n\n"
                 "Confusion count: 0\nUser-caught count: 1\nIntervention rounds: 2\nUnclear points: 0\nDesign items traced to the goal: 7/7\nBusiness chain: revenue comes from returning buyers\n")
         self.assertEqual(self.delivery(text), set())
         page = (
-            "<html><body><h2>證據</h2><ul><li>28 筆樣本訂單逐筆比對通過</li></ul><p>缺口：無</p>"
+            "<html><body><h2>證據</h2><table><tr><th>完成聲明</th><th>證據</th></tr><tr><td>折扣正確</td><td>28 筆樣本訂單逐筆比對</td></tr></table><p>缺口：無</p>"
             "<table><tr><td>看不懂次數</td><td>0</td></tr><tr><td>親自抓漏次數</td><td>0</td></tr><tr><td>介入回合數</td><td>1</td></tr>"
             "<tr><td>沒講清楚的卡點數</td><td>0</td></tr><tr><td>設計條目對回目標句的比例</td><td>7/7</td></tr></table><h2>商業回推鏈</h2><p>營收來自回訪客戶，所以先減步驟</p></body></html>"
         )
@@ -95,7 +96,7 @@ class TestEvidenceReconciliation(Gate3Case):
         self.assertIn("GATE-C-NO-EVIDENCE", self.delivery(delivery_md(evidence=header_only)))
 
     def test_evidence_without_gap_statement_rejected(self):
-        no_gap = "\n## 證據\n- 28 筆樣本訂單逐筆比對通過\n"
+        no_gap = "\n## 證據\n\n| 完成聲明 | 證據 |\n| --- | --- |\n| 折扣正確 | 28 筆樣本訂單逐筆比對 |\n"
         self.assertEqual(self.delivery(delivery_md(evidence=no_gap)), {"GATE-C-NO-GAP-STATEMENT"})
 
     def test_completion_claim_backed_by_evidence_passes(self):
@@ -119,7 +120,7 @@ class TestEveryClaimNeedsItsOwnEvidence(Gate3Case):
         return "\n## 證據對照\n\n" + head + "".join(rows)
 
     def test_a_blank_or_placeholder_cell_is_blocked_and_the_claim_is_named(self):
-        for cell in ("", "待補", "未驗證", "無", "尚未驗證", "還沒測試", "待驗證", "沒有證據", "待補充", "**待補**", "待補（下週）", "-", "N/A", "TBD", "todo", "&nbsp;", "<br>"):
+        for cell in ("", "待補", "未驗證", "無", "尚未驗證", "還沒測試", "待驗證", "沒有證據", "待補充", "**待補**", "待補（下週）", "待補上", "待補件", "稍後補", "之後補上", "未執行", "尚未執行", "TBA", "not tested", "untested", "進行中", "測試中", "-", "N/A", "TBD", "todo", "&nbsp;", "<br>"):
             for rows in ((f"| 步驟減為 3 步 | {cell} | 無 |\n", self.GOOD), (self.GOOD, f"| 步驟減為 3 步 | {cell} | 尚未驗證跨幣別 |\n")):
                 found = self.found(self.table(*rows))
                 self.assertEqual(ids(found), {self.ID}, cell)
@@ -128,7 +129,7 @@ class TestEveryClaimNeedsItsOwnEvidence(Gate3Case):
         self.assertEqual(ids(self.found(self.table("| 甲項完成 |  |  |\n", "| 乙項完成 |  |  |\n") + "\n缺口：無\n")), {self.ID}, "every cell blank")
 
     def test_real_evidence_that_mentions_these_words_passes(self):
-        for cell in ("測試紀錄第 12 筆", "（測試紀錄第 12 筆）", "原本未驗證的 3 筆已補測，見紀錄 8", "[紀錄](https://example.com/a)", "<https://example.com/a>", "無障礙檢查 0 項錯誤"):
+        for cell in ("測試紀錄第 12 筆", "（測試紀錄第 12 筆）", "原本未驗證的 3 筆已補測，見紀錄 8", "[紀錄](https://example.com/a)", "<https://example.com/a>", "無障礙檢查 0 項錯誤", "待補的 3 筆已於 12-20 補上，見紀錄 9", "之後補測 3 筆，結果見紀錄 10"):
             self.assertEqual(self.found(self.table(f"| 步驟減為 3 步 | {cell} | 無 |\n")), [], cell)
 
     def test_the_evidence_column_is_found_by_its_name(self):
@@ -137,6 +138,14 @@ class TestEveryClaimNeedsItsOwnEvidence(Gate3Case):
         self.assertEqual(ids(self.found(self.table("| 無 |  | 步驟減為 3 步 |\n", head=head))), {self.ID})
         head = "| 完成聲明 | 證據 | 驗證結果 | 缺口 |\n|---|---|---|---|\n"
         self.assertEqual(ids(self.found(self.table("| 步驟減為 3 步 |  | 通過 | 無 |\n", head=head))), {self.ID}, "a result is not evidence")
+        for kind in ("證據類型", "證據狀態", "Evidence type"):
+            head = f"| 完成聲明 | {kind} | 證據 |\n|---|---|---|\n"
+            self.assertEqual(ids(self.found(self.table("| 步驟減為 3 步 | 測試紀錄 |  |\n", head=head) + "\n缺口：無\n")), {self.ID}, kind)
+            self.assertEqual(self.found(self.table("| 步驟減為 3 步 |  | 測試紀錄第 12 筆 |\n", head=head) + "\n缺口：無\n"), [], kind)
+        for head in ("| 完成聲明 | 狀態 |\n|---|---|\n", "| 完成聲明 | 證據類型 |\n|---|---|\n", "| 項目 | 狀態 |\n|---|---|\n"):
+            found = self.found(self.table("| 步驟減為 3 步 | 完成 |\n", head=head) + "\n缺口：無\n")
+            self.assertEqual(ids(found), {self.ID}, "no evidence column at all: " + head)
+            self.assertIn("步驟減為 3 步", found[0])
 
     def test_a_table_with_one_field_per_row(self):
         for value, want in (("測試紀錄第 12 筆", set()), ("", {self.ID}), ("待補", {self.ID})):
@@ -147,15 +156,44 @@ class TestEveryClaimNeedsItsOwnEvidence(Gate3Case):
         found = self.found(self.table(self.GOOD) + second)
         self.assertEqual(ids(found), {self.ID})
         self.assertIn("匯出按鈕", found[0])
+        for header in ("項目", "交付內容"):  # it need not be called a claim
+            self.assertEqual(ids(self.found(self.table(self.GOOD) + second.replace("完成聲明", header))), {self.ID}, header)
         self.assertEqual(self.found(self.table(self.GOOD) + "\n## 前後數字\n\n| 指標 | 之前 | 之後 |\n| --- | --- | --- |\n| 步驟 |  | 3 |\n"), [])
 
-    def test_list_items_with_a_placeholder_are_blocked(self):
+    def test_a_list_is_not_evidence(self):
         good = "- 折扣正確套用：28 筆樣本訂單逐筆比對\n"
-        for item in ("- 步驟減為 3 步：待補\n", "- 步驟減為 3 步；證據：未驗證\n", "- 步驟減為 3 步，證據：無\n"):
-            found = self.found("\n## 證據對照\n\n" + good + item + "\n缺口：無\n")
-            self.assertEqual(ids(found), {self.ID}, item)
-            self.assertIn("步驟減為 3 步", found[0])
-        self.assertEqual(self.found("\n## 證據對照\n\n" + good + "- 缺口：無\n"), [])
+        for items in ("- 步驟減為 3 步，證據：\n\n", good + "- 匯出按鈕，證據：\n", "- 步驟減為 3 步\n", good, "證據：測試紀錄第 12 筆\n"):
+            found = self.found("\n## 證據對照\n\n" + items + "\n- 缺口：無\n")
+            self.assertEqual(ids(found), {self.ID}, items)
+            self.assertIn("對帳表", found[0])
+        self.assertEqual(ids(self.found("\n證據：測試紀錄第 12 筆\n缺口：無\n")), {self.ID})
+
+    def test_a_blank_list_item_next_to_a_filled_table_is_blocked(self):
+        for item in ("- 匯出按鈕，證據：\n", "- 匯出按鈕，**證據：**\n", "- 匯出按鈕；證據：未驗證\n", "匯出按鈕，證據：待補\n"):
+            for rest in ("", "\n- 缺口：無\n", "- 其他項目，證據：測試紀錄第 13 筆\n", "\n## 其他\n\n內容\n"):
+                found = self.found(self.table(self.GOOD) + "\n" + item + rest)
+                self.assertEqual(ids(found), {self.ID}, item + rest)
+                self.assertIn("匯出按鈕", found[0])
+        for item in ("- 匯出按鈕，證據：測試紀錄第 13 筆\n", "- 匯出按鈕，證據：\n  - 測試紀錄第 13 筆\n", "測試都在本機執行。\n", "以下各項都已完成，證據：\n\n| 完成聲明 | 證據 |\n| --- | --- |\n| 匯出按鈕 | 測試紀錄第 13 筆 |\n", "- 缺口：\n  - 跨幣別，證據：待補\n"):
+            self.assertEqual(self.found(self.table(self.GOOD) + "\n" + item), [], item)
+
+    def test_a_very_long_line_is_read_quickly(self):
+        start = time.monotonic()
+        for text in ("甲，" * 5000, "甲" * 10000, "a <pre> " * 2000):
+            self.assertEqual(self.found(self.table(self.GOOD) + "\n" + text + "\n"), [])
+            pm_gate._drop_code(text)
+        self.assertLess(time.monotonic() - start, 5)
+
+    def test_an_honest_gap_next_to_the_evidence_is_not_a_claim(self):
+        good = "\n## 證據與缺口\n\n### 證據\n\n| 完成聲明 | 證據 |\n| --- | --- |\n| 折扣正確套用 | 28 筆比對 |\n"
+        for gap in ("### 缺口\n\n| 項目 | 說明 |\n| --- | --- |\n| 跨幣別 | 尚未驗證 |\n", "### 缺口\n\n| 項目 | 證據 |\n| --- | --- |\n| 跨幣別 | 尚未驗證 |\n",
+                    "### 缺口\n\n- 跨幣別：尚未驗證\n", "### 尚未驗證\n\n#### 付款\n\n| 項目 | 說明 |\n| --- | --- |\n| 跨幣別 | 待補 |\n"):
+            self.assertEqual(self.found(good + "\n" + gap), [], gap)
+        self.assertEqual(ids(self.found(good.replace("28 筆比對", "") + "\n### 缺口\n\n無\n")), {self.ID})
+        only_gap = good.split("### 證據")[0] + "### 缺口\n\n| 項目 | 說明 |\n| --- | --- |\n| 跨幣別 | 下週用 3 筆訂單測試 |\n"
+        self.assertEqual(ids(self.found(only_gap)), {self.ID}, "a gap is not evidence")
+        hidden = "\n## 已補上的缺口\n\n| 完成聲明 | 證據 |\n| --- | --- |\n| 匯出按鈕 |  |\n"
+        self.assertEqual(ids(self.found(self.table(self.GOOD) + hidden)), {self.ID}, "a table of claims is checked under any heading")
 
     def test_html_reports_follow_the_same_rule(self):
         for cell, ok in (("測試紀錄第 12 筆", True), ("", False), ("未驗證", False)):

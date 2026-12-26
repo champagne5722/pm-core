@@ -283,7 +283,7 @@ class TestSelfCheck(CoreCase):
         self.assertEqual(self.failed()[0], set())
 
     def test_a_workflow_that_only_changed_its_pin_is_not_connected(self):
-        for name, item, needles in (("pm-gate.yml", "PR 檢查流程檔", ("--pr-body", "--pr-reviews", "--diff-files", "--base")),
+        for name, item, needles in (("pm-gate.yml", "PR 檢查流程檔", ("--pr-body", "--pr-reviews", "--diff-files", "--base", "branches:")),
                                     ("pm-handoff-gate.yml", "交接白板流程檔", ("minute: '2-digit'", "--latest-comment-date"))):
             path = self.target / ".github/workflows" / name
             good = path.read_text(encoding="utf-8")
@@ -436,7 +436,7 @@ class TestExistingProject(CoreCase):
         self.assertEqual(sent["bypass_actors"], [], "nobody may skip it, administrators included")
         self.assertEqual((sent["target"], sent["enforcement"], sent["conditions"]), ("branch", "active", {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}}))
         (rule,) = sent["rules"]
-        self.assertEqual((rule["type"], rule["parameters"]["required_status_checks"]), ("required_status_checks", [{"context": "pm-gate"}]))
+        self.assertEqual((rule["type"], rule["parameters"]["required_status_checks"]), ("required_status_checks", [{"context": "pm-gate", "integration_id": 15368}]), "only GitHub Actions may report it")
         writes = [l for l in (self.gh / "calls").read_text().splitlines() if "--method" in l]
         self.assertEqual(len(writes), 1, "no existing protection or ruleset is touched")
         self.assertIn("--method POST", writes[0])
@@ -465,6 +465,25 @@ class TestExistingProject(CoreCase):
         code, text = self.connect()
         self.assertEqual(code, 1)
         self.assertIn("origin", text)
+
+    def test_the_pr_check_listens_to_the_real_main_branch(self):
+        self.remote()
+        self.allow_rulesets()
+        self.assertEqual(self.connect()[0], 0)
+        path = self.target / ".github/workflows/pm-gate.yml"
+        self.assertIn("branches: [main]", path.read_text(encoding="utf-8"))
+        for name in list(self.gh.glob("repos_*_main")):  # the same project with another main branch
+            name.rename(name.with_name(name.name.replace("_main", "_trunk")))
+        (self.gh / "repos_acme-org_shop").write_text(json.dumps({"default_branch": "trunk"}), encoding="utf-8")
+        check = self.run_core("--check")
+        self.assertEqual({k for k, v in self.results(check).items() if v == "不通過"}, {"主線必過檢查"})
+        self.assertIn("branches", check.stdout)
+        self.assertIn("trunk", check.stdout)
+        path.unlink()
+        subprocess.run(["git", "-C", str(self.target), "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"], check=True)
+        self.assertEqual(self.connect()[0], 0)
+        self.assertIn("branches: [trunk]", path.read_text(encoding="utf-8"))
+        self.assertEqual(self.run_core("--check").returncode, 0)
 
     def test_github_is_only_changed_when_asked(self):
         self.remote()

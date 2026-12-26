@@ -87,6 +87,29 @@ class TestRepeatNeedsANewCheck(Gate4Case):
         self.assertEqual(len(self.change(row(), row())), 1)
         self.assertEqual(len(self.change(row(), row(check="tests/test_old.py"))), 1)
 
+    def test_a_renamed_category_is_not_a_new_mistake(self):
+        old = [row(date="2026-12-20"), row(date="2026-12-21", trigger="換了試算表", check="tests/test_old.py")]
+        self.base(*old)
+        renamed = [r.replace("金額單位寫錯", "單位錯誤") for r in old]
+        self.assertEqual(self.change(*renamed), [])
+        new = row(category="單位錯誤", date="2026-12-28", check="tests/test_old.py")
+        self.assertEqual(len(self.change(*renamed, new)), 1, "a repeat added while renaming still needs its check")
+        self.assertEqual(self.change(*renamed, new, files=["tests/test_old.py"]), [])
+        self.assertEqual(len(self.change(renamed[0], old[1], row(date="2026-12-28", check="tests/test_old.py"))), 1, "renaming an old row away makes no room for a new one")
+
+    def test_two_file_names_that_look_alike_are_two_checks(self):
+        self.write("tests/testold.py", "")
+        self.base(row(), row(date="2026-12-21", check="tests/test_old.py"))
+        self.assertEqual(self.change(row(), row(date="2026-12-21", check="tests/testold.py"), files=["tests/testold.py"]), [])
+        third = row(date="2026-12-29", check="tests/testold.py")
+        self.assertEqual(self.change(row(), row(date="2026-12-21", check="tests/test_old.py"), third, files=["tests/testold.py"]), [])
+
+    def test_a_check_added_to_the_older_row_counts(self):
+        self.base(row())
+        self.write("tests/test_new.py", "")
+        rows = [row(check="tests/test_new.py"), row(date="2026-12-28")]
+        self.assertEqual(self.change(*rows, files=["tests/test_new.py"]), [])
+
     def test_an_unchanged_log_and_a_moved_log_add_nothing(self):
         rows = [row(), row(check="tests/test_old.py")]
         self.base(*rows)

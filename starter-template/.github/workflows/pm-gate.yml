@@ -2,6 +2,7 @@ name: PM Gate
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened, ready_for_review]
+    branches: [main] # the main branch only: a pass belongs to the commit, so one given for another branch would open this one too
 permissions:
   contents: read
   pull-requests: write # only for the single result comment

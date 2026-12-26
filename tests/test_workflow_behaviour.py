@@ -10,7 +10,7 @@ import zipfile
 from pathlib import Path
 
 from helpers import CLOSING, ROOT, VERDICT, init_repo, spec_text
-from workflow_runner import Job
+from workflow_runner import Job, starts
 
 import weekly_audit
 
@@ -60,20 +60,23 @@ class PullRequestCase(WorkflowCase):
         self.kept = []
         self.draft = False
         self.jobs = []
+        self.checks = []  # (workflow, name of the check, commit, result)
 
     @property
     def sha(self):
         return self.state["pull"]["head"]["sha"]
 
-    def job(self, workflow, event, **payload):
-        pull = {"number": 7, "draft": self.draft, "base": {"sha": self.main}, "head": {"sha": self.sha}, **payload}
-        self.jobs.append(Job(workflow, self.base / "runner", self.origin, self.state, event, {"pull_request": pull}))
+    def job(self, workflow, event, base="main", sender="owner"):
+        pull = {"number": 7, "draft": self.draft, "base": {"sha": self.main, "ref": base}, "head": {"sha": self.sha}}
+        payload = {"pull_request": pull, "repository": {"default_branch": "main"}, "sender": {"login": sender}}
+        self.jobs.append(Job(workflow, self.base / "runner", self.origin, self.state, event, payload, actor=sender))
         return self.jobs[-1]
 
     def check(self, run_id):
         """One attempt of the PR check. GitHub drops the artifacts of the attempt before it."""
         job = self.job(GATE, "pull_request")
         result = job.run()
+        self.checks.append((GATE, job.name, self.sha, result))
         self.state["artifacts"][str(run_id)] = []
         for name, text in job.artifacts.items():
             packed = io.BytesIO()
@@ -91,7 +94,11 @@ class PullRequestCase(WorkflowCase):
         rows = weekly_audit.audit(records, max(r["_ts"] for r in records))["checks"]
         return next(c for c in rows if c["check_id"] == "GATE-C-NO-BLIND-REVIEW")
 
-    def pull_request_event(self):
+    def pull_request_event(self, action="synchronize", base="main"):
+        """The result of the PR check, or None when no check was started."""
+        self.assertFalse(starts(RERUN, "pull_request", action, base))
+        if not starts(GATE, "pull_request", action, base):
+            return None
         result = self.check(len(self.state["runs"]) + 1)
         self.state["runs"].append({"id": len(self.state["runs"]) + 1, "event": "pull_request", "head_sha": self.sha, "status": "completed",
                                    "conclusion": result, "path": ".github/workflows/pm-gate.yml"})
@@ -101,11 +108,14 @@ class PullRequestCase(WorkflowCase):
         """Submits a review and lets GitHub do what the workflow asked for. Returns the result of the rerun workflow."""
         self.state["reviews"].append({"body": VERDICT.replace("通過", verdict), "state": state, "commit_id": self.sha, "user": {"login": login},
                                       "submitted_at": f"2026-12-20T10:{len(self.state['reviews']):02}:00Z"})
-        return self.after_review()
+        return self.after_review(sender=login)
 
-    def after_review(self):
-        job = self.job(RERUN, "pull_request_review")
+    def after_review(self, action="submitted", sender="owner", base="main"):
+        self.assertFalse(starts(GATE, "pull_request_review", action, base), "a second event would report a second check with the same name")
+        self.assertTrue(starts(RERUN, "pull_request_review", action, base))
+        job = self.job(RERUN, "pull_request_review", base, sender)
         result = job.run()
+        self.checks.append((RERUN, job.name, self.sha, result))
         self.kept += job.artifacts.values()
         for run_id in self.state.pop("reruns", []):
             conclusion = self.check(run_id)
@@ -113,9 +123,9 @@ class PullRequestCase(WorkflowCase):
         return result
 
     def mergeable(self):
-        """GitHub looks at the newest run of the required check. A skipped job counts as passed."""
-        runs = [r for r in self.state["runs"] if r["head_sha"] == self.sha]
-        return bool(runs) and runs[-1]["conclusion"] in ("success", "skipped")
+        """GitHub's documented rule: of each workflow that reports the required check for this commit, the newest result counts. Skipped is passed."""
+        newest = {workflow: result for workflow, name, sha, result in self.checks if name == "pm-gate" and sha == self.sha}
+        return bool(newest) and all(result in ("success", "skipped") for result in newest.values())
 
 
 class TestReviewUnlocksTheMerge(PullRequestCase):
@@ -135,7 +145,7 @@ class TestReviewUnlocksTheMerge(PullRequestCase):
         self.review_event("不通過", state="CHANGES_REQUESTED")
         self.assertFalse(self.mergeable())
         self.state["reviews"][-1]["state"] = "DISMISSED"
-        self.after_review()
+        self.after_review("dismissed")
         self.assertFalse(self.mergeable(), "withdrawing the refusal does not bring the older pass back")
         self.review_event()
         self.assertTrue(self.mergeable())
@@ -149,8 +159,34 @@ class TestReviewUnlocksTheMerge(PullRequestCase):
 
     def test_a_review_by_an_outsider_changes_nothing(self):
         self.pull_request_event()
-        self.review_event(login="stranger")
+        self.state["permissions"]["reader"] = "read"
+        for login in ("stranger", "reader"):
+            self.assertEqual(self.review_event(login=login), "success")
+            self.assertEqual(self.checks[-1][0], RERUN, "it uses up none of the 50 reruns")
         self.assertFalse(self.mergeable())
+        self.review_event()
+        self.assertTrue(self.mergeable())
+
+    def test_an_outsider_cannot_cancel_the_rerun_that_a_review_waits_for(self):
+        first, again, outsider = (self.job(RERUN, "pull_request_review", sender=who) for who in ("owner", "owner", "stranger"))
+        self.assertTrue(first.cancels)
+        self.assertEqual(first.group, again.group, "a newer review by the same account replaces the wait of the older one")
+        self.assertNotEqual(first.group, outsider.group)
+        check = self.job(GATE, "pull_request")
+        self.assertTrue(check.cancels)
+        self.assertNotIn(check.group, (first.group, outsider.group))
+
+    def test_a_pass_is_only_given_for_the_main_branch(self):
+        self.assertIsNone(self.pull_request_event("opened", base="feature-x"), "a pass on this commit would also open the main branch")
+        self.assertEqual(self.after_review(base="feature-x"), "skipped", "there is no check to rerun")
+        self.assertFalse(self.mergeable())
+        self.assertEqual(self.pull_request_event("edited"), "failure", "pointing the PR at the main branch starts the check")
+
+    def test_every_change_of_the_pr_starts_the_check(self):
+        for action in ("opened", "edited", "synchronize", "reopened", "ready_for_review"):
+            self.assertTrue(starts(GATE, "pull_request", action, "main"), action)
+        for action in ("submitted", "edited", "dismissed"):
+            self.assertTrue(starts(RERUN, "pull_request_review", action, "main"), action)
 
     def test_a_review_sent_while_the_check_runs_waits_for_it(self):
         self.pull_request_event()

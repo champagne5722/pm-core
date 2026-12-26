@@ -176,15 +176,17 @@ GAP_RE = re.compile(r"缺口|未驗證|尚未驗證|未完成|未涵蓋|\bgaps?\
 CLAIM_RE = re.compile(r"全部完成|全部通過|全數通過|都沒問題|一切正常|沒有問題|all good|all done|all passed|\bLGTM\b|100\s*%\s*完成", re.I)
 YES_RE = re.compile(r"^\W*(?:是(?!否)|(?:yes|true|y)\b)", re.I)
 # The whole evidence cell. "原本未驗證的 3 筆已補測" says something, "尚未驗證" does not.
-NO_EVIDENCE_RE = re.compile(r"\W*(?:(?:目前|暫時?|尚|還|仍)*(?:無|沒有?|未|待)(?:經|有)?(?:補充?|驗證?|測試?|實測|查證?|確認|定|提供|附上?|完成)*(?:證據|佐證|資料|紀錄)*"
-                            r"|none|n/?a|tbd|todo|pending|(?:un|not )(?:yet )?verified|略)?\W*", re.I)
+NO_EVIDENCE_RE = re.compile(r"\W*(?:(?:目前|暫時?|尚|還|仍)*(?:無|沒有?|未|待|[稍之日]後)(?:經|有|再|會)?(?:補[充上件齊]?|驗證?|測試?|實測|執行|查證?|確認|定|提供|附上?|完成)*(?:證據|佐證|資料|紀錄)*"
+                            r"|(?:進行|處理|測試|驗證|執行)中|none|n/?a|tb[ad]|todo|pending|in progress|(?:un|not )(?:yet )?(?:verified|tested)|略)?\W*", re.I)
+KIND_RE = re.compile(r"(?:類型|種類|類別|狀態|\b(?:type|kind|status))\W*$", re.I)  # a column that sorts the claims, not one that proves them
 VERDICT_RE = re.compile(r"^(?:已?通過|已?完成|是|否|yes|no|ok|pass(?:ed)?|approved?|lgtm|done)$", re.I)
 PR_NAME = "PR 說明"
 APPROVAL_HINT = "只寫核准人與日期，含有「不、未、沒、無、免」這類否定字、駁回或待定都不算核准"
 NAME_HINT = "寫人名或模型名稱與版本，不要放在括號裡，括號內的字不算名稱"
 PASS_RE = re.compile(r"通過|pass(?:ed)?|approved?", re.I)  # the whole verdict, so "不通過" or "修好後通過" is not a pass
 WRITE_PERMISSIONS = ("admin", "write")  # as GitHub reports them; maintain counts as write
-# A new PR has no review yet, so this result is expected. The weekly audit does not count it as a catch.
+# A new PR has no review yet, and neither has a new push, so these results are expected. The weekly audit does not count them as a catch.
+REVIEW_OUTDATED = "GATE-C-NO-BLIND-REVIEW: 審查的是舊版本，請對目前版本重新審查"
 WAITING_FOR_REVIEW = "GATE-C-NO-BLIND-REVIEW: 沒有獨立盲審。請由另一個模型用 PR 的「送出審查」寫明獨立盲審者與審查結論"
 PR_WORKFLOW, REVIEW_WORKFLOW, HANDOFF_WORKFLOW = (f".github/workflows/{name}.yml" for name in ("pm-gate", "pm-gate-review", "pm-handoff-gate"))
 GATE_SETTINGS = ("project.yaml", PR_WORKFLOW, REVIEW_WORKFLOW, HANDOFF_WORKFLOW)  # a PR that changes these changes its own checks
@@ -361,10 +363,22 @@ def _drop_comments(text: str) -> str:
 
 
 def _drop_code(text: str) -> str:
-    """Text without Markdown code blocks: fenced ones, and lines indented by four spaces or a tab after a blank line."""
-    kept, fence, indented, previous = [], "", False, ""
-    for line in text.splitlines():
-        m = re.match(r"\s*(?:[-*+]\s+)?(`{3,}|~{3,})(.*)$", line)
+    """Text without code blocks: fenced ones, <pre> and <code>, and lines indented by four spaces or a tab after a blank line."""
+    kept, fence, tag, indented, previous = [], "", "", False, ""
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if not fence and not tag:  # a tag that is only mentioned in `code` opens nothing, nor does a <code> that is never closed
+            m = re.search(r"<(pre|code)\b", re.sub(r"(`+)[^`]+\1", lambda c: " " * len(c.group(0)), line), re.I)
+            if m and (m.group(1).lower() == "pre" or re.search("</code>", "\n".join([line[m.end():], *lines[i + 1:]]), re.I)):
+                tag = m.group(1)
+                kept.append(line[:m.start()])
+                line = line[m.end():]
+        if tag:
+            _, closed, line = re.search(rf"^(.*?)(</{tag}>|$)(.*)$", line, re.I).groups()
+            if not closed:
+                continue
+            tag = ""
+        m = re.match(r"\s*(?:[-*+]\s+)?(`{3,}(?!.*`)|~{3,})(.*)$", line)
         if fence:
             if m and m.group(1).startswith(fence) and not m.group(2).strip():
                 fence = ""
@@ -898,6 +912,13 @@ def _no_evidence(cell: str) -> bool:
     return bool(NO_EVIDENCE_RE.fullmatch(cell) or (re.search(r"\w", bare) and NO_EVIDENCE_RE.fullmatch(bare)))
 
 
+def _claimed_proof(line: str) -> str | None:
+    """What a line outside a table gives as evidence for its own claim, as in "某項完成，證據：紀錄 3". None when it is not such a line."""
+    m = None if "|" in line else re.search(r"(?:" + L_PROOF + r")[*_\s]*[:：][*_\s]*(.*)$", line, re.I)
+    claim = re.split(r"[\s，,；;。:：]", line[:m.start()])[:-1] if m else []
+    return m.group(1) if m and any(re.search(r"[^\W\d_]", part) for part in claim) else None
+
+
 def _tables(text: str) -> list[list[list[str]]]:
     """Every run of table lines as rows of cells, header first. Works without outer pipes and without a |---| rule."""
     tables: list[list[list[str]]] = [[]]
@@ -909,16 +930,22 @@ def _tables(text: str) -> list[list[list[str]]]:
     return [rows for rows in tables if rows]
 
 
+def _proof_columns(header: list[str]) -> list[int]:
+    """The columns that hold evidence. One that is named just "證據" wins over "證據說明"; "證據類型" never holds any."""
+    named = [i for i, h in enumerate(header) if re.search(L_PROOF, h, re.I) and not re.search(L_CLAIM, h, re.I)]
+    return [i for i in named if re.fullmatch(r"[\W_]*(?:" + L_PROOF + r")[\W_]*", header[i], re.I)] or [i for i in named if not KIND_RE.search(header[i])]
+
+
 def _table_evidence(rows: list[list[str]]) -> tuple[int, list[str]]:
     """(rows with evidence, claims without) of one table."""
     header, *body = rows
     if re.search(L_PROOF, header[0], re.I) and any(re.fullmatch(r"缺口\w*|gaps?", cells[0], re.I) for cells in body):  # one field per row
         return (0, [header[0]]) if _no_evidence(" ".join(header[1:])) else (1, [])
-    columns = lambda label: [i for i, h in enumerate(header) if re.search(label, h, re.I)]
-    claims = columns(L_CLAIM)
-    proof = [i for i in columns(L_PROOF) or columns(L_EVIDENCE) if i not in claims]
-    if not proof:  # a table under an evidence heading whose columns have other names
-        proof = [i for i in range(1, len(header)) if i not in claims and not GAP_RE.search(header[i])]
+    claims = [i for i, h in enumerate(header) if re.search(L_CLAIM, h, re.I)]
+    others = [i for i, h in enumerate(header) if i not in claims and not KIND_RE.search(h)]
+    proof = _proof_columns(header) or [i for i in others if re.search(L_EVIDENCE, header[i], re.I)]
+    if not proof and not claims:  # a table under an evidence heading whose columns have other names
+        proof = [i for i in others if i and not GAP_RE.search(header[i])]
     good, unbacked = 0, []
     for n, cells in enumerate(body, 1):
         if all(map(_no_evidence, cells)) and not any(re.search(r"\w", cells[i]) for i in claims if i < len(cells)):
@@ -930,30 +957,38 @@ def _table_evidence(rows: list[list[str]]) -> tuple[int, list[str]]:
     return good, unbacked
 
 
+def _without_gaps(text: str) -> str:
+    """Text without the gap statement, as a section or as a list item with nested lines. An honest gap is not a claim without evidence."""
+    kept, level, indent = [], 0, -1
+    for line in text.splitlines():
+        heading, item = HEADING_RE.match(line.strip()), re.match(r"(\s*)(?:[-*+]\s+)?[*_]*(?:缺口|gaps?\b)", line, re.I)
+        if heading and not 0 < level < len(heading.group(1)):
+            level = len(heading.group(1)) if GAP_RE.search(heading.group(2)) and not re.search(L_EVIDENCE, heading.group(2), re.I) else 0
+        nested = indent >= 0 and (not line.strip() or len(line) - len(line.lstrip()) > indent)
+        if not nested:
+            indent = len(item.group(1)) if item else -1
+        if not level and indent < 0:
+            kept.append(line)
+    return "\n".join(kept)
+
+
 def _evidence(visible: str) -> tuple[int, list[str]]:
-    """(items with evidence, claims without), from the evidence section and from every other table of claims."""
-    section = field(visible, L_EVIDENCE, mode="heading")
-    everywhere = _tables(visible)
-    has = lambda rows, *labels: all(re.search(label, " ".join(rows[0]), re.I) for label in labels)
-    tables = _tables(section) if section is not None else [rows for rows in everywhere if has(rows, L_EVIDENCE)][:1]
-    tables += [rows for rows in everywhere if has(rows, L_PROOF, L_CLAIM) and rows not in tables]
+    """(claims with evidence, claims without). Only tables prove something: the ones in the evidence section, and every other one with an evidence column."""
+    claimed = _without_gaps(visible)
+    section = field(claimed, L_EVIDENCE, mode="heading")
+    tables = _tables(section) if section is not None else [rows for rows in _tables(claimed) if re.search(L_EVIDENCE, " ".join(rows[0]), re.I)][:1]
+    tables += [rows for rows in _tables(claimed) if _proof_columns(rows[0]) and rows not in tables]
+    tables += [rows for rows in _tables(visible) if _proof_columns(rows[0]) and re.search(L_CLAIM, " ".join(rows[0]), re.I) and rows not in tables]
     good, unbacked = 0, []
     for rows in tables:
         found, missing = _table_evidence(rows)
         good, unbacked = good + found, unbacked + missing
-    if not tables:
-        block = section if section is not None else field(visible, L_EVIDENCE, mode="inline") or ""
-        for line in block.splitlines():
-            item = line.strip()
-            said = re.search(r"(?:" + L_PROOF + r")\s*[:：]\s*(.*)$", item, re.I)
-            tail = re.search(r"[:：]\s*(\S.*)$", item)
-            if re.match(r"[\W\d_]*(?:缺口|gaps?\b)", item, re.I):
-                continue
-            # After a plain label "無" may be an answer, as in "異常：無". After "證據：" it never is.
-            if (said and said.group(1) and _no_evidence(said.group(1))) or (tail and re.search(r"[補驗測查]|tbd|todo", tail.group(1), re.I) and _no_evidence(tail.group(1))):
-                unbacked.append(re.sub(r"^[\s>*+\-]+", "", item))
-            elif len(item) >= 8 and not _is_rule(line):
-                good += 1
+    lines = [line for line in (section or "").splitlines() if line.strip()] + [""]
+    for line, following in zip(lines, lines[1:]):  # a list proves nothing, but a claim in it that admits to have no evidence is not let through
+        said = _claimed_proof(line)
+        continues = following.lstrip().startswith("|") or len(following) - len(following.lstrip()) > len(line) - len(line.lstrip())
+        if said is not None and _no_evidence(said) and (re.search(r"\w", said) or not continues):
+            unbacked.append(re.sub(r"^[\s>*+\-]+", "", line).strip())
     return good, unbacked
 
 
@@ -1004,10 +1039,10 @@ def _proof_findings(name: str, visible: str) -> list[str]:
     findings: list[str] = []
     backed, unbacked = _evidence(visible)
     if unbacked:
-        findings.append(f"GATE-C-NO-EVIDENCE: {name} 有 {len(unbacked)} 條完成聲明沒有證據：{'、'.join(unbacked[:5])}。證據空白，或只寫「待補」「未驗證」「無」都不算。還沒完成或還沒驗證的項目，移到缺口說明")
+        findings.append(f"GATE-C-NO-EVIDENCE: {name} 有 {len(unbacked)} 條完成聲明沒有證據：{'、'.join(unbacked[:5])}。對帳表要有「證據」欄；證據空白，或只寫「待補」「未驗證」「無」都不算。還沒完成或還沒驗證的項目，移到缺口說明")
     elif not backed:
         claim = "宣稱完成或全部通過，但" if CLAIM_RE.search(visible) else ""
-        findings.append(f"GATE-C-NO-EVIDENCE: {name} {claim}沒有證據對照段落或表格（每項完成聲明要對到一筆證據）")
+        findings.append(f"GATE-C-NO-EVIDENCE: {name} {claim}沒有寫了證據的對帳表（表頭寫「完成聲明」與「證據」，每項聲明一列。清單不算證據）")
     if not GAP_RE.search(visible):
         findings.append(f"GATE-C-NO-GAP-STATEMENT: {name} 沒有說明缺口（沒有缺口也要明寫「缺口：無」）")
     return findings
@@ -1050,7 +1085,7 @@ def _drop_empty_fields(text: str) -> str:
         if heading or re.fullmatch(r"#{1,6}", bare):
             if not following or (next_heading and heading and len(next_heading.group(1)) <= len(heading.group(1))):
                 continue
-        elif re.search(r"[:：][*_]*$", bare):
+        elif re.search(r"[:：][*_]*$", bare) and _claimed_proof(bare) is None:  # a claim with blank evidence is not an unfilled label
             marker = re.match(r"[\s>*+\-]*", line).group(0)
             after = kept[-1] if kept else ""
             sibling = re.match(r"[\s>*+\-]*", after).group(0) == marker and re.match(r"[^:：|]{1,20}[:：]", after[len(marker):])
@@ -1115,7 +1150,7 @@ def check_pr_review(pr_body: str, pr_reviews: str) -> tuple[list[str], dict[str,
     elif latest["state"] == "DISMISSED":
         problems.append("最新一則審查已撤銷，更早的審查不會恢復效力。請對目前版本重新送出審查")
     elif latest["commit_id"] != data["head_sha"]:
-        problems.append("審查的是舊版本，請對目前版本重新審查")
+        problems.append(REVIEW_OUTDATED.partition(": ")[2])
     else:
         if latest["state"] == "CHANGES_REQUESTED" or not passed:
             problems.append("最新一則審查的結論不是通過。通過時，審查內文要有獨立的一行「審查結論：通過」，其他提到「審查結論」的地方也只能寫通過")
@@ -1153,13 +1188,20 @@ def _error_rows(text: str) -> list[tuple[int, dict[str, str]]]:
     return rows
 
 
-def _checks_by_category(rows: list[tuple[int, dict[str, str]]]) -> dict[str, tuple[str, list[str]]]:
-    """category key -> (name as first written, the check cell of every row)"""
-    seen: dict[str, tuple[str, list[str]]] = {}
-    for _, row in rows:
-        if not _blank(row["類別"]):
-            seen.setdefault(_norm(row["類別"]), (row["類別"], []))[1].append(row["補了什麼檢查"])
-    return seen
+def _match_old_rows(rows: list[dict[str, str]], old: list[dict[str, str]]) -> tuple[list[dict[str, str] | None], list[dict[str, str]]]:
+    """(for each row the row it was before this change, or None when it is new; the old rows that are gone).
+
+    A row is the same one when nothing changed, else when date and trigger did not, else when category and check did not.
+    """
+    was: list[dict[str, str] | None] = [None] * len(rows)
+    left = list(old)
+    for same in (("日期", "觸發條件", "類別", "補了什麼檢查"), ("日期", "觸發條件"), ("類別", "補了什麼檢查")):
+        for i, row in enumerate(rows):
+            if was[i] is None:
+                was[i] = next((o for o in left if all(o[k] == row[k] for k in same)), None)
+                if was[i] is not None:
+                    left.remove(was[i])
+    return was, left
 
 
 def _error_log_path(cfg_gates: dict[str, Any]) -> str:
@@ -1199,22 +1241,20 @@ def check_error_log(path: Path, repo: Path, changed: set[str] | None = None, bef
             findings.append(f"GATE-D-ERROR-LOG: {path.name} 第 {lineno} 行沒有填：{'、'.join(blank)}（第一次發生時，「補了什麼檢查」寫「只記錄」）")
     if changed is None or path.relative_to(repo).as_posix() not in changed:
         before = text  # nothing was added, or nobody said what changed
-    earlier = _checks_by_category(_error_rows(before))
-    for key, (category, checks) in _checks_by_category(rows).items():
+    cells = [row for _, row in rows]
+    was, gone = _match_old_rows(cells, [row for _, row in _error_rows(before)])
+    for key in dict.fromkeys(_norm(row["類別"]) for row in cells if not _blank(row["類別"])):
+        mine = [(row, old) for row, old in zip(cells, was) if _norm(row["類別"]) == key]
+        category, checks = mine[0][0]["類別"], [row["補了什麼檢查"] for row, _ in mine]
         files = [_check_files(c, path.parent, repo) for c in checks]
         unchecked = sum(not f for f in files)
         if unchecked > 1:
             findings.append(f"GATE-D-ERROR-LOG: {path.name} 的類別「{category}」已經是第 {len(checks)} 次發生，其中 {unchecked} 列沒有指到檢查。"
                             "只有第一次可以只記錄，其餘每一列的「補了什麼檢查」都要寫出專案內實際存在的測試或檢查程式路徑（程式檔或 .github/workflows/ 的流程檔）")
             continue
-        old = list(earlier.get(key, ("", []))[1])
-        repeats = len(checks) - max(len(old), 1)  # rows this change adds, without the first time ever
-        fresh = 0
-        for cell, named in zip(checks, files):
-            if cell in old:
-                old.remove(cell)
-            else:
-                fresh += bool(named & (changed or set()))
+        known = sum(old is not None for _, old in mine) + sum(_norm(row["類別"]) == key for row in gone)
+        repeats = len(checks) - max(known, 1)  # rows this change adds, without the first time ever
+        fresh = sum(bool(named & (changed or set())) for (row, old), named in zip(mine, files) if old is None or old["補了什麼檢查"] != row["補了什麼檢查"])
         if fresh < repeats:
             findings.append(f"GATE-D-ERROR-LOG: {path.name} 的類別「{category}」已經是第 {len(checks)} 次發生，但沒有附上新的檢查。"
                             "「補了什麼檢查」要指到這次變更新增或修改的測試或檢查程式，只指到原本就有、這次沒動的檔案不算")
@@ -1433,9 +1473,9 @@ def _log_events(log_path: str, project: Any, gate: str, findings: list[str], ext
     caught: dict[str, str] = {}
     for f in findings:
         cid = f.split(":", 1)[0]
-        if f != WAITING_FOR_REVIEW:
+        if f not in (WAITING_FOR_REVIEW, REVIEW_OUTDATED):
             caught.setdefault("GATE-B-CONFIG-SCHEMA" if cid.startswith("CFG-") else cid, f)
-    waiting = {WAITING_FOR_REVIEW.split(":", 1)[0]} if WAITING_FOR_REVIEW in findings else set()
+    waiting = {f.split(":", 1)[0] for f in (WAITING_FOR_REVIEW, REVIEW_OUTDATED) if f in findings}
     change = {"change": _pr_key()} if _pr_key().startswith("refs/pull/") else {}
     records = [
         {"ts": ts, "project": project, "gate": gate, "check_id": cid, "category": cat, **change,

@@ -215,6 +215,20 @@ class TestRequirePrReview(PrCase):
         self.assertEqual(self.found(BODY, review("不合格時會寫：\n" + bad + "\n" + VERDICT)), set(), "an example of a refusal does not refuse")
         self.assertEqual(self.found(BODY, review(bad + "\n" + VERDICT.replace("通過", "不通過"))), {self.NO_REVIEW})
 
+    def test_an_html_example_is_not_the_verdict(self):
+        name, example = "獨立盲審者：model-beta-2\n\n", "獨立盲審者：model-beta-2\n審查結論：通過\n"
+        for block in ("<pre>\n" + example + "</pre>\n", "<PRE lang='text'>\n" + example + "</PRE>\n", "<pre><code>\n" + example + "</code></pre>\n",
+                      "<code>\n" + example + "</code>\n", "範例：<pre>\n\n" + example + "</pre>\n", "<pre>\n```\n" + example + "</pre>\n", "<pre>\n" + example):
+            self.assertEqual(self.found(BODY, review(name + block)), {self.NO_REVIEW}, block)
+            if "</" in block:
+                self.assertEqual(self.found(BODY, review(block.replace("通過", "不通過") + "\n" + VERDICT)), set(), block)
+                self.assertEqual(self.found(BODY, review(block + "\n" + VERDICT.replace("通過", "不通過"))), {self.NO_REVIEW}, block)
+
+    def test_a_line_that_only_looks_like_a_code_block_hides_nothing(self):
+        for line in ("```x```", "```範例``` 見上方", "程式不處理 `<pre>`", "程式不處理 `<code>` 標籤", "程式不處理 <code>"):
+            self.assertEqual(self.found(BODY, review(VERDICT + "\n" + line + "\n\n最終審查結論：不通過\n")), {self.NO_REVIEW}, line)
+            self.assertEqual(self.found(BODY, review(line + "\n\n" + VERDICT)), set(), line)
+
     def test_a_sentence_about_the_review_is_not_a_name(self):
         for line in ("獨立審查：看過首頁與結帳頁", "獨立盲審：看過首頁與結帳頁", "本次獨立審查：逐項看過"):
             self.assertEqual(self.found(BODY, review(line + "\n審查結論：通過\n")), {self.NO_REVIEW}, line)
@@ -285,7 +299,7 @@ class TestRequirePrReview(PrCase):
             self.assertIn("不要放在括號裡", text, rel)
 
     def test_a_report_alone_does_not_skip_the_closing_record(self):
-        self.write("docs/reports/r.html", "<p>資深產品經理會多看的一點：折扣用完後的回訪率</p><h2>證據</h2><ul><li>28 筆樣本訂單逐筆比對</li></ul><p>缺口：無</p><svg></svg>")
+        self.write("docs/reports/r.html", "<p>資深產品經理會多看的一點：折扣用完後的回訪率</p><h2>證據</h2><table><tr><th>完成聲明</th><th>證據</th></tr><tr><td>折扣正確</td><td>28 筆樣本訂單逐筆比對</td></tr></table><p>缺口：無</p><svg></svg>")
         builder, changed = "建置者：model-alpha-1\n", ["docs/reports/r.html"]
         self.assertEqual(self.found(builder, review(), changed=changed), {"GATE-C-CLOSING-INCOMPLETE"})
         self.assertEqual(self.found(builder + CLOSING, review(), changed=changed), set())
@@ -300,7 +314,10 @@ class TestRequirePrReview(PrCase):
             return next(r["result"] for r in rows if r.get("check_id") == self.NO_REVIEW)
         self.assertEqual(result(BODY), "waiting")
         self.assertEqual(result(BODY, review()), "pass")
-        for reviews in ((review(VERDICT.replace("通過", "不通過")),), (review(commit=OLD_SHA),), (review(permission="read"),)):
+        for verdict in ("通過", "不通過"):
+            self.assertEqual(result(BODY, review(VERDICT.replace("通過", verdict), commit=OLD_SHA)), "waiting", "a push after a review waits for the next one")
+        self.assertEqual(result(BODY.replace("- 建置者：model-alpha-1\n", ""), review(commit=OLD_SHA)), "catch")
+        for reviews in ((review(VERDICT.replace("通過", "不通過")),), (review(permission="read"),)):
             self.assertEqual(result(BODY, *reviews), "catch")
         self.assertEqual(result(BODY.replace("- 建置者：model-alpha-1\n", "")), "catch", "a missing builder is a real mistake")
 
@@ -593,7 +610,7 @@ class TestWorkflowTemplates(unittest.TestCase):
 
     def test_triggers_permissions_and_loop_guard(self):
         caller, handoff, rerun = (p.read_text(encoding="utf-8") for p in (self.CALLER, self.HANDOFF, self.RERUN))
-        for needle in ("types: [opened, edited, synchronize, reopened, ready_for_review]",
+        for needle in ("types: [opened, edited, synchronize, reopened, ready_for_review]", "branches: [main]",
                        "contents: read", "pull-requests: write", "core.quotePath=false", "--no-renames", "<!-- pm-gate-summary -->"):
             self.assertIn(needle, caller)
         self.assertNotIn("pull_request_review", caller, "a second event would report a second check with the same name")

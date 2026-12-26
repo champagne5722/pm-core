@@ -33,12 +33,13 @@ PR_TEMPLATE, ISSUE_TEMPLATE = ".github/PULL_REQUEST_TEMPLATE.md", ".github/ISSUE
 ENTRY, ENTRY_SECTION = "AGENTS.md", r"每個變更要交(?:出)?什麼"
 EXISTING_FILES = (ENTRY, "project.yaml", PR_WORKFLOW, REVIEW_WORKFLOW, HANDOFF_WORKFLOW, ISSUE_TEMPLATE, PR_TEMPLATE, pm_gate.ERROR_LOG_DEFAULT)
 # Without these the workflow still runs, but a gate silently has nothing to check.
-WORKFLOW_NEEDS = {PR_WORKFLOW: ("--diff-files", "--base", "--pr-body", "--pr-reviews"), REVIEW_WORKFLOW: ("pull_request_review:", "actions: write", "reRunWorkflow"),
+WORKFLOW_NEEDS = {PR_WORKFLOW: ("branches:", "--diff-files", "--base", "--pr-body", "--pr-reviews"), REVIEW_WORKFLOW: ("pull_request_review:", "actions: write", "reRunWorkflow"),
                   HANDOFF_WORKFLOW: ("minute: '2-digit'", "--latest-comment-date")}
 # An older PR workflow reported a second check from the review event, and let drafts pass as skipped.
 WORKFLOW_OUTDATED = {PR_WORKFLOW: ("pull_request_review:", "pull_request.draft")}
 STARTER_URL = "https://github.com/champagne5722/pm-core/blob/main/starter-template/"
 REQUIRED_CHECK = "pm-gate"  # the job name in the PR workflow
+GITHUB_ACTIONS_APP = 15368  # the app that reports it; a status that someone sends by hand does not count
 CHECK_PROGRAM = "pm-gate/bin/pm_gate.py"
 PLACEHOLDER = "__PROJECT_NAME__"
 SHA_RE = re.compile(r"[0-9a-f]{40}")
@@ -52,9 +53,16 @@ CREATE, SKIP, OVERWRITE, CONFLICT, KEEP, EXTEND = "建立", "跳過（內容相�
 BLOCKED = "無法寫入（位置被資料夾或外部連結占用）"
 
 
-def render(rel: str, text: str, project: str, ref: str) -> str:
+def _main_branch(target: Path) -> str:
+    """The main branch as the local clone knows it. The self-check compares it with GitHub."""
+    return (_git(target, "symbolic-ref", "--short", "refs/remotes/origin/HEAD") or b"").decode().strip().partition("/")[2] or "main"
+
+
+def render(rel: str, text: str, project: str, ref: str, branch: str = "main") -> str:
     if ref and rel.startswith(".github/workflows/"):
         text = PINNED_REF_RE.sub(lambda m: m.group(1) + ref, text)
+    if rel == PR_WORKFLOW:
+        text = text.replace("branches: [main]", f"branches: [{branch}]", 1)
     return text.replace(PLACEHOLDER, project)
 
 
@@ -113,7 +121,7 @@ def plan(target: Path, project: str, ref: str = "", force: bool = False, existin
         rel = src.relative_to(TEMPLATE_DIR).as_posix()
         if existing and (rel not in EXISTING_FILES or (rel == pm_gate.ERROR_LOG_DEFAULT and _gates(target).get("error_log"))):
             continue
-        content = render(rel, src.read_text(encoding="utf-8"), project, ref).encode("utf-8")
+        content = render(rel, src.read_text(encoding="utf-8"), project, ref, _main_branch(target)).encode("utf-8")
         dest = target / rel
         if existing and rel == ENTRY:
             action, content = _entry(target, content.decode("utf-8"))
@@ -247,6 +255,10 @@ def _check_required(target: Path) -> tuple[str, str]:
     except LOOKUP_ERRORS as exc:
         return _lookup_problem(exc)
     if REQUIRED_CHECK in everyone:
+        path = target / PR_WORKFLOW
+        listed = re.search(r"(?m)^\s*branches:(.*(?:\n\s+- .*)*)", path.read_text(encoding="utf-8", errors="ignore") if path.is_file() else "")
+        if listed and branch not in re.findall(r"[^\s\[\],'\"]+", re.sub(r"(?m)\s#.*$", "", listed.group(1))):
+            return f"{PR_WORKFLOW} 的 branches 沒有列出主線 {branch}，合併到主線的 PR 會一直等不到檢查", f"把 branches 改成 [{branch}]"
         return "", ""
     return (f"主線 {branch} 的必過檢查有 {REQUIRED_CHECK}，但管理者可以略過" if REQUIRED_CHECK in spared else f"主線 {branch} 的必過檢查沒有 {REQUIRED_CHECK}",
             f"執行接上專案的指令並加上 --require-check，或在 GitHub 把 {REQUIRED_CHECK} 設為 {branch} 的必要檢查，對管理者也生效")
@@ -271,7 +283,7 @@ def require_check(target: Path) -> tuple[str, str, str]:
             "name": f"{REQUIRED_CHECK} required", "target": "branch", "enforcement": "active", "bypass_actors": [],
             "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
             "rules": [{"type": "required_status_checks", "parameters": {
-                "required_status_checks": [{"context": REQUIRED_CHECK}], "strict_required_status_checks_policy": False,
+                "required_status_checks": [{"context": REQUIRED_CHECK, "integration_id": GITHUB_ACTIONS_APP}], "strict_required_status_checks_policy": False,
                 "do_not_enforce_on_create": True}}]})  # so the first push to an empty repo can create the branch
     except LOOKUP_ERRORS as exc:
         if "HTTP 404" in str(exc) or "HTTP 403" in str(exc) and "Upgrade to GitHub" not in str(exc):

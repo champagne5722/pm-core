@@ -37,6 +37,18 @@ def _pairs(text: str, key: str) -> dict:
     return dict(re.findall(r"(?m)^ +([\w-]+): (.*?)(?: +#.*)?$", m.group(2))) if m else {}
 
 
+def starts(workflow: Path, event: str, action: str, base: str = "") -> bool:
+    """Would GitHub start this workflow for the event? Knows the types and branches lists only."""
+    block = re.search(r"(?m)^on:\n((?:  .*\n)+)", workflow.read_text(encoding="utf-8")).group(1)
+    listens = re.search(rf"(?m)^  {event}:\n((?:    .*\n)*)", block)
+    if not listens:
+        return False
+    filters = {k: re.split(r",\s*", v) for k, v in re.findall(r"(?m)^    ([\w-]+): \[(.*?)\](?: +#.*)?$", listens.group(1))}
+    if set(filters) - {"types", "branches"} or len(filters) != len(listens.group(1).splitlines()):
+        raise AssertionError(f"this runner does not know the trigger: {listens.group(0)}")
+    return action in filters["types"] and ("branches" not in filters or base in filters["branches"])
+
+
 class Job:
     """One run of the only job in a workflow."""
 
@@ -53,6 +65,10 @@ class Job:
         self.artifacts: dict[str, str] = {}
         self.permissions = [p for k, v in _pairs(self.text, "permissions").items() for p in ([k, f"{k}: write"] if v == "write" else [k])]
         self.log = ""
+        self.name = re.search(r"(?m)^jobs:\n  ([\w-]+):", self.text).group(1)
+        concurrency = _pairs(self.text, "concurrency")
+        self.group = self.expand(concurrency["group"])
+        self.cancels = concurrency.get("cancel-in-progress") == "true"  # a run that is still going, in the same group
 
     def _node(self, **extra) -> dict:
         proc = subprocess.run(["node", str(RUNNER)], input=json.dumps({**self.context, **extra}), capture_output=True, text=True, check=False)

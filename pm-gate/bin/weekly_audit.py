@@ -5,7 +5,7 @@ Reads JSONL records written by `pm_gate.py --log-jsonl` plus hand-appended recor
 checks earn their keep. One JSON object per line:
 
   ts           ISO 8601 time (required)
-  result       catch | waiting | pass | false_positive | error; waiting = a new PR that nobody has reviewed yet, not a catch
+  result       catch | waiting | pass | false_positive | error; waiting = a new PR or a new push that nobody has reviewed yet, not a catch
   change       the PR the record belongs to; a check that catches the same PR again is one catch
   check_id     id of the automated check (absent on errors nobody checks yet)
   category     P1 | P2 | P3-internal | P3-external | report | other (derived from check_id when absent)
