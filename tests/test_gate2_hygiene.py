@@ -71,6 +71,67 @@ class TestScratchAndLocalPaths(Gate2Case):
         self.assertEqual(pm_gate.check_gate_b(self.repo, cfg)["findings"], [])
 
 
+class TestLocalPathPrecision(Gate2Case):
+    # Built by concatenation so this repo's own Gate 2 scan never sees a literal real path.
+    WIN_REAL = "C:" + "\\Users\\realperson\\app"
+
+    def hits(self, text, rel="src/a.ts", cfg=None):
+        self.write(rel, text)
+        return pm_gate.check_gate_b(self.repo, cfg or {})["local_path_hits"]
+
+    def test_relative_paths_and_imports_are_not_flagged(self):
+        for path in ("src/components/workspace/AppFrame.tsx", "@/components/workspace/Skeleton",
+                     "src/lib/workspace-aside.ts", "src/app/home/page.tsx"):
+            for rel in ("src/a.ts", "a.md"):
+                self.assertEqual(self.hits(f"import x from '{path}'\n", rel), [], (path, rel))
+
+    def test_synthetic_paths_without_trailing_slash_are_exempt(self):
+        for path in ("/Users/someone", "/home/tester", "/home/x", "/home/web_user"):
+            self.assertEqual(self.hits(f"const p = '{path}'\n"), [], path)
+
+    def test_synthetic_prefix_of_a_real_name_is_not_exempt(self):
+        for name in ("someone-real", "x.real", "user2"):
+            self.assertEqual(self.hits("const p = '/Us" + f"ers/{name}'\n"), ["src/a.ts:1"], name)
+
+    def test_synthetic_path_does_not_hide_real_path_on_same_line(self):
+        for line in (f"cp /Users/someone {REAL_HOME}\n", f"cp {REAL_HOME} /Users/someone\n",
+                     f"cp C:\\Users\\user\\app {REAL_HOME}\n"):
+            self.assertEqual(self.hits(line), ["src/a.ts:1"], line)
+
+    def test_file_url_is_caught(self):
+        self.assertEqual(self.hits(f"open('file://{REAL_HOME}')\n"), ["src/a.ts:1"])
+
+    def test_real_absolute_paths_are_caught(self):
+        for path in (REAL_HOME, LINUX_HOME, WORKSPACE, self.WIN_REAL, "/Us" + "ers/realperson", "/work" + "space"):
+            self.assertEqual(self.hits(f"const p = '{path}'\n"), ["src/a.ts:1"], path)
+
+    def test_synthetic_windows_path_is_exempt(self):
+        for path in (r"C:\Users\user\app", r"C:\\Users\\user\\app"):
+            self.assertEqual(self.hits(f"const p = '{path}'\n"), [], path)
+
+    def test_minified_bundles_are_skipped(self):
+        self.write("public/vendor.min.mjs", f"var a='{REAL_HOME}'\n")
+        self.write("assets/lib.min.js", f"var a='{LINUX_HOME}'\n")
+        self.assertEqual(self.hits(f"var a='{REAL_HOME}'\n", "assets/lib.js"), ["assets/lib.js:1"])
+
+    def test_ignore_globs_skip_only_the_local_path_scan_of_matching_files(self):
+        cfg = pm_gate.parse_simple_yaml("gates:\n  local_path_ignore_globs:\n    - vendor/*\n")
+        self.write("vendor/deep/notes.md", f"at {REAL_HOME}\n[x](missing.md)\n")
+        self.write("src/a.ts", f"const p = '{REAL_HOME}'\n")
+        res = pm_gate.check_gate_b(self.repo, cfg)
+        self.assertEqual(res["local_path_hits"], ["src/a.ts:1"])
+        self.assertEqual(res["broken_link_sample"], ["vendor/deep/notes.md -> missing.md"])
+
+    def test_ignore_globs_schema(self):
+        self.assertEqual(pm_gate.check_config_schema("gates:\n  local_path_ignore_globs: [vendor/*]\n"), [])
+        self.write("src/a.ts", f"const p = '{REAL_HOME}'\n")
+        for value in ("vendor/*", "true", "[1]"):
+            text = f"gates:\n  local_path_ignore_globs: {value}\n"
+            self.assertEqual(ids(pm_gate.check_config_schema(text)), {"CFG-BAD-TYPE"}, value)
+            res = pm_gate.check_gate_b(self.repo, pm_gate.parse_simple_yaml(text))
+            self.assertEqual(res["local_path_hits"], ["src/a.ts:1"], value)
+
+
 class TestBrokenLinks(Gate2Case):
     def test_broken_internal_link_fails(self):
         self.write("README.md", "See [guide](docs/guide.md) and [ok](docs/a.md#section).\n")

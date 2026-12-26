@@ -134,7 +134,11 @@ gates:
     - deliveries/*.md
   pm_report_globs:
     - reports/*.html
+  local_path_ignore_globs:    # 選用，不掃描本機路徑的檔案
+    - vendor/*
 ```
+
+`gates.local_path_ignore_globs` 是檔案樣式的清單，比對從專案根目錄起算的相對路徑，`*` 也會比對到子目錄。符合的檔案不檢查本機使用者路徑，暫存檔與文件連結仍照常檢查。檔名以 `.min.js` 或 `.min.mjs` 結尾的壓縮檔自動略過，不用列出。
 
 ## weekly_audit.py
 
