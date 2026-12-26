@@ -12,7 +12,8 @@ checks earn their keep. One JSON object per line:
   escalated    true when a decision-maker was interrupted
   error_class  short name of the mistake, used to spot repeats that still have no check
 
-Delivery records ("event": "delivery") also carry builder, reviewer and the four closing numbers.
+Delivery records ("event": "delivery") also carry builder, reviewer and the closing numbers. A PR that passed as a small fix,
+without a spec or a review, leaves an "event": "small_fix" record with the same key.
 
 Usage:
   weekly_audit.py --repos OWNER/NAME [OWNER/NAME ...] [--input manual.jsonl]   fetch the CI logs, then one page for all
@@ -42,7 +43,8 @@ PRUNE_ADVICE = "建議檢討移除或合併"
 HARDEN_ADVICE = "建議升級為硬閘門"
 HARDEN_MIN_REPEATS = 2
 CLOSING_NUMBERS = {"confusion_count": "看不懂次數", "user_caught_count": "親自抓漏次數",
-                   "intervention_rounds": "介入回合數", "unclear_points": "沒講清楚的卡點數"}
+                   "intervention_rounds": "介入回合數", "unclear_points": "沒講清楚的卡點數",
+                   "traced_items": "對回目標句的設計條目數", "design_items": "設計條目總數"}
 VENDORS = {"Anthropic": r"claude|anthropic|\b(?:opus|sonnet|haiku)\b", "OpenAI": r"gpt|openai|codex", "Google": r"gemini|google"}
 
 
@@ -150,14 +152,15 @@ def audit(records: list[dict], now: dt.datetime, window_days: int = 28, skipped:
         elif real == 0 and full_window:
             pruning.append({"check_id": cid, "reason": f"整個 {window_days} 天區間真攔截 0 次", "advice": PRUNE_ADVICE})
 
-    latest: dict[tuple, dict] = {}  # one delivery is checked many times; only its newest record counts
+    latest: dict[tuple, dict] = {}  # one PR is checked many times; only its newest record counts
     for r in window:
-        if r.get("event") == "delivery":
+        if r.get("event") in ("delivery", "small_fix"):
             key = (r.get("repo"), r.get("project"), r.get("delivery"))
             if key not in latest or r["_ts"] >= latest[key]["_ts"]:
                 latest[key] = r
-    split = Counter((str(r.get("builder") or ""), str(r.get("reviewer") or "")) for r in latest.values())
-    this_week = [r for r in latest.values() if r["_ts"] >= now - dt.timedelta(days=7)]
+    split = Counter((str(r.get("builder") or ""), str(r.get("reviewer") or "")) for r in latest.values() if r["event"] == "delivery")
+    recent = [r for r in latest.values() if r["_ts"] >= now - dt.timedelta(days=7)]
+    this_week = [r for r in recent if r["event"] == "delivery"]
     numbers = {k: [r[k] for r in this_week if type(r.get(k)) is int] for k in CLOSING_NUMBERS}
 
     hardening = [
@@ -173,7 +176,7 @@ def audit(records: list[dict], now: dt.datetime, window_days: int = 28, skipped:
         "check_total": len(checks),
         "attention_bill": {"total": sum(attention.values()), "by_tier": dict(attention), "low_risk_over_escalations": low_over},
         "model_split": [{"builder": b, "reviewer": rv, "other_vendor": other_vendor(b, rv), "count": n} for (b, rv), n in sorted(split.items())],
-        "weekly_numbers": {"deliveries": len(this_week), "totals": {k: sum(v) for k, v in numbers.items()},
+        "weekly_numbers": {"deliveries": len(this_week), "small_fixes": len(recent) - len(this_week), "totals": {k: sum(v) for k, v in numbers.items()},
                            "unfilled": {k: len(this_week) - len(v) for k, v in numbers.items()}},
         "pruning_candidates": pruning,
         "hardening_candidates": hardening,
@@ -231,8 +234,10 @@ def render_md(rep: dict[str, Any]) -> str:
     else:
         lines.append("區間內沒有交付紀錄。")
     week = rep["weekly_numbers"]
-    lines += ["", "## 5. 四項個人目標的本週加總", "", f"最近 7 天共 {week['deliveries']} 件交付。未填的件數不算 0，另外列出。", ""]
-    lines += _table(["目標數字", "本週加總", "未填件數"], [[name, week["totals"][k], week["unfilled"][k]] for k, name in CLOSING_NUMBERS.items()])
+    lines += ["", "## 5. 四項個人目標與設計對回目標的本週加總", "",
+              f"最近 7 天共 {week['deliveries']} 件交付。未填的件數不算 0，另外列出。", "",
+              f"另有小修 {week['small_fixes']} 件，沒有規格也沒有獨立審查。件數偏多時，抽查是不是真的只是微調。", ""]
+    lines += _table(["數字", "本週加總", "未填件數"], [[name, week["totals"][k], week["unfilled"][k]] for k, name in CLOSING_NUMBERS.items()])
     lines += ["", "## 6. 自動修剪候選", ""]
     if rep["pruning_candidates"]:
         lines += _table(["檢查", "原因", "建議"], [[p["check_id"], p["reason"], p["advice"]] for p in rep["pruning_candidates"]])

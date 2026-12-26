@@ -1,5 +1,6 @@
 """PR layer: changed-file filter, mandatory spec and review, plain-language summary, and the two workflow templates."""
 import datetime as dt
+import json
 import re
 import tempfile
 import unittest
@@ -196,6 +197,13 @@ class TestRequirePrReview(PrCase):
         for ignored in (review("", **late), review("", state="APPROVED", **late), review("不要合併", state="DISMISSED", **late), review("不要合併", permission="read", **late)):
             self.assertEqual(self.found(BODY, review(), ignored), set(), "a reply to a line comment, a withdrawn review and an outsider decide nothing")
 
+    def test_listed_problems_block_until_a_new_version_is_reviewed_as_a_pass(self):
+        problems = VERDICT.replace("通過", "不通過") + "漏了：跨幣別訂單沒有處理\n多了：多做一個匯出按鈕\n不符：規格寫三步，畫面是四步\n"
+        first = review(problems, commit=OLD_SHA)
+        self.assertEqual(self.found(BODY, review(problems)), {self.NO_REVIEW}, "listed on the current version")
+        self.assertEqual(self.found(BODY, first), {self.NO_REVIEW}, "fixed, but nobody looked at the new version")
+        self.assertEqual(self.found(BODY, first, review(VERDICT + "漏了：無\n多了：無\n不符：無\n", at="2026-12-21T10:00:00Z")), set())
+
     def test_an_account_without_write_access_does_not_count(self):
         for permission in ("read", "none"):
             found = self.gate_c(BODY, review(permission=permission))
@@ -246,7 +254,7 @@ class TestRequirePrReview(PrCase):
     def test_the_lines_shown_to_the_reviewer_are_accepted(self):
         for rel in ("docs/workflow.md", "starter-template/.github/PULL_REQUEST_TEMPLATE.md"):
             text = (ROOT / rel).read_text(encoding="utf-8")
-            m = re.search(r"^ *獨立盲審者：.+\n *審查結論：通過$", text, re.M)
+            m = re.search(r"^ *獨立盲審者：.+\n *審查結論：通過\n *漏了：無\n *多了：無\n *不符：無$", text, re.M)
             self.assertIsNotNone(m, rel)
             self.assertEqual(self.found(BODY, review(m.group(0))), {self.NO_REVIEW}, "copied without a name")
             self.assertEqual(self.found(BODY, review(m.group(0).replace("待補", "model-beta-2"))), set(), rel)
@@ -265,6 +273,96 @@ class TestRequirePrReview(PrCase):
         self.assertEqual(ids(self.gate("3", ["src/app.py"], BODY)[1]["gate_c"]), {self.NO_REVIEW}, "no review data is not a pass")
         self.config()
         self.assertEqual(self.found("無"), set())
+
+
+class TestSmallFix(PrCase):
+    """A small fix with a short acceptance card needs no spec and no review. The files it touches decide whether it may."""
+    CARD = "- 變更大小：小修\n- 做了什麼：改正首頁兩個錯字\n- 怎麼確認：開啟首頁，逐字比對公司簡介\n"
+
+    def setUp(self):
+        super().setUp()
+        self.config("require_pr_spec", "require_pr_review")
+
+    def found(self, body, changed=("src/home.html",), *extra):
+        code, out = self.gate("all", None if changed is None else list(changed), body, (), *extra)
+        self.assertEqual(code, 0 if out["ok"] else 1)
+        return ids(out["gate_a"] + out["gate_c"] + out["gate_b"]["findings"]), out
+
+    def ordinary(self, body, changed=("src/home.html",), reason=""):
+        """The change is held to the ordinary rules, and the result says why it is not a small fix."""
+        found, out = self.found(body, changed)
+        self.assertIn("GATE-C-NO-BLIND-REVIEW", found, (body, changed))
+        if reason:
+            self.assertIn(reason, out["small_fix"]["reason"])
+
+    def test_a_small_fix_with_a_card_needs_no_spec_and_no_review(self):
+        for body in (self.CARD, "## 變更\n\n| 變更大小 | 小修 |\n| 做了什麼 | 改正首頁兩個錯字 |\n| 怎麼確認 | 開啟首頁逐字比對 |\n", self.CARD.replace("小修", "**小修**（錯字）")):
+            self.assertEqual(self.found(body)[0], set(), body)
+        self.ordinary(self.CARD.replace("- 變更大小：小修\n", ""))
+
+    def test_the_card_must_be_filled(self):
+        for label in ("做了什麼", "怎麼確認"):
+            for value in ("", "待補", "無"):
+                self.ordinary(re.sub(f"- {label}：.*", f"- {label}：{value}", self.CARD), reason=label)
+            self.ordinary(re.sub(f"- {label}：.*\n", "", self.CARD), reason=label)
+
+    def test_only_a_plain_statement_counts(self):
+        for value in ("", "一般", "不是小修", "小修或一般", "可能是小修", "小修\n- 變更大小：一般"):
+            self.ordinary(self.CARD.replace("小修", value))
+        self.ordinary("<!-- " + self.CARD + " -->")
+
+    def test_specs_deliveries_and_gate_settings_are_never_a_small_fix(self):
+        self.write("docs/specs/a.md", SPEC)
+        for path in ("docs/specs/a.md", "docs/specs/deleted.md", "docs/specs/x/deleted.md", "docs/specs/a.md.p3lock.json", "docs/deliveries/deleted.md", "docs/reports/deleted.html",
+                     "project.yaml", ".github/workflows/pm-gate.yml", ".github/workflows/pm-handoff-gate.yml"):
+            self.ordinary(self.CARD, ["src/home.html", path], path)
+        self.assertEqual(self.found(self.CARD, ["docs/specs/README.md", "docs/guide.md"])[0], set(), "the folder guide is not a spec")
+
+    def test_without_the_list_of_changed_files_nothing_is_a_small_fix(self):
+        for changed in (None, ()):
+            self.ordinary(self.CARD, changed, "變更檔案")
+
+    def test_hygiene_error_log_and_locked_specs_are_still_checked(self):
+        self.write("docs/guide.md", "[x](missing.md)\n")
+        self.assertEqual(self.found(self.CARD, ["docs/guide.md"])[0], {"GATE-B-BROKEN-LINK"})
+        self.write("docs/guide.md", "x\n")
+        self.write("docs/specs/a.md", SPEC)
+        run_gate("--repo", self.repo, "--gate", "1", "--refresh-lock")
+        self.write("GLOSSARY.md", "# 術語表\n\n改了商業規則\n")
+        self.assertEqual(self.found(self.CARD, ["GLOSSARY.md"])[0], {"GATE-A-TRIANGLE-INVALIDATED"}, "a changed business rule is not a small fix")
+        self.write("docs/error-log.md", "| 日期 | 類別 |\n| --- | --- |\n| 2026-12-20 |  |\n")
+        self.assertEqual(ids(self.found(self.CARD)[1]["gate_d"]), {"GATE-D-ERROR-LOG"})
+
+    def test_it_is_logged_as_a_small_fix_only(self):
+        log = self.base / "log.jsonl"
+        self.found(self.CARD, ("src/home.html",), "--log-jsonl", log)
+        rows = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([r["delivery"] for r in rows if r.get("event") == "small_fix"], [pm_gate._pr_key()])
+        self.assertEqual({r["gate"] for r in rows}, {"2"}, "checks that did not run are not recorded as passed")
+        log.unlink()
+        self.found(self.CARD, ["docs/specs/deleted.md"], "--log-jsonl", log)
+        self.assertNotIn("small_fix", log.read_text(encoding="utf-8"))
+
+    def test_the_summary_says_what_was_not_required(self):
+        path = self.base / "s.md"
+        self.found(self.CARD, ("src/home.html",), "--summary-md", path)
+        text = path.read_text(encoding="utf-8")
+        for title in ("三個 P 規格", "交付物與獨立盲審"):
+            self.assertIn(f"| {title} | 不要求（小修） |", text)
+        self.assertIn("| 檔案衛生與設定 | 通過 |", text)
+        self.found(self.CARD, ["project.yaml"], "--summary-md", path)
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("照一般變更檢查", text)
+        self.assertIn("project.yaml", text)
+
+    def test_the_filled_template_passes(self):
+        body = PR_TEMPLATE
+        for line in self.CARD.splitlines():
+            label = line.split("：")[0] + "："
+            self.assertIn(label + "\n", body)
+            body = body.replace(label + "\n", line + "\n")
+        self.assertEqual(self.found(body)[0], set())
+        self.ordinary(PR_TEMPLATE)
 
 
 class TestGateSettingsNeedApproval(PrCase):

@@ -148,8 +148,8 @@ class TestModelSplitAndWeeklyNumbers(unittest.TestCase):
         ])
         week = rep["weekly_numbers"]
         self.assertEqual(week["deliveries"], 2)
-        self.assertEqual(week["totals"], {"confusion_count": 1, "user_caught_count": 1, "intervention_rounds": 5, "unclear_points": 0})
-        self.assertEqual(week["unfilled"], {"confusion_count": 0, "user_caught_count": 0, "intervention_rounds": 0, "unclear_points": 1})
+        self.assertEqual(week["totals"], {"confusion_count": 1, "user_caught_count": 1, "intervention_rounds": 5, "unclear_points": 0, "traced_items": 0, "design_items": 0})
+        self.assertEqual(week["unfilled"], {"confusion_count": 0, "user_caught_count": 0, "intervention_rounds": 0, "unclear_points": 1, "traced_items": 2, "design_items": 2})
         self.assertEqual(sum(m["count"] for m in rep["model_split"]), 3)
 
     def test_same_path_in_two_repos_is_two_deliveries(self):
@@ -165,6 +165,19 @@ class TestModelSplitAndWeeklyNumbers(unittest.TestCase):
         ):
             row = run_audit([delivery(1, "a.md", builder=builder, reviewer=reviewer)])["model_split"][0]
             self.assertEqual(row["other_vendor"], verdict, (builder, reviewer))
+
+
+    def test_traced_design_items_are_added_up(self):
+        week = run_audit([delivery(1, "a.md", traced_items=11, design_items=12), delivery(1, "b.md", traced_items=3, design_items=3), delivery(1, "c.md")])["weekly_numbers"]
+        self.assertEqual((week["totals"]["traced_items"], week["totals"]["design_items"], week["unfilled"]["design_items"]), (14, 15, 1))
+
+    def test_small_fixes_are_counted_once_per_pr_and_are_not_deliveries(self):
+        small = lambda days, pr, **kw: rec(days, event="small_fix", project="demo", delivery=pr, **kw)
+        rep = run_audit([small(2, "refs/pull/1/merge"), small(1, "refs/pull/1/merge"), small(1, "refs/pull/2/merge"), small(20, "refs/pull/3/merge"),
+                         small(3, "refs/pull/4/merge"), delivery(1, "refs/pull/4/merge"), delivery(3, "refs/pull/5/merge"), small(1, "refs/pull/5/merge")])
+        self.assertEqual((rep["weekly_numbers"]["small_fixes"], rep["weekly_numbers"]["deliveries"]), (3, 1), "the newest record says what the PR is")
+        self.assertEqual(sum(m["count"] for m in rep["model_split"]), 1)
+        self.assertIn("小修 3 件", wa.render_md(rep))
 
 
 class TestProposals(unittest.TestCase):

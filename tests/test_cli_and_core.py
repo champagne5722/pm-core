@@ -142,7 +142,8 @@ class TestEventLog(CliCase):
 
         self.assertEqual([{k: v for k, v in r.items() if k != "ts"} for r in rows if r.get("event") == "delivery"], [
             {"project": "demo", "gate": "3", "event": "delivery", "delivery": "deliveries/d1.md", "builder": "", "reviewer": "",
-             "confusion_count": 1, "user_caught_count": 0, "intervention_rounds": 2, "unclear_points": 0}])
+             "confusion_count": 1, "user_caught_count": 0, "intervention_rounds": 2, "unclear_points": 0,
+             "traced_items": 12, "design_items": 12}])
 
         p = run_cli("weekly_audit.py", "--input", log, "--json")
         rep = json.loads(p.stdout)
@@ -316,7 +317,8 @@ class TestZeroLockInAndZeroLeak(unittest.TestCase):
     def test_workflow_doc_is_the_only_copy_of_the_rules(self):
         doc = (ROOT / "docs/workflow.md").read_text(encoding="utf-8")
         for needle in ("P1", "P2", "P3", "三角失效", "外部", *pm_gate.RISK_TIERS, "事前驗屍", "一線反對者", "極端例外", "現況衝突", "商業護欄", "前三大未知", "外部對標", "換賽道", "未知風險", "未查證",
-                       "看不懂次數", "親自抓漏次數", "介入回合數", "沒講清楚的卡點數", "商業回推鏈", "資深產品經理會多看的一點", "盲審", "每週", "關卡 1", "關卡 2", "關卡 3", "關卡 4"):
+                       "看不懂次數", "親自抓漏次數", "介入回合數", "沒講清楚的卡點數", "設計條目對回目標句的比例", "商業回推鏈", "止損線", "驗收時點", "系統現況衝擊表",
+                       "漏了", "多了", "不符", "可點擊雛形", "案例推演", "小修", "短驗收卡", "每個新對話", "特批逃生門", "例外與填錯處置", "若 P 則 Q", "四本帳", "資深產品經理會多看的一點", "盲審", "每週", "關卡 1", "關卡 2", "關卡 3", "關卡 4"):
             self.assertIn(needle, doc)
         self.assertFalse(doc.startswith("---"), "a plain document has no tool-specific header")
         for rel in ("README.md", "starter-template/AGENTS.md", "starter-template/README.md", "starter-template/docs/specs/README.md"):

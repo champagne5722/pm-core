@@ -2,14 +2,15 @@
 """pm-gate v4: public, zero-secret, cross-project hard-gate engine (Python 3 stdlib only).
 
 Gate 1 (alias a): Three Ps input completeness of a spec.
-    P1 measurable success metric + guardrail metric + out-of-scope / stop-loss boundary.
+    P1 measurable success metric + how and when it is verified later + guardrail metric + out-of-scope list + stop-loss line.
     P2 restated goal + one of five product risk tiers; escalation tiers need decision-maker approval.
-    P3 internal basis links exist, nothing in it is still unverified + Triangle Invalidation (hash lock next to the
-    spec); a list of unknown risks. Escalation tiers also need a pre-mortem, the top three unknowns, two sourced
-    outside practices and one pivot alternative.
+    P3 internal basis links exist, nothing in it is still unverified + a system impact table + Triangle Invalidation
+    (hash lock next to the spec); a list of unknown risks. Escalation tiers also need a pre-mortem, the top three
+    unknowns, two sourced outside practices and one pivot alternative. A new flow also needs a clickable prototype
+    and a walked case.
 Gate 2 (alias b): project hygiene. Tracked .scratch/, real local user paths, broken markdown links
     (installed skills are skipped), AGENTS.md line limit (default 150), strict project.yaml schema.
-Gate 3 (alias c): delivery artifacts. Evidence and gap reconciliation, four closing numbers and the business chain;
+Gate 3 (alias c): delivery artifacts. Evidence and gap reconciliation, the closing numbers and the business chain;
     PM reports need the senior PM note, and an inline diagram when they are HTML. Plain wording is judged by the
     blind reviewer.
 Gate 4 (alias d): the project's error log (default docs/error-log.md). Every row is complete, and a category that
@@ -18,7 +19,8 @@ Handoff (optional, --handoff): four-line whiteboard at the top of a ticket or ha
     check against the newest comment date. Reads text only; never depends on tracker labels.
 PR layer (optional, --diff-files / --pr-body / --pr-reviews): only changed specs and deliveries are checked, plus
     the lock of every spec that cites a changed file. A change to the gate settings needs decision-maker approval.
-    gates.require_pr_spec / gates.require_pr_review make a spec and an independent review mandatory for the change.
+    gates.require_pr_spec / gates.require_pr_review make a spec and an independent review mandatory for the change,
+    except for a small fix: declared in the PR text with a short acceptance card, and touching no spec, delivery or gate setting.
 
 The gates judge outputs only. They know nothing about which method, tool, or agent framework produced them.
 """
@@ -113,12 +115,15 @@ APPROVAL_WORDS_RE = re.compile(r"\d+\s*[年月日時分]|[\d\W_]|核准人|核�
 # Field labels. Matching is by label only, so any authoring tool or template can satisfy the gates.
 L_SUCCESS = r"成功的?定義|成功指標|主要指標|success metric|primary metric|definition of success"
 L_GUARDRAIL = r"反指標|護欄指標|(?<!商業)護欄|(?<!business )guardrail|counter[- ]?metric"
-L_BOUNDARY = r"不做範圍|不做的事|範圍外|停損|out[- ]of[- ]scope|non[- ]goals?|stop[- ]loss"
+L_SCOPE = r"不做範圍|不做的事|範圍外|out[- ]of[- ]scope|non[- ]goals?"
+L_STOP = r"[停止]損|stop[- ]loss"
+L_VERIFY = r"驗收時點|驗證時點|之後(?:怎麼|如何|用什麼)?驗證|when to verify|verify later"
+L_OTHER_P1 = "|".join((L_GUARDRAIL, L_SCOPE, L_STOP, L_VERIFY, "例外", "回推"))  # their numbers are not the success metric
 L_GOAL = r"目標重述|重述目標|restated goal|goal restatement|problem statement"
 L_TIER = r"風險分級|風險等級|風險層級|risk[ _-]?tier"
 L_APPROVAL = r"決策者核准|決策者核可|決策者簽核|decision[- ]maker approval|approved[- ]by"
 L_OVERRIDE = r"變更核心範圍|變更核心結構|覆寫核心|core[- ]scope[- ]override|schema[- ]override"
-L_INTERNAL = r"內部依據|internal basis"
+L_IMPACT = r"現況(?:的)?衝擊|系統(?:的)?衝擊|衝擊表|system impact|impact table"
 L_EXTERNAL = r"外部基準|外部對標|外部背景|外部知識|external benchmark|external p3|outside[- ]in"
 L_BUILDER = r"建置者|製作者|執行者|產出者|builder|built[- ]by|author[- ]model"
 L_REVIEWER = r"盲審者|審查者|獨立審查|獨立盲審|reviewer|reviewed[- ]by|blind[- ]review"
@@ -129,6 +134,8 @@ L_P3 = r"P3|背景知識|依據|\bbasis\b|" + L_EXTERNAL
 L_PREMORTEM = r"事前驗屍|pre-?mortem"
 L_TOP_THREE = r"[前三3]\s*大(?:的)?(?:未知|情境)|top[- ](?:three|3)"
 L_PIVOT = r"(?<!不)換(?:個)?賽道|\bpivot\b"
+L_PROTOTYPE = r"可點擊?(?:的)?(?:雛形|原型)|clickable prototype"
+L_WALKTHROUGH = r"案例推演|case walk-?through"
 L_CHAIN = r"商業回推鏈?|business chain"
 L_SENIOR_NOTE = r"資深\s*(?:產品經理|PM)\s*會?\s*多看(?:的?一點)?|senior PM note"
 PREMORTEM_ROLES = (
@@ -149,6 +156,15 @@ CLOSING_NUMBERS = (  # (key in the event log, human name, label)
     ("intervention_rounds", "介入回合數", r"介入(?:的)?回合數?|intervention rounds"),
     ("unclear_points", "沒講清楚的卡點數", r"卡點數|unclear points"),
 )
+TRACED_KEYS, L_TRACED = ("traced_items", "design_items"), r"設計條目對回(?:目標句?)?(?:的)?比例|design items traced(?: to the goal)?"
+L_SIZE = r"變更大小|change size"
+CARD_FIELDS = (("做了什麼", r"做了什麼|what changed"), ("怎麼確認", r"怎麼確認|how to check"))
+SMALL_RE = re.compile(r"小修|small fix", re.I)  # the whole value, so "不是小修" does not count
+# When: a date, a period, or before / after / each time something happens.
+WHEN_RE = re.compile(r"20\d{2}[-/.]\d|\d+\s*(?:天|日|週|周|個?月|季|年|小時)|[月季年週]底|(?<!目)前|後|時(?!間)|每|\b(?:after|before|when|every|within|by)\b", re.I)
+UNDECIDED_RE = re.compile(r"(?:還沒|尚未|再)(?:決定|想|討論)|再說|待定|待補|待確認|\b(?:tbd|todo)\b", re.I)
+IMPACT_STATE_RE = re.compile(r"[\s*_`]*(?:沿用|要改|不影響|reused?|changed?|unaffected)(?!\s*[/／、或])", re.I)
+NO_SYSTEM_RE = re.compile(r"^[ \t>|*\-+]*(?:[^:：|\n]{0,16}?(?:" + L_IMPACT + r")[^:：|\n]{0,16}[:：|])?[ \t*]*(?:不碰系統|no system change)[ \t*]*[:：，,|（(][ \t*]*(?:原因|理由)?[ \t:：*]*(.*)$", re.I | re.M)
 UNVERIFIED_RE = re.compile(r"(?:未(?:經)?|待|還沒(?:有)?)(?:查證|確認)|unverified|to be confirmed", re.I)
 # "無" on its own is not an answer to "which risks are unknown"; what remains after this prefix is the reason.
 NO_UNKNOWNS_RE = re.compile(r"^\W*(?:目前|暫時)?(?:無|沒有|none\b|n/?a\b)(?:任何|已知|未知|的|風險)*\W*(?:原因|理由|因為|reason|because)?\W*", re.I)
@@ -164,6 +180,7 @@ PASS_RE = re.compile(r"通過|pass(?:ed)?|approved?", re.I)  # the whole verdict
 WRITE_PERMISSIONS = ("admin", "write")  # as GitHub reports them; maintain counts as write
 PR_WORKFLOW, HANDOFF_WORKFLOW = ".github/workflows/pm-gate.yml", ".github/workflows/pm-handoff-gate.yml"
 GATE_SETTINGS = ("project.yaml", PR_WORKFLOW, HANDOFF_WORKFLOW)  # a PR that changes these changes its own checks
+LOCK_SUFFIX = ".p3lock.json"
 ERROR_LOG_DEFAULT = "docs/error-log.md"
 ERROR_LOG_COLUMNS = (("日期", "日期"), ("類別", "類別"), ("觸發條件", "觸發"), ("根本原因", "原因"), ("補了什麼檢查", "檢查"))  # (name, word in the header)
 # A setting or a document does not stop a mistake; a program or a CI workflow can.
@@ -418,18 +435,38 @@ def _filled(lines: Any) -> bool:
     return any(not _blank(l) and len(re.sub(r"\W", "", l)) >= 4 for l in lines)
 
 
+def _is_rule(line: str) -> bool:
+    return bool(re.fullmatch(r"[\s|:\-]+", line)) and "-" in line and "|" in line
+
+
+def _cells(line: str) -> list[str]:
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
+def _table_rows(lines: list[str]) -> list[tuple[list[str], list[str]]]:
+    """(header, cells) for every table row that is not a header or a rule."""
+    header, out = [], []
+    for line, following in zip(lines, lines[1:] + [""]):
+        if not line.lstrip().startswith("|"):
+            header = []
+        elif _is_rule(following):
+            header = _cells(line)
+        elif not _is_rule(line):
+            out.append((header, _cells(line)))
+    return out
+
+
 def _entries(lines: Any) -> list[list[str]]:
     """Each line or table row as 'label：value' parts. Table cells take their label from the header and the first column."""
     lines, out, header = list(lines), [], []
-    is_rule = lambda l: bool(re.fullmatch(r"[\s|:\-]+", l)) and "-" in l and "|" in l
     for i, line in enumerate(lines):
         if not line.lstrip().startswith("|"):
             header = []
             out.append([part for part in re.split("[；;。]", line) if part.strip()])
-        elif i + 1 < len(lines) and is_rule(lines[i + 1]):
-            header = [c.strip() for c in line.strip().strip("|").split("|")]
-        elif not is_rule(line):
-            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        elif i + 1 < len(lines) and _is_rule(lines[i + 1]):
+            header = _cells(line)
+        elif not _is_rule(line):
+            cells = _cells(line)
             pairs = [(cells[0], " ".join(cells[1:])), *zip(header[1:], cells[1:])]
             out.append([f"{name}：{value}" for name, value in pairs if not _blank(value)])
     return [e for e in out if e]
@@ -463,6 +500,13 @@ def _resolve_link(base: Path, repo: Path, target: str, inside_only: bool = False
         except (OSError, ValueError):  # e.g. a link target longer than the file system allows
             continue
     return None
+
+
+def _named_files(text: str, base: Path, repo: Path) -> list[Path]:
+    """Existing files inside the repo whose path is written in the text, plain or as a link."""
+    tokens = re.split(r"[\s`、，；,;()（）\[\]<>「」]+", text)
+    found = (_resolve_link(base, repo, re.split(r"[:：#]", token)[0].rstrip("。."), inside_only=True) for token in tokens)
+    return [f for f in found if f and f.is_file()]
 
 
 # ---------------------------------------------------------------- Gate 1
@@ -500,7 +544,7 @@ def stale_specs(specs: list[Path], repo: Path, changed: set[str]) -> list[str]:
 
 
 def _lock_of(spec: Path) -> Path:
-    return spec.with_name(spec.name + ".p3lock.json")
+    return spec.with_name(spec.name + LOCK_SUFFIX)
 
 
 def _unverified_basis(text: str, name: str) -> list[str]:
@@ -511,7 +555,40 @@ def _unverified_basis(text: str, name: str) -> list[str]:
             for i in sorted(_labelled(text, L_P3)) if i not in open_questions and UNVERIFIED_RE.search(re.sub(r"\[[^\]]*\](?=\()|「[^」]*」", "", lines[i]))]
 
 
-def _escalation_sections(text: str, name: str, tier: str) -> list[str]:
+def _impact_problem(text: str) -> str:
+    """What is missing from the system impact table; empty when every module says its state and its conflict with today."""
+    lines = list(_labelled(text, L_IMPACT).values())
+    rows = [(h, c) for h, c in _table_rows(lines) if re.search("影響|衝突|impact|conflict", " ".join(h), re.I)]  # another table may follow
+    if not rows:
+        reason = NO_SYSTEM_RE.search(text)
+        return "" if reason and _filled([reason.group(1)]) else "沒有系統現況衝擊表（表頭寫模組、影響、與現況衝突）。不碰系統的變更改寫「不碰系統：原因」"
+    answered = lambda v: not _blank(v) or bool(re.fullmatch(r"\W*(?:無|沒有|none)\W*", v, re.I))  # "無" is an answer here
+    shared = any(map(answered, _labelled("\n".join(l for l in lines if not l.lstrip().startswith("|")), "衝突|conflict").values()))
+    bad = []
+    for header, cells in rows:
+        conflicts = [i for i, h in enumerate(header) if re.search("衝突|conflict", h, re.I)]
+        told = any(answered(cells[i]) for i in conflicts if i < len(cells)) or shared
+        if _blank(cells[0]) or not told or not any(IMPACT_STATE_RE.match(c) for i, c in enumerate(cells) if i and i not in conflicts):
+            bad.append("未寫模組名稱的一列" if _blank(cells[0]) else cells[0])
+    return f"系統現況衝擊表沒有填完整：{'、'.join(bad)}。每列寫模組、影響（沿用、要改、不影響擇一）與現況衝突，沒有衝突寫「無」" if bad else ""
+
+
+def _new_flow_missing(text: str, base: Path, repo: Path) -> list[str]:
+    """A new flow is approved on something to click and at least one real case that was walked through."""
+    missing = []
+    place = "\n".join(_labelled(text, L_PROTOTYPE).values())
+    if not re.search(r"https?://\w", place) and not any(f.suffix.lower() != ".md" for f in _named_files(place, base, repo)):
+        missing.append("可點擊雛形的位置（網址，或專案內存在的檔案）")
+    lines = list(_labelled(text, L_WALKTHROUGH).values())
+    column = lambda header, cells, label: any(re.search(label, h, re.I) and not _blank(c) for h, c in zip(header, cells))
+    walked = any(column(h, c, r"案例|\bcase\b") and column(h, c, r"結果|\bresult\b") for h, c in _table_rows(lines))
+    parts = [part for entry in _entries(l for l in lines if not l.lstrip().startswith("|")) for part in entry]
+    if not walked and not all(any(_states(parts, i, label) for i in range(len(parts))) for label in (r"案例|\bcase\b", r"結果|\bresult\b")):
+        missing.append("實際案例推演（至少一筆走過的案例與結果）")
+    return missing
+
+
+def _escalation_sections(text: str, name: str, tier: str, base: Path, repo: Path) -> list[str]:
     """Pre-mortem, top three unknowns, outside comparison and pivot alternative. Only what is written counts."""
     missing: list[str] = []
     parts = [part for entry in _entries(_labelled(text, L_PREMORTEM).values()) for part in entry]
@@ -530,6 +607,8 @@ def _escalation_sections(text: str, name: str, tier: str) -> list[str]:
                 counts[human] += 1
             previous = said
     missing += [f"前三大未知的{human}（只有 {n} 項，至少 3 項）" for human, n in counts.items() if n < 3]
+    if tier == "usability-new-flow":
+        missing += _new_flow_missing(text, base, repo)
     findings = [f"GATE-A-P3-PREMORTEM-INCOMPLETE: {name} 的風險分級是 {tier}，缺少：{'、'.join(missing)}"] if missing else []
 
     missing = []
@@ -579,15 +658,22 @@ def analyze_spec_text(text: str, name: str, base: Path, repo: Path, lock_path: P
     text = _drop_empty_fields(original)  # an empty label must not borrow the next field as its value
 
     # P1 成功的定義
-    other_p1 = re.compile(L_GUARDRAIL + "|" + L_BOUNDARY, re.I)
+    other_p1 = re.compile(L_OTHER_P1, re.I)
     success = "\n".join(l for l in (field(text, L_SUCCESS) or "").splitlines() if not other_p1.search(l))
     has_metric = bool(success and METRIC_RE.search(success))
     if not has_metric:
         findings.append(f"GATE-A-NO-METRIC: {name} 的成功定義沒有可量測的主要指標（需要數字與單位或門檻）")
     if _blank(field(text, L_GUARDRAIL)):
         findings.append(f"GATE-A-P1-NO-GUARDRAIL: {name} 沒有寫反指標（護欄指標）")
-    if _blank(field(text, L_BOUNDARY)):
-        findings.append(f"GATE-A-P1-NO-BOUNDARY: {name} 沒有寫不做範圍或停損條件")
+    verify = field(text, L_VERIFY) or ""
+    if not WHEN_RE.search(verify) or UNDECIDED_RE.search(verify) or len(re.sub(r"\W", "", verify)) < 8:
+        findings.append(f"GATE-A-NO-METRIC: {name} 沒有寫明驗收時點：之後什麼時候、用什麼驗證它對不對，例如「上線滿 28 天後，看結帳完成率」")
+    scope, stop = field(text, L_SCOPE), field(text, L_STOP)
+    missing = [human for human, value in (("不做範圍", scope), ("止損線", stop)) if _blank(value)]
+    if not missing and scope == stop:
+        missing = ["止損線"]  # one line under a shared label
+    if missing:
+        findings.append(f"GATE-A-P1-NO-BOUNDARY: {name} 沒有寫{'與'.join(missing)}。不做範圍（這次不處理什麼）與止損線（碰到什麼就停手）要分開寫")
 
     # P2 正確的方向 + 五級產品風險分流
     goal = field(text, L_GOAL)
@@ -614,6 +700,9 @@ def analyze_spec_text(text: str, name: str, base: Path, repo: Path, lock_path: P
     if not basis:
         findings.append(f"GATE-A-P3-NO-INTERNAL-BASIS: {name} 沒有連到任何專案內的依據文件")
     findings += [f"GATE-A-P3-NO-INTERNAL-BASIS: {name} 引用的依據文件不存在：{target}" for target, found in basis if not found]
+    impact = _impact_problem(text)
+    if impact:
+        findings.append(f"GATE-A-P3-NO-INTERNAL-BASIS: {name} {impact}")
     p3_hash = res["p3_hash"] = _basis_hash(basis)
 
     if lock_path and lock_path.is_file() and not refresh_lock:
@@ -627,7 +716,7 @@ def analyze_spec_text(text: str, name: str, base: Path, repo: Path, lock_path: P
     if not any(len(re.sub(r"\W", "", NO_UNKNOWNS_RE.sub("", l))) >= (3 if NO_UNKNOWNS_RE.match(l) else 1) for l in unknowns):
         findings.append(f"GATE-A-P3-NO-UNKNOWNS: {name} 沒有列出未知風險。至少寫一項，真的沒有時寫「無」並附原因")
     if tier in ESCALATION_TIERS:
-        findings += _escalation_sections(text, name, tier)
+        findings += _escalation_sections(text, name, tier, base, repo)
     return res
 
 
@@ -818,18 +907,24 @@ def check_gate_c(report_path: Path, is_pm_report: bool, is_delivery: bool = Fals
 
 
 def _closing(name: str, visible: str) -> tuple[list[str], dict[str, int | None]]:
-    """The four closing numbers and the business chain. A missing number is None in the record, never zero."""
+    """The closing numbers and the business chain. A missing number is None in the record, never zero."""
     record: dict[str, int | None] = {}
     missing = []
+    written = lambda label, value: re.search(r"^[\s>|*_\-+\d.#]*[^:：|\n]{0,8}?(?:" + label + r")[*_ \t]*(?:[（(][^）)\n]*[）)][*_ \t]*)?(?:[:：|]|\n)[\s*_]*"
+                                             + value, visible, re.I | re.M)
     for key, human, label in CLOSING_NUMBERS:
-        m = re.search(r"^[\s>|*_\-+\d.#]*[^:：|\n]{0,8}?(?:" + label + r")[*_ \t]*(?:[（(][^）)\n]*[）)][*_ \t]*)?(?:[:：|]|\n)[\s*_]*(\d+)(?!\d|[ \t]*[.%％~～\-])",
-                      visible, re.I | re.M)
+        m = written(label, r"(\d+)(?!\d|[ \t]*[.%％~～\-])")
         record[key] = int(m.group(1)) if m else None
         if not m:
             missing.append(human)
+    m = written(L_TRACED, r"(\d+)[ \t]*[/／][ \t]*(\d+)(?!\d|[ \t]*[/／.]\d)")
+    traced, total = map(int, m.groups()) if m else (0, 0)
+    record.update(zip(TRACED_KEYS, (traced, total) if 0 < total >= traced else (None, None)))
+    if record[TRACED_KEYS[1]] is None:
+        missing.append("設計條目對回目標句的比例")
     if not _filled(_labelled(visible, L_CHAIN).values()):
         missing.append("商業回推鏈")
-    return ([f"GATE-C-CLOSING-INCOMPLETE: {name} 缺少或未填：{'、'.join(missing)}（次數寫 0 或正整數，沒有發生就寫 0）"] if missing else []), record
+    return ([f"GATE-C-CLOSING-INCOMPLETE: {name} 缺少或未填：{'、'.join(missing)}（次數寫 0 或正整數，沒有發生就寫 0；比例寫成 12/12）"] if missing else []), record
 
 
 def _proof_findings(name: str, visible: str) -> list[str]:
@@ -906,6 +1001,23 @@ def _pr_key() -> str:
     return os.environ.get("GITHUB_REF") or PR_NAME
 
 
+def small_fix(pr_body: str, changed: set[str] | None, gates: dict[str, Any]) -> dict[str, Any] | None:
+    """None when the PR text does not say it is a small fix. Otherwise whether it counts as one, and why not.
+
+    Nobody can tell from the text whether a change is really small, so the files it touches decide. Deleted files count too.
+    """
+    text = _drop_empty_fields(_drop_comments(pr_body))
+    sizes = [re.sub(r"[（(][^）)]*[）)]", "", v).strip("*_`| \t。") for v in _declared(text, L_SIZE)]
+    if not sizes or not all(map(SMALL_RE.fullmatch, sizes)):
+        return None
+    globs = [g for key in ("spec_globs", "delivery_globs", "pm_report_globs") if isinstance(gates.get(key), list) for g in gates[key]]
+    touched = sorted(p for p in changed or () if p in GATE_SETTINGS or p.endswith(LOCK_SUFFIX) or any(_glob_covers(str(g), p) for g in globs))
+    card = [human for human, label in CARD_FIELDS if not _filled(_labelled(text, label).values())]
+    reason = ("沒有本次變更檔案的清單，無法確認改了什麼" if not changed else f"改到規格、交付、報告或把關設定（{'、'.join(touched)}）" if touched
+              else f"短驗收卡沒有寫清楚：{'、'.join(card)}" if card else "")
+    return {"applies": not reason, "reason": reason}
+
+
 def check_pr_review(pr_body: str, pr_reviews: str) -> tuple[list[str], dict[str, str]]:
     """The one definition of an independent review, plus who built and who reviewed.
 
@@ -943,11 +1055,7 @@ def check_pr_review(pr_body: str, pr_reviews: str) -> tuple[list[str], dict[str,
 
 def _names_check_file(cell: str, base: Path, repo: Path) -> bool:
     """True when the cell names an existing program or CI workflow inside the repo."""
-    for token in re.split(r"[\s`、，；,;()（）\[\]<>「」]+", cell):
-        found = _resolve_link(base, repo, re.split(r"[:：#]", token)[0].rstrip("。."), inside_only=True)
-        if found and found.is_file() and (found.suffix.lower() in CHECK_FILE_EXTS or found.parent == (repo / ".github/workflows").resolve()):
-            return True
-    return False
+    return any(f.suffix.lower() in CHECK_FILE_EXTS or f.parent == (repo / ".github/workflows").resolve() for f in _named_files(cell, base, repo))
 
 
 def check_error_log(path: Path, repo: Path) -> tuple[list[str], int]:
@@ -1063,18 +1171,26 @@ def check_handoff(path: Path, latest_comment_date: str = "") -> list[str]:
 
 # ---------------------------------------------------------------- CLI
 
-def _glob_files(repo: Path, globs: Any, changed: set[str] | None = None) -> list[Path]:
-    """Files matched by the globs, limited to changed paths when given.
+def _folder_guide(glob: str) -> str:
+    """The README.md directly in a glob's fixed base folder. It is that folder's guide, not a spec or a delivery."""
+    parts = Path(glob).parts
+    fixed = next((i for i, part in enumerate(parts) if re.search(r"[*?\[]", part)), None)
+    return "" if fixed is None else Path(*parts[:fixed], "README.md").as_posix()
 
-    The README.md directly in a glob's fixed base folder is that folder's guide, not a spec or a delivery.
-    """
+
+def _glob_covers(glob: str, path: str) -> bool:
+    """Would this glob match the path? Needs no file, so a deleted spec is seen too. Wider than glob: * also crosses folders."""
+    return path != _folder_guide(glob) and fnmatch.fnmatchcase(path, Path(glob).as_posix().replace("**/", "*"))
+
+
+def _glob_files(repo: Path, globs: Any, changed: set[str] | None = None) -> list[Path]:
+    """Files matched by the globs, limited to changed paths when given."""
     seen: dict[Path, None] = {}
     for g in globs if isinstance(globs, list) else []:
-        parts = Path(str(g)).parts
-        fixed = next((i for i, part in enumerate(parts) if re.search(r"[*?\[]", part)), None)
-        guide = repo.joinpath(*parts[:fixed], "README.md") if fixed is not None else None
+        guide = _folder_guide(str(g))
         for p in sorted(repo.glob(str(g))):
-            if p.is_file() and p != guide and (changed is None or p.relative_to(repo).as_posix() in changed):
+            rel = p.relative_to(repo).as_posix()
+            if p.is_file() and rel != guide and (changed is None or rel in changed):
                 seen[p] = None
     return list(seen)
 
@@ -1146,9 +1262,13 @@ def render_gate_summary(out: dict[str, Any], repo: Path) -> str:
     ]
     if "handoff" in out:
         sections.append(("交接白板", True, out["handoff"]))
+    small = out.get("small_fix")
+    skipped = ("三個 P 規格", "交付物與獨立盲審") if small and small["applies"] else ()
     lines = ["<!-- pm-gate-summary -->", f"## 合併前檢查：{'通過' if out.get('ok') else '未通過'}", "", "| 項目 | 結果 |", "| --- | --- |"]
     for title, ran, findings in sections:
-        lines.append(f"| {title} | {'未通過' if findings else '通過' if ran else '未執行'} |")
+        lines.append(f"| {title} | {'未通過' if findings else '未執行' if not ran else '不要求（小修）' if title in skipped else '通過'} |")
+    if small and not small["applies"]:
+        lines += ["", f"PR 說明寫了小修，但{safe_text(small['reason'])}，所以照一般變更檢查。"]
     for title, _ran, findings in sections:
         if findings:
             lines += ["", f"### {title}：未通過的原因", "", *_summary_items(findings, repo)]
@@ -1207,7 +1327,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--handoff", default="", help="Handoff note or exported ticket text; checks its top 4-line whiteboard")
     ap.add_argument("--latest-comment-date", default="", help="YYYY-MM-DD HH:MM (or YYYY-MM-DD) of the newest comment, already in the whiteboard's timezone; a value with Z or an offset fails")
     ap.add_argument("--diff-files", default="", help="File with one changed repo path per line; limits spec, delivery and report globs to these files")
-    ap.add_argument("--pr-body", default="", help="PR description text file, used by gates.require_pr_spec, gates.require_pr_review and approvals of gate settings")
+    ap.add_argument("--pr-body", default="", help="PR description text file, used by gates.require_pr_spec, gates.require_pr_review, small fixes and approvals of gate settings")
     ap.add_argument("--pr-reviews", default="", help="JSON file with the PR's head commit and its formal reviews; format in check_pr_review")
     ap.add_argument("--summary-md", default="", help="Write a plain-language Markdown summary for one sticky comment")
     ap.add_argument("--log-jsonl", default="", help="Append structured check events for weekly_audit.py")
@@ -1238,6 +1358,10 @@ def main(argv: list[str] | None = None) -> int:
 
     out: dict[str, Any] = {"project": project, "gate": gate}
     ok = True
+    small = small_fix(pr_body, changed, gates)
+    if small:
+        out["small_fix"] = small
+    is_small = bool(small and small["applies"])
 
     if gate in ("all", "b", "config"):
         out["config_findings"] = cfg_findings
@@ -1248,7 +1372,7 @@ def main(argv: list[str] | None = None) -> int:
         specs = [(Path(s), Path(args.lock) if args.lock and len(args.spec) == 1 else lock_for(Path(s))) for s in args.spec]
         # Refreshing one named spec must not confirm the others.
         spec_files = [] if specs and args.refresh_lock else _glob_files(repo, gates.get("spec_globs"), changed)
-        require_spec = gates.get("require_pr_spec") is True and bool(args.pr_body) and not specs and not spec_files
+        require_spec = gates.get("require_pr_spec") is True and bool(args.pr_body) and not specs and not spec_files and not is_small
         if require_spec:
             spec_files = specs_mentioned(_drop_comments(pr_body), _glob_files(repo, gates.get("spec_globs")), repo)
         specs += [(p, lock_for(p)) for p in spec_files]
@@ -1275,12 +1399,13 @@ def main(argv: list[str] | None = None) -> int:
         gate_b = check_gate_b(repo, cfg)
         out["gate_b"] = gate_b
         ok = ok and not gate_b["findings"]
-        _log_events(args.log_jsonl, project, "2", gate_b["findings"] + cfg_findings)
+        # Counted in the weekly audit, because nobody reviewed it.
+        _log_events(args.log_jsonl, project, "2", gate_b["findings"] + cfg_findings, [{"event": "small_fix", "delivery": _pr_key()}] if is_small else None)
 
     if gate in ("all", "c"):
         pm_reports = _glob_files(repo, gates.get("pm_report_globs"), changed)
         deliveries = _glob_files(repo, gates.get("delivery_globs"), changed)
-        review_pr = gates.get("require_pr_review") is True and bool(args.pr_body)
+        review_pr = gates.get("require_pr_review") is True and bool(args.pr_body) and not is_small
         gate_c, people = [], {"builder": "", "reviewer": ""}
         if review_pr:
             gate_c, people = check_pr_review(pr_body, _read(Path(args.pr_reviews)) if args.pr_reviews else "")

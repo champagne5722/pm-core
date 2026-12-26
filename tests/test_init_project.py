@@ -91,17 +91,24 @@ class TestInitProject(InitCase):
     def test_filled_templates_pass_the_first_time(self):
         self.init()
         spec = self.fill(self.template("specs"), {
-            "成功指標": "結帳完成率 >= 92%", "反指標": "客訴率 < 1%", "不做範圍": "退款流程", "目標重述": "讓回訪客戶三步內完成結帳", "風險分級": "value",
+            "成功指標": "結帳完成率 >= 92%", "反指標": "客訴率 < 1%", "不做範圍": "退款流程", "止損線": "連續 2 週未達 85%", "驗收時點": "上線滿 28 天後看結帳完成率", "目標重述": "讓回訪客戶三步內完成結帳", "風險分級": "value",
             "決策者核准": "王小明，2026-12-20", "內部依據": "[工作規則](../../AGENTS.md)", "一線反對者": "客服嫌多一種折扣", "極端例外": "兩台裝置同時結帳",
-            "現況衝突": "會員折扣占用同一欄位", "商業護欄": "折扣超過毛利"}, [
+            "現況衝突": "會員折扣占用同一欄位", "商業護欄": "折扣超過毛利", "可點擊雛形": "https://example.com/prototype"}, [
+            "| 結帳頁 | 要改 | 無 |\n",
             "".join(f"| 未知{n} | 王小姐用兩張券 | 少收 200 元 | A 禁止、B 上限；建議 A |\n" for n in "甲乙丙"),
-            "| 同業甲 | 免填地址 | 官網說明頁 |\n| 同業乙 | 一個按鈕 | 《2026 產業報告》 |\n"])
+            "| 同業甲 | 免填地址 | 官網說明頁 |\n| 同業乙 | 一個按鈕 | 《2026 產業報告》 |\n", "| 王小姐回購 | 訂單頁點再買一次 | 三步完成 |\n"])
         spec = re.sub(r"(## 未知風險\n(?:<!--.*-->\n)?)- *\n", r"\1- 折價券能不能疊加\n", spec)
         spec = re.sub(r"(### 換賽道替代方案\n(?:<!--.*-->\n)?)- *\n", r"\1- 改成每月自動出貨的訂閱制\n", spec)
         delivery = self.fill(self.template("deliveries"), {
-            "看不懂次數": "0", "親自抓漏次數": "0", "介入回合數": "1", "沒講清楚的卡點數": "0",
+            "看不懂次數": "0", "親自抓漏次數": "0", "介入回合數": "1", "沒講清楚的卡點數": "0", "設計條目對回目標句的比例": "3/3",
             "商業回推鏈": "營收來自回訪客戶，所以先減步驟"}, ["| 步驟減為 3 步 | 測試紀錄第 12 筆 | 無 |\n"])
         self.assertEqual(self.gates(spec, delivery), (set(), set()))
+        self.assertEqual(self.gates(spec.replace("風險分級：value", "風險分級：usability-new-flow"))[0], set())
+        for part in ("### 只有新動線才要填", "### 系統現況衝擊表"):
+            self.assertIn(part, spec)
+        untested = re.sub(r"### 只有新動線才要填[\s\S]*", "", spec)
+        self.assertEqual(self.gates(untested)[0], set())
+        self.assertEqual(self.gates(untested.replace("風險分級：value", "風險分級：usability-new-flow"))[0], {"GATE-A-P3-PREMORTEM-INCOMPLETE"})
         low = spec.split("## 高風險", 1)[0]
         self.assertEqual(self.gates(low)[0], {"GATE-A-P3-PREMORTEM-INCOMPLETE", "GATE-A-P3-EXTERNAL-INCOMPLETE"})
         self.assertEqual(self.gates(re.sub("- 決策者核准：.*\n", "- 決策者核准：\n", low).replace("風險分級：value", "風險分級：feasibility"))[0], set())

@@ -58,6 +58,24 @@ TOP_THREE_SECTION = """
 """
 # Everything an escalation tier must add on top of an ordinary spec.
 EXTERNAL_SECTION = EXTERNAL_ONLY + PREMORTEM_SECTION + TOP_THREE_SECTION
+# What a new flow adds on top of that.
+NEW_FLOW_SECTION = """
+## 新動線
+- 可點擊雛形：https://example.com/prototype/checkout
+
+### 實際案例推演
+
+| 案例 | 怎麼走 | 結果 |
+| --- | --- | --- |
+| 王小姐回購同一款咖啡豆 | 訂單頁點再買一次，確認地址，付款 | 三步完成，沒有迷路 |
+"""
+IMPACT = """### 系統現況衝擊表
+
+| 模組 | 影響 | 與現況衝突 |
+| --- | --- | --- |
+| 結帳頁 | 要改 | 折扣欄位已被會員折扣占用 |
+| 付款 | 沿用 | 無 |
+"""
 
 HEAD_SHA, OLD_SHA = "a" * 40, "b" * 40
 VERDICT = "獨立盲審者：model-beta-2\n審查結論：通過\n"
@@ -72,13 +90,14 @@ def reviews_json(*reviews) -> str:
     return json.dumps({"head_sha": HEAD_SHA, "reviews": reviews}, ensure_ascii=False)
 
 
-NUMBERS = "- 看不懂次數：1\n- 親自抓漏次數：0\n- 介入回合數：2 回合\n- 沒講清楚的卡點數：0\n"
+NUMBERS = "- 看不懂次數：1\n- 親自抓漏次數：0\n- 介入回合數：2 回合\n- 沒講清楚的卡點數：0\n- 設計條目對回目標句的比例：12/12\n"
 CHAIN = "- 商業回推鏈：營收來自回訪客戶，回訪客戶卡在結帳步驟，所以先減步驟\n"
 CLOSING = "\n## 結案紀錄\n\n" + NUMBERS + CHAIN
 
 
 def spec_text(tier="feasibility", approval="", external="", basis="[術語表](GLOSSARY.md)",
-              success="結帳完成率 >= 92%，量測區間 28 天", guardrail="客訴率 < 1%", boundary="不處理退款流程；連續 2 週未達 85% 即停損",
+              success="結帳完成率 >= 92%，量測區間 28 天", guardrail="客訴率 < 1%", boundary="不處理退款流程", stop="連續 2 週未達 85% 就停手",
+              verify="上線滿 28 天後，看結帳完成率與客訴率", impact=IMPACT,
               unknowns="回訪客戶是否會同時使用兩張折價券"):
     """A spec that passes Gate 1 for a low-risk tier; arguments knock out one requirement at a time."""
     lines = [
@@ -88,6 +107,8 @@ def spec_text(tier="feasibility", approval="", external="", basis="[術語表](G
         f"- 成功指標：{success}" if success else "",
         f"- 反指標：{guardrail}" if guardrail else "",
         f"- 不做範圍：{boundary}" if boundary else "",
+        f"- 止損線：{stop}" if stop else "",
+        f"- 驗收時點：{verify}" if verify else "",
         "",
         "## P2 正確的方向",
         "- 目標重述：讓回訪客戶在三個步驟內完成結帳，不改動付款方式。",
@@ -97,6 +118,7 @@ def spec_text(tier="feasibility", approval="", external="", basis="[術語表](G
         "## P3 背景知識",
         f"- 內部依據：{basis}" if basis else "- 內部依據：口頭討論",
         "",
+        impact,
         f"## 未知風險\n- {unknowns}" if unknowns else "",
         external,
     ]

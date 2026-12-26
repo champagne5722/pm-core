@@ -65,12 +65,12 @@ class TestDeliveryFile(Gate3Case):
 
     def test_english_labels_and_html_accepted(self):
         text = ("# Delivery\n\n## Evidence\n- Checkout flow verified against 28 sample orders\n\nGaps: none\n\n"
-                "Confusion count: 0\nUser-caught count: 1\nIntervention rounds: 2\nUnclear points: 0\nBusiness chain: revenue comes from returning buyers\n")
+                "Confusion count: 0\nUser-caught count: 1\nIntervention rounds: 2\nUnclear points: 0\nDesign items traced to the goal: 7/7\nBusiness chain: revenue comes from returning buyers\n")
         self.assertEqual(self.delivery(text), set())
         page = (
             "<html><body><h2>證據</h2><ul><li>28 筆樣本訂單逐筆比對通過</li></ul><p>缺口：無</p>"
             "<table><tr><td>看不懂次數</td><td>0</td></tr><tr><td>親自抓漏次數</td><td>0</td></tr><tr><td>介入回合數</td><td>1</td></tr>"
-            "<tr><td>沒講清楚的卡點數</td><td>0</td></tr></table><h2>商業回推鏈</h2><p>營收來自回訪客戶，所以先減步驟</p></body></html>"
+            "<tr><td>沒講清楚的卡點數</td><td>0</td></tr><tr><td>設計條目對回目標句的比例</td><td>7/7</td></tr></table><h2>商業回推鏈</h2><p>營收來自回訪客戶，所以先減步驟</p></body></html>"
         )
         self.assertEqual(self.delivery(page, "d.html"), set())
 
@@ -145,7 +145,7 @@ class TestPmReportOnlyChecks(Gate3Case):
 
 
 class TestClosingRecord(Gate3Case):
-    """A delivery records four whole numbers and the business chain."""
+    """A delivery records four whole numbers, how many design items trace back to the goal, and the business chain."""
     ID = "GATE-C-CLOSING-INCOMPLETE"
     LABELS = ("看不懂次數", "親自抓漏次數", "介入回合數", "沒講清楚的卡點數")
 
@@ -163,6 +163,18 @@ class TestClosingRecord(Gate3Case):
                 self.assertEqual(ids(found), {self.ID}, (label, value))
                 self.assertIn(label, found[0])
 
+    def test_the_share_of_design_items_traced_to_the_goal_is_required(self):
+        label = "設計條目對回目標句的比例"
+        for value in (None, "", "待補", "全部", "100%", "12", "13/12", "0/0", "12/12/2026", "12/12.5"):
+            found = self.found(re.sub(f"- {label}：.*\n", "" if value is None else f"- {label}：{value}\n", CLOSING))
+            self.assertEqual(ids(found), {self.ID}, value)
+            self.assertIn(label, found[0])
+        for value, want in (("12/12", (12, 12)), ("11 / 12（第 4 條沒有對應的目標句）", (11, 12)), ("**7／8**", (7, 8)), ("0/3", (0, 3))):
+            path = self.dir / "d.md"
+            path.write_text(delivery_md(closing=CLOSING.replace("12/12", value)), encoding="utf-8")
+            found, record = pm_gate.analyze_delivery(path, False, True)
+            self.assertEqual((found, (record["traced_items"], record["design_items"])), ([], want), value)
+
     def test_business_chain_is_required(self):
         for chain in ("", "- 商業回推鏈：\n", "- 商業回推鏈：待補\n", "- 商業回推鏈：無\n", "- 商業回推鏈：\n- 備註：這是別的欄位內容\n"):
             found = self.found("\n" + NUMBERS + chain)
@@ -170,9 +182,9 @@ class TestClosingRecord(Gate3Case):
             self.assertIn("商業回推鏈", found[0])
 
     def test_table_and_heading_forms(self):
-        table = "\n| 項目 | 數字 |\n| --- | --- |\n" + "".join(f"| {l} | 0 |\n" for l in self.LABELS)
+        table = "\n| 項目 | 數字 |\n| --- | --- |\n" + "".join(f"| {l} | 0 |\n" for l in self.LABELS) + "| 設計條目對回目標句的比例 | 3/4 |\n"
         self.assertEqual(self.found(table + "\n## 商業回推鏈\n\n1. 營收來自回訪客戶\n2. 回訪客戶卡在結帳\n"), [])
-        self.assertEqual(self.found(CHAIN + "".join(f"\n### {l}\n\n0\n" for l in self.LABELS)), [])
+        self.assertEqual(self.found(CHAIN + "".join(f"\n### {l}\n\n0\n" for l in self.LABELS) + "\n### 設計條目對回目標句的比例\n\n3/4\n"), [])
 
     def test_an_evidence_row_about_the_field_is_not_its_value(self):
         row = EVIDENCE_MD + "| 看不懂次數已補上欄位 | 測試紀錄第 13 筆 | 無 |\n"

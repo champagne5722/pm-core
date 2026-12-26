@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from helpers import EXTERNAL_ONLY, EXTERNAL_SECTION, PREMORTEM_SECTION, TOP_THREE_SECTION, ids, make_spec, run_gate, spec_text
+from helpers import EXTERNAL_ONLY, EXTERNAL_SECTION, IMPACT, NEW_FLOW_SECTION, PREMORTEM_SECTION, TOP_THREE_SECTION, ids, make_spec, run_gate, spec_text
 
 import pm_gate
 
@@ -78,6 +78,34 @@ class TestP1SuccessDefinition(Gate1Case):
     def test_missing_boundary_rejected(self):
         self.assertEqual(self.gate(boundary=""), {"GATE-A-P1-NO-BOUNDARY"})
 
+    def test_out_of_scope_and_stop_loss_are_both_required(self):
+        for kw, name in (({"stop": ""}, "止損線"), ({"stop": "待補"}, "止損線"), ({"stop": "無"}, "止損線"), ({"boundary": ""}, "不做範圍"),
+                         ({"stop": "", "boundary": "不處理退款流程；連續 2 週未達 85% 即停損"}, "止損線")):
+            found = pm_gate.check_gate_a(make_spec(self.repo, **kw), self.repo)
+            self.assertEqual(ids(found), {"GATE-A-P1-NO-BOUNDARY"}, kw)
+            self.assertIn(f"沒有寫{name}", found[0])
+        self.assertEqual(len(pm_gate.check_gate_a(make_spec(self.repo, stop="", boundary=""), self.repo)), 1)
+
+    def test_one_line_cannot_be_both_the_scope_and_the_stop_loss(self):
+        for form in ("- 不做範圍或止損線：不處理退款流程", "## 不做範圍與止損線\n- 不處理退款流程"):
+            self.assertEqual(self.gate(boundary="", stop="", external=f"\n{form}\n"), {"GATE-A-P1-NO-BOUNDARY"}, form)
+        self.assertEqual(self.gate(boundary="", stop="", external="\n## 不做範圍與停損\n- 範圍外清單：退款流程\n- 停損條件：連續 2 週未達 85%\n"), set())
+
+    def test_how_and_when_it_is_verified_later_is_required(self):
+        for verify in ("", "待補", "無", "看結帳完成率與客訴率", "上線後 28 天", "看目前的數字對不對就好", "之後再決定怎麼驗證", "還沒決定什麼時候驗證"):
+            found = pm_gate.check_gate_a(make_spec(self.repo, verify=verify), self.repo)
+            self.assertEqual(ids(found), {"GATE-A-NO-METRIC"}, verify)
+            self.assertIn("驗收時點", found[0])
+        for verify in ("雛形做好後，請 3 位客服實際點一遍", "2027-01-31 比對退款筆數", "每週一看客訴率，連續四週"):
+            self.assertEqual(self.gate(verify=verify), set(), verify)
+        self.assertEqual(self.gate(verify="", external="\n### 之後怎麼驗證\n\n上線滿 28 天後看結帳完成率\n"), set())
+
+    def test_other_p1_numbers_never_stand_in_for_the_success_metric(self):
+        for line in ("- 例外與填錯處置：填錯 3 次就鎖住", "- 若 P 則 Q 回推鏈：少 2 步就多 5% 完成"):
+            spec = make_spec(self.repo, success="")
+            spec.write_text(spec.read_text(encoding="utf-8").replace("- 反指標", line + "\n- 反指標", 1), encoding="utf-8")
+            self.assertEqual(ids(pm_gate.check_gate_a(spec, self.repo)), {"GATE-A-NO-METRIC"}, line)
+
     def test_english_labels_and_table_layout_accepted(self):
         (self.repo / "GLOSSARY.md").write_text("# Glossary\n", encoding="utf-8")
         spec = self.repo / "en.md"
@@ -86,6 +114,9 @@ class TestP1SuccessDefinition(Gate1Case):
             "| Success metric | checkout completion >= 92% |\n"
             "| Guardrail | complaint rate < 1% |\n"
             "| Out-of-scope | refunds are not touched |\n"
+            "| Stop-loss | stop when completion stays below 85% for two weeks |\n"
+            "| When to verify | 28 days after launch, read the completion rate |\n"
+            "| System impact | no system change: only the wording is edited |\n"
             "| Restated goal | returning buyers finish checkout in three steps |\n"
             "| Risk tier | usability-routine |\n"
             "| Unknowns | whether guests may stack two coupons |\n\nBasis: [glossary](GLOSSARY.md)\n",
@@ -96,9 +127,10 @@ class TestP1SuccessDefinition(Gate1Case):
 
 class TestP2RiskTriage(Gate1Case):
     def needs_approval(self, tier):
-        self.assertEqual(self.gate(tier=tier, external=EXTERNAL_SECTION), {"GATE-A-P2-NO-DECISION-APPROVAL"})
-        self.assertEqual(self.gate(tier=tier, approval="產品負責人", external=EXTERNAL_SECTION), {"GATE-A-P2-NO-DECISION-APPROVAL"})
-        self.assertEqual(self.gate(tier=tier, approval=APPROVAL, external=EXTERNAL_SECTION), set())
+        sections = EXTERNAL_SECTION + (NEW_FLOW_SECTION if tier == "usability-new-flow" else "")
+        self.assertEqual(self.gate(tier=tier, external=sections), {"GATE-A-P2-NO-DECISION-APPROVAL"})
+        self.assertEqual(self.gate(tier=tier, approval="產品負責人", external=sections), {"GATE-A-P2-NO-DECISION-APPROVAL"})
+        self.assertEqual(self.gate(tier=tier, approval=APPROVAL, external=sections), set())
 
     def test_feasibility_passes_without_approval(self):
         self.assertEqual(self.gate(tier="feasibility"), set())
@@ -203,6 +235,39 @@ class TestP3InternalAndExternal(Gate1Case):
             self.assertEqual(self.gate(tier=tier), set(), tier)
 
 
+class TestSystemImpact(Gate1Case):
+    """Every spec says which modules are kept, changed or untouched, and where it conflicts with today's system."""
+    ID = "GATE-A-P3-NO-INTERNAL-BASIS"
+
+    def blocked(self, impact, *needles):
+        found = pm_gate.check_gate_a(make_spec(self.repo, impact=impact), self.repo)
+        self.assertEqual(ids(found), {self.ID}, impact)
+        for needle in ("衝擊表", *needles):
+            self.assertIn(needle, found[0])
+
+    def test_missing_or_unfilled_table_is_blocked(self):
+        for impact in ("", "### 系統現況衝擊表\n", "### 系統現況衝擊表\n影響不大\n", IMPACT.split("| 結帳頁")[0], IMPACT.split("| 結帳頁")[0] + "|  |  |  |\n"):
+            self.blocked(impact, "不碰系統：原因")
+
+    def test_every_row_needs_a_module_one_state_and_the_conflict(self):
+        for old, new in (("| 要改 |", "|  |"), ("| 要改 |", "| 看情況 |"), ("| 要改 |", "| 沿用／要改／不影響 |"), ("折扣欄位已被會員折扣占用", " "), ("| 無 |", "| 待補 |"), ("| 付款 |", "|  |")):
+            self.blocked(IMPACT.replace(old, new), "未寫模組" if old == "| 付款 |" else "付款" if old == "| 無 |" else "結帳頁")
+        for state in ("沿用", "不影響", "要改（多一個欄位）", "**要改**"):
+            self.assertEqual(self.gate(impact=IMPACT.replace("要改", state)), set(), state)
+
+    def test_the_conflict_may_be_one_line_for_the_whole_table(self):
+        table = "### 系統現況衝擊表\n\n| 模組 | 影響 |\n| --- | --- |\n| 結帳頁 | 要改 |\n\n"
+        self.blocked(table, "結帳頁")
+        self.blocked(table + "- 與現況衝突：\n")
+        self.assertEqual(self.gate(impact=table + "- 與現況衝突：無\n"), set())
+
+    def test_a_change_outside_any_system_gives_the_reason(self):
+        for line in ("- 不碰系統：只改公司簡介的用字", "### 系統現況衝擊表\n- 不碰系統：只改公司簡介的用字", "- 系統現況衝擊：不碰系統，只改公司簡介的用字", "| 系統現況衝擊 | 不碰系統：只改公司簡介的用字 |"):
+            self.assertEqual(self.gate(impact=line + "\n"), set(), line)
+        for line in ("- 不碰系統", "- 不碰系統：", "- 不碰系統：原因", "- 不碰系統：待補", "- 不碰系統：無"):
+            self.blocked(line + "\n")
+
+
 class TestUnknowns(Gate1Case):
     """Every spec lists its unknown risks, or says there are none and why."""
     ID = "GATE-A-P3-NO-UNKNOWNS"
@@ -283,11 +348,41 @@ class TestEscalationSections(Gate1Case):
     def test_all_three_tiers_need_every_section(self):
         for tier in pm_gate.ESCALATION_TIERS:
             self.assertEqual(ids(self.found("", tier)), {self.PRE, self.EXT}, tier)
+            self.assertEqual(self.found(EXTERNAL_SECTION + NEW_FLOW_SECTION, tier), [], tier)
+
+    def new_flow(self, section, *needles):
+        found = self.found(EXTERNAL_SECTION + section, "usability-new-flow")
+        self.assertEqual(ids(found), {self.PRE} if needles else set(), section)
+        for needle in needles:
+            self.assertIn(needle, found[0])
+
+    def test_only_a_new_flow_needs_a_prototype_and_a_walked_case(self):
+        self.new_flow("", "可點擊雛形", "案例推演")
+        self.new_flow(NEW_FLOW_SECTION)
+        for tier in ("value", "viability-irreversible"):
             self.assertEqual(self.found(EXTERNAL_SECTION, tier), [], tier)
+        self.assertEqual(self.gate(tier="usability-routine"), set())
+
+    def test_the_prototype_must_be_a_url_or_an_existing_file(self):
+        (self.repo / "prototype").mkdir()
+        (self.repo / "prototype/checkout.html").write_text("<p>x</p>", encoding="utf-8")
+        url = "https://example.com/prototype/checkout"
+        for good in ("prototype/checkout.html", "[結帳雛形](prototype/checkout.html)", "`prototype/checkout.html`，從購物車開始點"):
+            self.new_flow(NEW_FLOW_SECTION.replace(url, good))
+        for bad in ("", "待補", "已經做好了", "prototype/nope.html", "GLOSSARY.md", "../outside.html"):
+            self.new_flow(NEW_FLOW_SECTION.replace(url, bad), "可點擊雛形")
+
+    def test_at_least_one_case_was_walked_and_has_a_result(self):
+        head, table = NEW_FLOW_SECTION.split("\n### 實際案例推演\n")
+        for bad in ("", "\n### 實際案例推演\n\n之後會走一遍\n", "\n### 實際案例推演\n" + table.replace("三步完成，沒有迷路", " "), "\n### 實際案例推演\n" + table.replace("三步完成，沒有迷路", "待補"),
+                    "\n### 實際案例推演\n" + table.replace("王小姐回購同一款咖啡豆", " "), "\n### 實際案例推演\n- 案例：王小姐回購\n"):
+            self.new_flow(head + bad, "案例推演")
+        for good in ("\n- 實際案例推演：\n  - 案例：王小姐回購；結果：三步完成\n", "\n### 案例推演\n1. 案例：王小姐回購\n   - 結果：三步完成\n"):
+            self.new_flow(head + good)
 
     def test_the_ordinary_fields_are_still_required(self):
         # The pre-mortem's business guardrail is not the P1 guardrail metric.
-        for field, check_id in (("guardrail", "GATE-A-P1-NO-GUARDRAIL"), ("boundary", "GATE-A-P1-NO-BOUNDARY"), ("success", "GATE-A-NO-METRIC"),
+        for field, check_id in (("guardrail", "GATE-A-P1-NO-GUARDRAIL"), ("boundary", "GATE-A-P1-NO-BOUNDARY"), ("stop", "GATE-A-P1-NO-BOUNDARY"), ("verify", "GATE-A-NO-METRIC"), ("impact", "GATE-A-P3-NO-INTERNAL-BASIS"), ("success", "GATE-A-NO-METRIC"),
                                 ("unknowns", "GATE-A-P3-NO-UNKNOWNS"), ("basis", "GATE-A-P3-NO-INTERNAL-BASIS")):
             self.assertEqual(self.gate(tier="value", approval=APPROVAL, external=EXTERNAL_SECTION, **{field: ""}), {check_id}, field)
 
