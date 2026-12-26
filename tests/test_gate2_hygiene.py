@@ -181,6 +181,17 @@ class TestBrokenLinks(Gate2Case):
         self.assertEqual(set(res["local_path_hits"]), {f"{rel}:1" for rel in rels})
         self.assertEqual(ids(res["findings"]), {"GATE-B-LOCAL-PATH", "GATE-B-SCRATCH-TRACKED"})
 
+    def test_nested_worktrees_are_skipped_but_other_files_are_not(self):
+        text = f"at {REAL_HOME}\n[x](missing.md)\n"
+        self.write(".claude/worktrees/other-task/docs/a.md", text)
+        self.assertEqual(pm_gate.check_gate_b(self.repo, {})["findings"], [])
+        rels = {"docs/a.md", ".claude/notes.md", "docs/worktrees/b.md"}
+        for rel in rels:
+            self.write(rel, text)
+        res = pm_gate.check_gate_b(self.repo, {})
+        self.assertEqual(set(res["local_path_hits"]), {f"{rel}:1" for rel in rels})
+        self.assertEqual(set(res["broken_link_sample"]), {f"{rel} -> missing.md" for rel in rels})
+
 
 class TestAgentsMdLimit(Gate2Case):
     def agents(self, n):

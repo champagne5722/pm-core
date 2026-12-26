@@ -444,8 +444,10 @@ def check_gate_a(spec_path: Path, repo: Path, lock_path: Path | None = None, ref
 # ---------------------------------------------------------------- Gate 2
 
 def _walk(repo: Path):
+    """Yield project files. Nested worktrees under .claude/worktrees are separate checkouts, so they are pruned."""
     for root, dirs, files in os.walk(repo):
-        dirs[:] = [d for d in dirs if d not in IGNORED_PATH_PARTS]
+        dirs[:] = [d for d in dirs if d not in IGNORED_PATH_PARTS
+                   and Path(root, d).relative_to(repo).as_posix() != ".claude/worktrees"]
         for fn in files:
             yield Path(root) / fn
 
