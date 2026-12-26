@@ -57,4 +57,5 @@ description: 跨專案 PM 核心工作流程（v4）。開工前補齊三個 P�
 ## 7. 選用延伸
 
 - `project.yaml` 的 `skills.packs` 列出要載入的選用技能包，`skills.extra` 指向專案自己的技能目錄。
+- `project.yaml` 的 `gates.local_path_ignore_globs` 列出閘門 2 不掃描本機路徑的檔案樣式，例如 `vendor/*`。`*.min.js` 與 `*.min.mjs` 自動略過。暫存檔與文件連結仍照常檢查。
 - 空白的雲端環境取不到本技能時，照 `AGENTS.md` 的離線底線工作，並以流程中的閘門 1、2、3 當最後一道關卡。

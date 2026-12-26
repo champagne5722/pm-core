@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import fnmatch
 import hashlib
 import html
 import json
@@ -74,14 +75,22 @@ ACTIVE_EXTS = {".json", ".yaml", ".yml", ".sh", ".py", ".mjs", ".js", ".ts", ".t
 IGNORED_PATH_PARTS = {".git", "node_modules", ".next", "dist", "build", "data", ".scratch", "_pm_playbook", "__pycache__"}
 # Path patterns are assembled from pieces so this file passes its own local-path scan.
 _WIN_DRIVE = "C" + ":" + r"\\"
-_CLOUD_ROOT = "/work" + r"space(?:/|\b)"
+# The lookbehind rejects relative paths and import aliases. It allows "/" before the match, so file:// URLs are still caught.
+_PATH_START = r"(?<![A-Za-z0-9._@-])"
+_PATH_END = r"(?:/|(?![A-Za-z0-9._-]))"
+_CLOUD_ROOT = "/work" + "space" + _PATH_END
+_SYNTHETIC_USER = r"(?:me|user|username|alice|bob|example|someone|x|tester|web_user)"
 SYNTHETIC_LOCAL_PATH_RE = re.compile(
-    r"(/Users/(?:me|user|username|alice|bob|example|someone|x|tester)/|/home/(?:user|username|example|tester|someone)/|"
-    + _WIN_DRIVE + r"{1,2}Users\\{1,2}(?:data|user|username|me|a|someone)\\{1,2})",
+    r"(?:/(?:Users|home)/" + _SYNTHETIC_USER + _PATH_END + r"|"
+    + _WIN_DRIVE + r"{1,2}Users\\{1,2}(?:data|user|username|me|a|someone|tester|example)\\{1,2})",
     re.I,
 )
-REAL_LOCAL_PATH_RE = re.compile(r"(/Users/[A-Za-z0-9._-]+(?:/|\b)|/home/[A-Za-z0-9._-]+(?:/|\b)|" + _CLOUD_ROOT + "|" + _WIN_DRIVE + r"[A-Za-z0-9._\\-]+)")
-MD_HOME_PATH_RE = re.compile(r"(?:/(?:Users|home)/[A-Za-z0-9._-]+(?:/|\b)|" + _CLOUD_ROOT + ")")
+REAL_LOCAL_PATH_RE = re.compile(
+    _PATH_START + r"(?:/Users/[A-Za-z0-9._-]+" + _PATH_END + r"|/home/[A-Za-z0-9._-]+" + _PATH_END
+    + r"|" + _CLOUD_ROOT + r"|" + _WIN_DRIVE + r"[A-Za-z0-9._\\-]+)"
+)
+MD_HOME_PATH_RE = re.compile(_PATH_START + r"(?:/(?:Users|home)/[A-Za-z0-9._-]+" + _PATH_END + r"|" + _CLOUD_ROOT + r")")
+MINIFIED_SUFFIXES = (".min.js", ".min.mjs")
 MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)#\s]+)(?:#[^)]*)?\)")
 URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
@@ -198,6 +207,7 @@ GATES_KEYS = {
     "spec_globs": list,
     "delivery_globs": list,
     "pm_report_globs": list,
+    "local_path_ignore_globs": list,
 }
 MAX_CONFIG_LINES = 25
 
@@ -230,6 +240,9 @@ def check_config_schema(yaml_text: str) -> list[str]:
         findings += _schema("skills.", cfg["skills"], SKILLS_KEYS)
     if isinstance(cfg.get("gates"), dict):
         findings += _schema("gates.", cfg["gates"], GATES_KEYS)
+        ignore_globs = cfg["gates"].get("local_path_ignore_globs")
+        if isinstance(ignore_globs, list) and not all(isinstance(g, str) for g in ignore_globs):
+            findings.append("CFG-BAD-TYPE: gates.local_path_ignore_globs 的每一項都應為 str")
     return findings
 
 
@@ -457,6 +470,16 @@ def _read(p: Path) -> str:
         return ""
 
 
+def _has_real_local_path(line: str, is_md: bool) -> bool:
+    """Judge each path on its own, so a synthetic example never hides a real path on the same line."""
+    for m in REAL_LOCAL_PATH_RE.finditer(re.sub(r"https?://\S+", "", line)):
+        tok = m.group(0)
+        if SYNTHETIC_LOCAL_PATH_RE.match(tok) or (is_md and not MD_HOME_PATH_RE.fullmatch(tok)):
+            continue
+        return True
+    return False
+
+
 def check_gate_b(repo: Path, cfg: dict[str, Any]) -> dict[str, Any]:
     """Gate 2: tracked .scratch/, real local user paths, broken markdown links, AGENTS.md line limit."""
     gates = _gates(cfg)
@@ -475,21 +498,21 @@ def check_gate_b(repo: Path, cfg: dict[str, Any]) -> dict[str, Any]:
     unresolved_mentions: list[str] = []
     check_paths = gates.get("forbid_local_paths", True)
     check_links = gates.get("check_broken_links", True)
+    ignore_globs = gates.get("local_path_ignore_globs", [])
+    # Bad types are reported by check_config_schema; ignore them here instead of crashing or matching everything.
+    ignore_globs = [g for g in ignore_globs if isinstance(g, str)] if isinstance(ignore_globs, list) else []
     for p in _walk(repo):
         suffix = p.suffix.lower()
         if suffix not in ACTIVE_EXTS:
             continue
         rel = p.relative_to(repo).as_posix()
         content = _read(p)
-        if check_paths:
+        skip_paths = p.name.endswith(MINIFIED_SUFFIXES) or any(fnmatch.fnmatch(rel, g) for g in ignore_globs)
+        if check_paths and not skip_paths:
             for idx, line in enumerate(content.splitlines(), 1):
-                line = re.sub(r"https?://\S+", "", line)
-                if not REAL_LOCAL_PATH_RE.search(line) or SYNTHETIC_LOCAL_PATH_RE.search(line):
-                    continue
-                if suffix == ".md" and not MD_HOME_PATH_RE.search(line):
-                    continue
-                local_path_hits.append(f"{rel}:{idx}")
-                break
+                if _has_real_local_path(line, suffix == ".md"):
+                    local_path_hits.append(f"{rel}:{idx}")
+                    break
         if check_links and suffix == ".md":
             no_fences = re.sub(r"```[\s\S]*?```", "", content)
             for target in MD_LINK_RE.findall(re.sub(r"`[^`\n]*`", "", no_fences)):

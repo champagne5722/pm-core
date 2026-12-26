@@ -227,7 +227,7 @@ class TestZeroLockInAndZeroLeak(unittest.TestCase):
         self.assertTrue(res["ok"], res)
 
     def test_scripts_are_stdlib_only(self):
-        stdlib = {"__future__", "argparse", "collections", "datetime", "hashlib", "html", "json", "os", "pathlib", "re",
+        stdlib = {"__future__", "argparse", "collections", "datetime", "fnmatch", "hashlib", "html", "json", "os", "pathlib", "re",
                   "subprocess", "sys", "typing", "urllib"}
         for script in sorted(BIN.glob("*.py")):
             mods = set(re.findall(r"^(?:from|import)\s+([a-zA-Z_]+)", script.read_text(encoding="utf-8"), re.M))
