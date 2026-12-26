@@ -22,10 +22,10 @@ SKILL_REL = "pm-gate/skills/pm-core/SKILL.md"
 
 OFFLINE_FLOOR = (
     "OFFLINE-FLOOR (pm-core unreachable): "
-    "1) Require measurable success metric + SSOT links before work; "
-    "2) Never commit .scratch/ or local absolute paths; "
-    "3) PM deliverables must be HTML with inline SVG & zero tech jargon; "
-    "4) Full Gate A/B/C runs in CI from the pinned public pm-core checkout."
+    "1) Before work: measurable success metric, guardrail metric, out-of-scope or stop-loss, risk tier, internal basis links; "
+    "2) Never commit .scratch/ or real local user paths; "
+    "3) Deliverables name a builder and a different blind reviewer, with an evidence and gap table; "
+    "4) Full Gate 1/2/3 runs in CI from the pinned public pm-core checkout."
 )
 
 
