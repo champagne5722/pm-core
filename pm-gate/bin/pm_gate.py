@@ -294,11 +294,25 @@ def resolve_skills(repo: Path, cfg: dict, packs_dir: Path | None = None) -> dict
 
 
 def check_ci_workflow_safety(workflow_text: str, **_ignored: Any) -> list[str]:
-    """Caller workflow must check out the public core by an immutable 40-char commit SHA."""
+    """Caller workflow must check out pm-core or the shared playbook by an immutable 40-char commit SHA."""
     findings: list[str] = []
     if re.search(r"uses:\s*champagne5722/pm-agent-playbook/\.github/workflows/", workflow_text):
         findings.append("CI-CROSS-ORG-PRIVATE-REUSABLE: 跨組織引用私有可重用流程會得到 404，請改為簽出公開的 pm-core")
-    refs = re.findall(r"ref:\s*([A-Za-z0-9_./-]+)", workflow_text)
+    blocks = re.split(r"(?m)^(?=\s*-\s+)", workflow_text)
+    core_blocks = [
+        b for b in blocks
+        if re.search(r"(?m)^\s*repository:\s*['\"]?champagne5722/(?:pm-core|pm-agent-playbook)(?:['\"]|\s|#|$)", b)
+    ]
+    if core_blocks:
+        for b in core_blocks:
+            refs = re.findall(r"(?m)^\s*ref:\s*([A-Za-z0-9_./-]+)", b)
+            if not refs:
+                findings.append("CI-MISSING-PINNED-REF: 簽出 pm-core 時必須釘選 40 碼提交雜湊")
+            for r in refs:
+                if not re.fullmatch(r"[0-9a-f]{40}", r):
+                    findings.append(f"CI-MUTABLE-REF-FORBIDDEN: ref {r!r} 是可變動的標籤或分支，請改釘 40 碼提交雜湊")
+        return findings
+    refs = re.findall(r"(?m)^\s*ref:\s*([A-Za-z0-9_./-]+)", workflow_text)
     if not refs:
         findings.append("CI-MISSING-PINNED-REF: 簽出 pm-core 時必須釘選 40 碼提交雜湊")
     for r in refs:

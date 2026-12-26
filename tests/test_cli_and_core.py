@@ -167,6 +167,40 @@ class TestCiWorkflowSafety(unittest.TestCase):
             self.assertIn("CI-MUTABLE-REF-FORBIDDEN", ids(pm_gate.check_ci_workflow_safety(wf)), ref)
         self.assertIn("CI-MISSING-PINNED-REF", ids(pm_gate.check_ci_workflow_safety("steps: []\n")))
 
+    def test_caller_own_checkout_ref_is_not_flagged(self):
+        sha = "a" * 40
+        wf = (
+            "steps:\n"
+            "  - name: trusted\n"
+            "    uses: actions/checkout@v4\n"
+            "    with:\n"
+            "      ref: master\n"
+            "      path: trusted\n"
+            "  - name: shared\n"
+            "    uses: actions/checkout@v4\n"
+            "    with:\n"
+            "      repository: champagne5722/pm-agent-playbook\n"
+            f"      ref: {sha}\n"
+            "      path: shared\n"
+        )
+        self.assertEqual(pm_gate.check_ci_workflow_safety(wf), [])
+
+    def test_unpinned_core_step_rejected_even_when_other_step_is_pinned(self):
+        sha = "b" * 40
+        wf_missing = (
+            "steps:\n"
+            "  - uses: actions/checkout@v4\n"
+            "    with:\n"
+            "      repository: example-org/other\n"
+            f"      ref: {sha}\n"
+            "  - uses: actions/checkout@v4\n"
+            "    with:\n"
+            "      repository: champagne5722/pm-core\n"
+        )
+        self.assertEqual(ids(pm_gate.check_ci_workflow_safety(wf_missing)), {"CI-MISSING-PINNED-REF"})
+        wf_mutable = wf_missing + "      ref: main\n"
+        self.assertEqual(ids(pm_gate.check_ci_workflow_safety(wf_mutable)), {"CI-MUTABLE-REF-FORBIDDEN"})
+
     def test_cli_ci_gate_scans_caller_workflows(self):
         with tempfile.TemporaryDirectory() as td:
             repo = init_repo(td)
