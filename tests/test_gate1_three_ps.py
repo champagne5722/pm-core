@@ -90,7 +90,7 @@ class TestP1SuccessDefinition(Gate1Case):
             self.assertEqual(self.gate(success=success), set(), success)
         for success in ("結帳更順暢；反指標：客訴率 < 1%", "結帳更順暢（護欄指標：客訴率 < 1%）", "結帳更順暢，止損線 85%", "結帳更順暢；例外處置：填錯 3 次就鎖住"):
             self.assertEqual(self.gate(success=success), {"GATE-A-NO-METRIC"}, success)
-        section = "\n- 例外錯誤率：{}\n- 例外與填錯處置：填錯 3 次就鎖住\n- 反指標：客訴率 < 1%\n- 若 P 則 Q 回推鏈：少 2 步就多 5% 完成\n"
+        section = "\n- 成功指標（例外錯誤率）：{}\n- 例外與填錯處置：填錯 3 次就鎖住\n- 反指標：客訴率 < 1%\n- 若 P 則 Q 回推鏈：少 2 步就多 5% 完成\n"
         spec = make_spec(self.repo, success="", guardrail="")
         text = spec.read_text(encoding="utf-8")
         for value, want in (("<= 1%", set()), ("越低越好", {"GATE-A-NO-METRIC"})):
@@ -168,6 +168,53 @@ class TestP1SuccessDefinition(Gate1Case):
             spec = make_spec(self.repo, success="")
             spec.write_text(spec.read_text(encoding="utf-8").replace("- 反指標", line + "\n- 反指標", 1), encoding="utf-8")
             self.assertEqual(ids(pm_gate.check_gate_a(spec, self.repo)), {"GATE-A-NO-METRIC"}, line)
+
+    def p1(self, section, **kw):
+        """The gate on a spec whose P1 section is this text; the other required P1 fields are in sections of their own."""
+        fields = {"guardrail": "客訴率 < 1%", "boundary": "不處理退款流程", "stop": "連續 2 週未達 85% 就停手", "verify": "上線滿 28 天後，看結帳完成率與客訴率", **kw}
+        names = {"guardrail": "反指標", "boundary": "不做範圍", "stop": "止損線", "verify": "驗收時點"}
+        spec = make_spec(self.repo, success="", guardrail="", boundary="", stop="", verify="")
+        rest = "".join(f"## {names[key]}\n{value}\n\n" for key, value in fields.items() if value)
+        text = re.sub(r"## P1 成功的定義\n+", lambda _: f"{section}\n\n{rest}", spec.read_text(encoding="utf-8"))
+        spec.write_text(text, encoding="utf-8")
+        return ids(pm_gate.check_gate_a(spec, self.repo))
+
+    MIDDLE = "結果落在中間時：答對比例 40% 以上但未達 80%，再訪談 3 位店員"
+
+    def test_a_custom_field_never_stands_in_for_the_success_metric(self):
+        for line in (f"- {self.MIDDLE}", f"- **{self.MIDDLE.replace('：', '**：')}", f"* {self.MIDDLE}", self.MIDDLE, f"| {self.MIDDLE.replace('：', ' | ')} |", "- 結果落在中間時：\n  - 答對比例 40% 以上",
+                     "### 結果落在中間時\n答對比例 40% 以上", "- 結果落在中間時（未達成功指標）：答對比例 40% 以上", "- 未達成功指標時：低於 40% 就重做", "- 成功指標的資料來源：3 份報表", "- 成功指標：\n\n- " + self.MIDDLE, "成功指標：\n\n" + self.MIDDLE,
+                     "- 成功指標：待補\n- " + self.MIDDLE, "- 成功指標：讓店員更快找到\n- " + self.MIDDLE):
+            spec = make_spec(self.repo, success="")
+            text = spec.read_text(encoding="utf-8")
+            for place in ("- 反指標", "- 驗收時點"):  # before and after the fields the gate knows
+                spec.write_text(text.replace(place, f"{line}\n{place}", 1), encoding="utf-8")
+                self.assertEqual(ids(pm_gate.check_gate_a(spec, self.repo)), {"GATE-A-NO-METRIC"}, (place, line))
+            for head in ("## P1 成功的定義", "## P1 成功的定義（成功指標與反指標）", "成功的定義："):
+                self.assertEqual(self.p1(f"{head}\n{line}"), {"GATE-A-NO-METRIC"}, (head, line))
+
+    def test_the_finding_says_which_field_is_missing(self):
+        spec = make_spec(self.repo, success="")
+        found = pm_gate.check_gate_a(spec, self.repo)
+        self.assertEqual(len(found), 1)
+        self.assertIn("「成功指標：」", found[0])
+
+    def test_a_section_named_after_the_metric_still_needs_the_field_when_it_holds_other_fields(self):
+        fields = "\n- 反指標：客訴率 < 1%\n- 止損線：連續 2 週未達 85% 就停手"
+        self.assertEqual(self.p1(f"## P1 成功指標\n- {self.MIDDLE}{fields}"), {"GATE-A-NO-METRIC"})
+        self.assertEqual(self.p1(f"## P1 成功指標\n- 主要指標：結帳完成率 >= 92%\n- {self.MIDDLE}{fields}"), set())
+        self.assertEqual(self.p1("## P1 成功指標\n### 結果落在中間時\n答對比例 40% 以上\n### 反指標\n客訴率 < 1%", guardrail=""), {"GATE-A-NO-METRIC"})
+        self.assertEqual(self.p1("## 成功指標\n讓結帳更順暢\n\n### 反指標\n客訴率 < 1%", guardrail=""), {"GATE-A-NO-METRIC"})
+
+    def test_ordinary_ways_to_write_the_success_metric_pass(self):
+        goal = "結帳完成率從 85% 提高到 92%"
+        for section in (f"## P1 成功的定義\n{goal}", f"## P1 成功的定義\n\n{goal}。\n量測區間 28 天。", f"## P1 成功的定義\n- {goal}", "## P1 成功的定義\n每天 09:30 前寄出的比例 >= 95%", "## P1 成功的定義\n「狀態：完成」的訂單比例 >= 95%",
+                        f"## P1 成功的定義\n{goal}，算法見 https://example.com/a", f"- 成功定義：{goal}", f"成功的定義：\n{goal}", "## Definition of success\ncheckout completion >= 92%",
+                        f"## P1 成功的定義\n- 成功指標：{goal}\n- {self.MIDDLE}", f"## P1 成功的定義\n- {self.MIDDLE}\n- 成功指標：{goal}", f"## P1 成功的定義\n- **主要成功指標（上線滿 28 天時）**：{goal}\n- {self.MIDDLE}",
+                        f"## P1 成功的定義\n- 成功指標：\n  - 結帳完成率：>= 92%\n- {self.MIDDLE}", f"## P1 成功的定義\n- 成功指標：\n  - {goal}\n- {self.MIDDLE}", f"## P1 成功的定義\n**成功指標**：\n\n- {goal}\n\n{self.MIDDLE}",
+                        f"## P1 成功的定義\n成功指標：\n- 結帳完成率：>= 92%\n{self.MIDDLE}", f"## P1 成功的定義\n### 成功指標\n{goal}\n### 結果落在中間時\n再觀察 14 天", f"## P1 成功的定義\n\n| 項目 | 內容 |\n| --- | --- |\n| 成功指標 | {goal} |\n| {self.MIDDLE.replace('：', ' | ')} |",
+                        "## 成功指標\n- 結帳完成率：>= 92%", f"## 成功指標\n{goal}\n### 反指標\n客訴率 < 1%", f"## 目標（成功指標）\n{goal}"):
+            self.assertEqual(self.p1(section), set(), section)
 
     def test_english_labels_and_table_layout_accepted(self):
         (self.repo / "GLOSSARY.md").write_text("# Glossary\n", encoding="utf-8")

@@ -162,7 +162,8 @@ DATE_RE = re.compile(r"(?<!\d)20\d{2}(?:[-/.]\d{1,2}[-/.]\d{1,2}(?!\d)|\s*年\s*
 APPROVAL_WORDS_RE = re.compile(r"\d+\s*[年月日時分]|[\d\W_]|核准人|核准|核可|簽核|同意|批准|通過|日期|已|於|是|\b(?:approved|approval|by|on|date|yes|ok)\b", re.I)
 
 # Field labels. Matching is by label only, so any authoring tool or template can satisfy the gates.
-L_SUCCESS = r"成功的?定義|成功指標|主要指標|success metric|primary metric|definition of success"
+L_DEFINITION = r"成功的?定義|definition of success"  # also the name of the whole P1 section
+L_SUCCESS = L_DEFINITION + r"|成功指標|主要指標|success metric|primary metric"
 L_GUARDRAIL = r"反指標|護欄指標|(?<!商業)護欄|(?<!business )guardrail|counter[- ]?metric"
 L_SCOPE = r"不做範圍|不做的事|範圍外|out[- ]of[- ]scope|non[- ]goals?"
 L_STOP = r"[停止]損|stop[- ]loss"
@@ -170,6 +171,11 @@ L_VERIFY = r"驗收時點|驗證時點|之後(?:怎麼|如何|用什麼)?驗證|
 # From the name of another P1 field to the end of the line: its numbers are not the success metric.
 OTHER_P1_RE = re.compile(r"(?:^|[，,；;。（(])[\s>|*\-+\d.#]*(?:(?:LABELS)|[^:：|，,；;。（(\n]{0,16}?(?:(?:LABELS|回推鏈?)[^:：|\n]{0,24}|例外(?:情境|狀況|流程)?(?:[與和及或、][^:：|\n]{0,8}|處[理置])?[*_\s]*)[:：|]).*$"
                          .replace("LABELS", "|".join((L_GUARDRAIL, L_SCOPE, L_STOP, L_VERIFY))), re.I | re.M)
+SUCCESS_LINE_RE = re.compile(r"^[\s>|*\-+\d.#]*([^:：|\n]{0,16}?(?:" + L_SUCCESS + r")[^:：|\n]{0,24}?)\**\s*[:：|]\s*(.*)$", re.I)
+# "未達成功指標時" names a case and "成功指標的資料來源" a detail, not the metric.
+CASE_NAME_RE = re.compile(r"(?:" + L_SUCCESS + r")(?:的(?!主要|成功)|資料|來源|算法|口徑|計算|量測方式)|(?:未|沒有?|不|無法)能?[達到足]|低於|落在|如果|假如|若|[時後]候?[\s*]*$|\b(?:if|when|below|not met|missed)\b", re.I)
+# A sub-heading, a table row or "name：value". The colon of a time, a ratio or a web address does not count.
+FIELD_LINE_RE = re.compile(r"^\s*(?:\||#{1,6}\s)|(?<!\d)[:：](?!//)|[:：](?!\d|//)")
 L_GOAL = r"目標重述|重述目標|restated goal|goal restatement|problem statement"
 L_TIER = r"風險分級|風險等級|風險層級|risk[ _-]?tier"
 L_APPROVAL = r"決策者核准|決策者核可|決策者簽核|decision[- ]maker approval|approved[- ]by"
@@ -672,6 +678,66 @@ def _filled(lines: Any) -> bool:
     return any(not _blank(l) and not _blank(re.sub(r"^[^:：]{1,20}[:：]", "", l)) and len(re.sub(r"\W", "", l)) >= 4 for l in lines)
 
 
+def _names_metric(name: str, label: str = L_SUCCESS) -> bool:
+    """True when a field or heading name carries the label itself, not "結果落在中間時（未達成功指標）"."""
+    outside = re.sub(r"[（(][^）)]*[）)]?", "", name)
+    name = outside if re.search(L_SUCCESS, outside, re.I) else name
+    return bool(re.search(label, name, re.I)) and not CASE_NAME_RE.search(name)
+
+
+def _has_fields(lines: list[str]) -> bool:
+    return any(FIELD_LINE_RE.search(QUOTED_RE.sub("", line)) for line in lines)
+
+
+def _metric_body(name: str, body: list[str]) -> str | None:
+    """The text below a success label, or None when it is a section split into fields, which needs a field of its own for the metric."""
+    end = next((i for i, line in enumerate(body) if OTHER_P1_RE.match(line)), None)
+    whole_section, split = _names_metric(name, L_DEFINITION), _has_fields(body[:end])
+    if (split and (whole_section or end is not None)) or (whole_section and end is not None):
+        return None
+    return "\n".join(body[:end]).strip()
+
+
+def _success_metric(text: str) -> str | None:
+    """What the spec gives as its success metric. In a section that is split into fields only the field with that name counts, never the numbers of its neighbours."""
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        m = SUCCESS_LINE_RE.match(line)
+        if not m or not _names_metric(m.group(1)):
+            continue
+        value = m.group(2).strip("*| \t")
+        if value:
+            return value
+        if _empty_row(line) or HEADING_RE.match(line.strip()):
+            continue
+        indent, bulleted, body = len(line) - len(line.lstrip()), re.match(r"\s*[-*+]\s", line), []
+        for nxt in lines[i + 1:]:
+            if not nxt.strip() and not body:
+                continue
+            next_field = (len(nxt) - len(nxt.lstrip()) <= indent and not nxt.lstrip().startswith("|") and _has_fields([nxt])
+                          and (bulleted or not re.match(r"\s*[-*+]\s", nxt)))
+            if not nxt.strip() or HEADING_RE.match(nxt.strip()) or next_field:
+                break
+            body.append(nxt)
+        found = _metric_body(m.group(1), body) if body else None
+        if found is not None:
+            return found
+    for i, line in enumerate(lines):
+        h = HEADING_RE.match(line.strip())
+        if not h or not _names_metric(h.group(2)):
+            continue
+        body = []
+        for nxt in lines[i + 1:]:
+            h2 = HEADING_RE.match(nxt.strip())
+            if h2 and len(h2.group(1)) <= len(h.group(1)):
+                break
+            body.append(nxt)
+        found = _metric_body(h.group(2), body)
+        if found is not None:
+            return found
+    return None
+
+
 def _is_rule(line: str) -> bool:
     return bool(re.fullmatch(r"[\s|:\-]+", line)) and "-" in line and "|" in line
 
@@ -960,9 +1026,9 @@ def analyze_spec_text(text: str, name: str, base: Path, repo: Path, lock_path: P
     text = _drop_empty_fields(original)  # an empty label must not borrow the next field as its value
 
     # P1 成功的定義
-    success = field(text, L_SUCCESS)
+    success = _success_metric(text)
     if _blank(success) or not METRIC_RE.search(OTHER_P1_RE.sub("", success or "")):
-        findings.append(_finding(f"GATE-A-NO-METRIC: {name} 的成功定義沒有可量測的主要指標（需要數字與單位或門檻）", "成功指標"))
+        findings.append(_finding(f"GATE-A-NO-METRIC: {name} 的成功定義沒有可量測的主要指標（需要數字與單位或門檻）。段落裡分了欄位時，要有「成功指標：」這一欄，其他欄位的數字不算", "成功指標"))
     if _blank(field(text, L_GUARDRAIL)):
         findings.append(f"GATE-A-P1-NO-GUARDRAIL: {name} 沒有寫反指標（護欄指標）")
     verify = field(text, L_VERIFY) or ""
