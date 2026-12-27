@@ -141,7 +141,7 @@ class TestEventLog(CliCase):
         self.assertEqual([(r["risk_tier"], r["escalated"]) for r in spec_rows], [("value", True)])
 
         self.assertEqual([{k: v for k, v in r.items() if k != "ts"} for r in rows if r.get("event") == "delivery"], [
-            {"project": "demo", "gate": "3", "event": "delivery", "delivery": "deliveries/d1.md", "builder": "", "reviewer": "",
+            {"project": "demo", "gate": "3", "event": "delivery", "delivery": "deliveries/d1.md", "passed": False, "builder": "", "reviewer": "",
              "confusion_count": 1, "user_caught_count": 0, "intervention_rounds": 2, "unclear_points": 0,
              "traced_items": 12, "design_items": 12}])
 
@@ -161,6 +161,19 @@ class TestEventLog(CliCase):
         row = next(r for r in map(json.loads, log.read_text(encoding="utf-8").splitlines()) if r.get("event") == "delivery")
         self.assertEqual((row["delivery"], row["builder"], row["reviewer"]), ("refs/pull/7/merge", "Model Alpha 1", "model-beta-2"))
         self.assertEqual((row["confusion_count"], row["intervention_rounds"]), (1, None), "a missing number is null, never zero")
+
+    def test_a_delivery_record_says_whether_the_whole_check_passed(self):
+        self.write("project.yaml", "project: demo\ngates:\n  delivery_globs:\n    - deliveries/*.md\n")
+        self.write("deliveries/d1.md", GOOD_DELIVERY)
+        def passed():
+            log = self.repo / "out" / "gate.jsonl"
+            log.unlink(missing_ok=True)
+            run_gate("--repo", self.repo, "--gate", "all", "--log-jsonl", log)
+            deliveries = json.loads(run_cli("weekly_audit.py", "--input", log, "--json").stdout)["weekly_numbers"]["deliveries"]
+            return [r["passed"] for r in map(json.loads, log.read_text(encoding="utf-8").splitlines()) if r.get("event") == "delivery"], deliveries
+        self.assertEqual(passed(), ([True], 1))
+        self.write("docs/error-log.md", "| 日期 | 類別 |\n| --- | --- |\n| 2026-12-20 |  |\n")
+        self.assertEqual(passed(), ([False], 0), "a later gate blocked the same change")
 
     def test_approvals_written_in_two_prs_are_two_interruptions(self):
         self.write("project.yaml", "project: demo\ngates:\n  require_pr_spec: true\n")

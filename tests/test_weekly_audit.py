@@ -133,9 +133,9 @@ class TestAudit(unittest.TestCase):
         self.assertEqual(wa.category_of({"check_id": "GATE-B-X", "category": "P2"}), "P2")
 
 
-def delivery(days_ago, name, builder="Claude Opus", reviewer="Gemini Pro", numbers=(1, 0, 2, 0), **extra):
+def delivery(days_ago, name, builder="Claude Opus", reviewer="Gemini Pro", numbers=(1, 0, 2, 0), passed=True, **extra):
     keys = ("confusion_count", "user_caught_count", "intervention_rounds", "unclear_points")
-    return rec(days_ago, event="delivery", project="demo", delivery=name, builder=builder, reviewer=reviewer, **dict(zip(keys, numbers)), **extra)
+    return rec(days_ago, event="delivery", project="demo", delivery=name, builder=builder, reviewer=reviewer, passed=passed, **dict(zip(keys, numbers)), **extra)
 
 
 class TestModelSplitAndWeeklyNumbers(unittest.TestCase):
@@ -151,6 +151,16 @@ class TestModelSplitAndWeeklyNumbers(unittest.TestCase):
         self.assertEqual(week["totals"], {"confusion_count": 1, "user_caught_count": 1, "intervention_rounds": 5, "unclear_points": 0, "traced_items": 0, "design_items": 0})
         self.assertEqual(week["unfilled"], {"confusion_count": 0, "user_caught_count": 0, "intervention_rounds": 0, "unclear_points": 1, "traced_items": 2, "design_items": 2})
         self.assertEqual(sum(m["count"] for m in rep["model_split"]), 3)
+
+    def test_only_a_change_that_passed_is_a_delivery(self):
+        old = delivery(1, "old.md")
+        del old["passed"]
+        rep = run_audit([delivery(3, "a.md", passed=False, numbers=(9, 9, 9, 9)), delivery(1, "a.md"),  # blocked first, passed in the end
+                         delivery(3, "b.md"), delivery(1, "b.md", passed=False),  # a later push has not passed yet
+                         delivery(1, "c.md", reviewer="", passed=False), old])
+        self.assertEqual((rep["weekly_numbers"]["deliveries"], rep["weekly_numbers"]["totals"]["confusion_count"]), (1, 1))
+        self.assertEqual([(m["reviewer"], m["count"]) for m in rep["model_split"]], [("Gemini Pro", 1)])
+        self.assertIn("只算檢查通過的", wa.render_md(rep))
 
     def test_same_path_in_two_repos_is_two_deliveries(self):
         rep = run_audit([delivery(1, "refs/pull/7/merge", repo="a/x"), delivery(1, "refs/pull/7/merge", repo="a/y")])
@@ -175,9 +185,10 @@ class TestModelSplitAndWeeklyNumbers(unittest.TestCase):
         self.assertEqual((week["totals"]["traced_items"], week["totals"]["design_items"], week["unfilled"]["design_items"]), (14, 15, 1))
 
     def test_small_fixes_are_counted_once_per_pr_and_are_not_deliveries(self):
-        small = lambda days, pr, **kw: rec(days, event="small_fix", project="demo", delivery=pr, **kw)
+        small = lambda days, pr, passed=True: rec(days, event="small_fix", project="demo", delivery=pr, passed=passed)
         rep = run_audit([small(2, "refs/pull/1/merge"), small(1, "refs/pull/1/merge"), small(1, "refs/pull/2/merge"), small(20, "refs/pull/3/merge"),
-                         small(3, "refs/pull/4/merge"), delivery(1, "refs/pull/4/merge"), delivery(3, "refs/pull/5/merge"), small(1, "refs/pull/5/merge")])
+                         small(3, "refs/pull/4/merge"), delivery(1, "refs/pull/4/merge"), delivery(3, "refs/pull/5/merge"), small(1, "refs/pull/5/merge"),
+                         small(1, "refs/pull/6/merge", passed=False)])
         self.assertEqual((rep["weekly_numbers"]["small_fixes"], rep["weekly_numbers"]["deliveries"]), (3, 1), "the newest record says what the PR is")
         self.assertEqual(sum(m["count"] for m in rep["model_split"]), 1)
         self.assertIn("小修 3 件", wa.render_md(rep))

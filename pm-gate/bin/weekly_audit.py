@@ -13,7 +13,7 @@ checks earn their keep. One JSON object per line:
   escalated    true when a decision-maker was interrupted
   error_class  short name of the mistake, used to spot repeats that still have no check
 
-Delivery records ("event": "delivery") also carry builder, reviewer and the closing numbers. A PR that passed as a small fix,
+Delivery records ("event": "delivery") also carry passed, builder, reviewer and the closing numbers. Only a change whose newest record passed is counted. A PR that passed as a small fix,
 without a spec or a review, leaves an "event": "small_fix" record with the same key.
 
 Usage:
@@ -165,6 +165,7 @@ def audit(records: list[dict], now: dt.datetime, window_days: int = 28, skipped:
             key = (r.get("repo"), r.get("project"), r.get("delivery"))
             if key not in latest or r["_ts"] >= latest[key]["_ts"]:
                 latest[key] = r
+    latest = {key: r for key, r in latest.items() if r.get("passed") is True}  # still blocked, or waiting for a review, is not delivered
     split = Counter((str(r.get("builder") or ""), str(r.get("reviewer") or "")) for r in latest.values() if r["event"] == "delivery")
     recent = [r for r in latest.values() if r["_ts"] >= now - dt.timedelta(days=7)]
     this_week = [r for r in recent if r["event"] == "delivery"]
@@ -242,7 +243,7 @@ def render_md(rep: dict[str, Any]) -> str:
         lines.append("區間內沒有交付紀錄。")
     week = rep["weekly_numbers"]
     lines += ["", "## 5. 四項個人目標與設計對回目標的本週加總", "",
-              f"最近 7 天共 {week['deliveries']} 件交付。未填的件數不算 0，另外列出。", "",
+              f"最近 7 天共 {week['deliveries']} 件交付，只算檢查通過的。未填的件數不算 0，另外列出。", "",
               f"另有小修 {week['small_fixes']} 件，沒有規格也沒有獨立審查。件數偏多時，抽查是不是真的只是微調。", ""]
     lines += _table(["數字", "本週加總", "未填件數"], [[name, week["totals"][k], week["unfilled"][k]] for k, name in CLOSING_NUMBERS.items()])
     lines += ["", "## 6. 自動修剪候選", ""]

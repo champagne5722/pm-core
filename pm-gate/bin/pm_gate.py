@@ -1521,7 +1521,7 @@ def _finish(args: argparse.Namespace, out: dict[str, Any], repo: Path, ok: bool)
     return 0 if ok else 1
 
 
-def _log_events(log_path: str, project: Any, gate: str, findings: list[str], extra: list[dict] | None = None) -> None:
+def _log_events(log_path: str, project: Any, gate: str, findings: list[str], extra: list[dict]) -> None:
     """Append one record per check of the executed gate (catch, waiting or pass), plus optional spec and delivery records.
 
     change names the PR, so the weekly audit counts one mistake once however often the PR is checked.
@@ -1541,7 +1541,7 @@ def _log_events(log_path: str, project: Any, gate: str, findings: list[str], ext
          "result": "catch" if cid in caught else "waiting" if cid in waiting else "pass", **({"detail": caught[cid]} if cid in caught else {})}
         for cid, (g, cat) in CHECKS.items() if g == gate
     ]
-    records += [{"ts": ts, "project": project, "gate": gate, **e} for e in (extra or [])]
+    records += [{"ts": ts, "project": project, "gate": gate, **e} for e in extra]
     path = Path(log_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as fh:
@@ -1594,6 +1594,7 @@ def main(argv: list[str] | None = None) -> int:
     pr_body = _read(Path(args.pr_body)) if args.pr_body else ""
 
     out: dict[str, Any] = {"project": project, "gate": gate}
+    log: list[tuple[str, list[str], list[dict[str, Any]]]] = []  # (gate, findings, spec and delivery records)
     ok = True
     small = small_fix(pr_body, changed, gates)
     if small:
@@ -1627,17 +1628,17 @@ def main(argv: list[str] | None = None) -> int:
         out["gate_a_specs"] = [{"spec": r["spec"], "risk_tier": r["risk_tier"], "findings": len(r["findings"])} for r in results]
         ok = ok and not out["gate_a"]
         if results or out["gate_a"]:
-            _log_events(args.log_jsonl, project, "1", out["gate_a"], [
+            log.append(("1", out["gate_a"], [
                 {"event": "spec", "spec": key, "risk_tier": r["risk_tier"], "escalated": r["escalated"]}
                 for r, key in zip(results, [os.path.relpath(p.resolve(), repo).replace(os.sep, "/") for p, _ in specs] or [_pr_key()])
-            ])
+            ]))
 
     if gate in ("all", "b"):
         gate_b = check_gate_b(repo, cfg)
         out["gate_b"] = gate_b
         ok = ok and not gate_b["findings"]
         # Counted in the weekly audit, because nobody reviewed it.
-        _log_events(args.log_jsonl, project, "2", gate_b["findings"] + cfg_findings, [{"event": "small_fix", "delivery": _pr_key()}] if is_small else None)
+        log.append(("2", gate_b["findings"] + cfg_findings, [{"event": "small_fix", "delivery": _pr_key()}] if is_small else []))
 
     if gate in ("all", "c"):
         pm_reports = _glob_files(repo, gates.get("pm_report_globs"), changed)
@@ -1659,13 +1660,13 @@ def main(argv: list[str] | None = None) -> int:
         out["gate_c"] = gate_c
         ok = ok and not gate_c
         if pm_reports or deliveries or review_pr:
-            _log_events(args.log_jsonl, project, "3", gate_c, [{"event": "delivery", **r} for r in records])
+            log.append(("3", gate_c, [{"event": "delivery", **r} for r in records]))
 
     if gate in ("all", "d"):
         out["gate_d"], rows = check_error_log(repo / _error_log_path(gates), repo, changed, error_log_before(repo, fork_point) if fork_point else "")
         ok = ok and not out["gate_d"]
         if rows or out["gate_d"]:
-            _log_events(args.log_jsonl, project, "4", out["gate_d"])
+            log.append(("4", out["gate_d"], []))
 
     if gate in ("all", "ci"):
         ci_findings: list[str] = []
@@ -1681,8 +1682,10 @@ def main(argv: list[str] | None = None) -> int:
         handoff = check_handoff(Path(args.handoff), args.latest_comment_date) if args.handoff else ["HANDOFF-INCOMPLETE: --gate handoff 需要搭配 --handoff <檔案>"]
         out["handoff"] = handoff
         ok = ok and not handoff
-        _log_events(args.log_jsonl, project, "handoff", handoff)
+        log.append(("handoff", handoff, []))
 
+    for gate_id, findings, events in log:  # written last, because a delivery counts only when every executed gate let it through
+        _log_events(args.log_jsonl, project, gate_id, findings, [{**e, "passed": ok} if "delivery" in e else e for e in events])
     return _finish(args, out, repo, ok)
 
 
