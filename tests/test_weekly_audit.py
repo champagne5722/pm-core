@@ -218,6 +218,34 @@ class TestCatchesPerPullRequest(unittest.TestCase):
         self.assertEqual(check["catches"], 2, "records without a PR cannot be told apart")
 
 
+class TestItemsOfASharedId(unittest.TestCase):
+    ID = "GATE-A-P1-NO-BOUNDARY"
+
+    def rec(self, days, pr=1, **items):
+        result = next((r for r in ("catch", "false_positive") if r in items.values()), "pass")
+        return rec(days, check_id=self.ID, result=result, project="p", change=f"refs/pull/{pr}/merge", items=items)
+
+    def test_each_item_gets_its_own_advice(self):
+        rep = run_audit([self.rec(30, 1, 不做範圍="pass", 止損線="pass", 反例="pass"), self.rec(5, 2, 不做範圍="catch", 止損線="pass", 反例="catch"),
+                         self.rec(4, 2, 不做範圍="catch", 止損線="pass", 反例="pass"), self.rec(3, 3, 不做範圍="pass", 止損線="pass", 反例="false_positive"),
+                         self.rec(2, 4, 不做範圍="catch", 止損線="pass", 反例="pass", 新的="pass")])
+        check = rep["checks"][0]
+        self.assertEqual((rep["check_total"], check["catches"]), (1, 2), "items are not extra checks")
+        self.assertEqual({i["item"]: (i["catches"], i["net_value"]) for i in check["items"]}, {"不做範圍": (2, 2), "止損線": (0, 0), "反例": (1, -1), "新的": (0, 0)})
+        self.assertEqual([(p["check_id"], p["item"]) for p in rep["pruning_candidates"]], [(self.ID, "反例"), (self.ID, "止損線")], "a new item is too young to judge")
+        text = wa.render_md(rep)
+        self.assertIn(f"| {self.ID}（止損線） | 整個 28 天區間真攔截 0 次 | 建議檢討移除或合併 |", text)
+        self.assertIn("| 其中：不做範圍 | 2 |", text)
+
+    def test_one_pr_that_is_caught_for_two_reasons_counts_for_both(self):
+        rep = run_audit([self.rec(5, 1, 不做範圍="catch", 止損線="pass"), self.rec(4, 1, 不做範圍="catch", 止損線="catch")])
+        self.assertEqual((rep["checks"][0]["catches"], [i["catches"] for i in rep["checks"][0]["items"]]), (1, [1, 1]))
+
+    def test_an_id_that_never_caught_anything_is_proposed_once(self):
+        rep = run_audit([self.rec(d, 1, 不做範圍="pass", 止損線="pass") for d in (30, 2)] + [rec(2, check_id="GATE-A-NO-METRIC", result="catch", items="壞掉的值")])
+        self.assertEqual([(p["check_id"], p.get("item")) for p in rep["pruning_candidates"]], [(self.ID, None)])
+
+
 class TestProposals(unittest.TestCase):
     def test_test_data_gives_exactly_one_removal_and_one_new_check_proposal(self):
         rows = [rec(d, check_id="GATE-B-SCRATCH-TRACKED", result="pass") for d in (29, 21, 14, 7, 1)]

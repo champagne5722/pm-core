@@ -78,6 +78,21 @@ CHECKS: dict[str, tuple[str, str]] = {
     "HANDOFF-STALE": ("handoff", "other"),
 }
 
+# Ids that hold several different checks. The log says which of them caught something, so the weekly audit can judge each one.
+CHECK_ITEMS: dict[str, tuple[str, ...]] = {
+    "GATE-A-NO-METRIC": ("成功指標", "驗收時點"),
+    "GATE-A-P1-NO-BOUNDARY": ("不做範圍", "止損線"),
+    "GATE-A-P2-NO-DECISION-APPROVAL": ("規格的核准", "改把關設定的核准"),
+    "GATE-A-P3-NO-INTERNAL-BASIS": ("依據連結", "依據文件存在", "系統現況衝擊表"),
+    "GATE-A-P3-PREMORTEM-INCOMPLETE": ("事前驗屍", "前三大未知", "可點擊雛形", "實際案例推演"),
+    "GATE-A-P3-EXTERNAL-INCOMPLETE": ("外部對標", "換賽道替代方案"),
+    "GATE-C-NO-BLIND-REVIEW": ("建置者", "目前版本的審查", "審查結論", "漏了、多了、不符", "獨立盲審者"),
+    "GATE-C-SELF-REVIEW": ("同一個名稱", "同一家廠商"),
+    "GATE-C-CLOSING-INCOMPLETE": ("結案數字", "設計條目對回目標句的比例", "商業回推鏈"),
+    "GATE-D-ERROR-LOG": ("欄位沒填", "重複發生要有新檢查"),
+    "HANDOFF-INCOMPLETE": ("狀態與時間", "其他三行"),
+}
+
 ACTIVE_EXTS = {".json", ".yaml", ".yml", ".sh", ".py", ".mjs", ".js", ".ts", ".tsx", ".md"}
 IGNORED_PATH_PARTS = {".git", "node_modules", ".next", "dist", "build", "data", ".scratch", "_pm_playbook", "__pycache__"}
 # Installed third-party skills must not be edited, so their links are not checked. Local paths there still are.
@@ -210,6 +225,17 @@ HANDOFF_LINES = (  # (line number, label pattern, human name)
     (3, r"已定案", "已定案決定"),
     (4, r"下一步", "下一步"),
 )
+
+
+class Finding(str):
+    """A finding that also knows which items of CHECK_ITEMS it is about."""
+    items: tuple[str, ...] = ()
+
+
+def _finding(text: str, *items: str) -> Finding:
+    found = Finding(text)
+    found.items = items
+    return found
 
 
 # ---------------------------------------------------------------- config
@@ -622,28 +648,28 @@ def _impact_problem(text: str) -> str:
     return f"系統現況衝擊表沒有填完整：{'、'.join(bad)}。每列寫模組、影響（沿用、要改、不影響擇一）與現況衝突，沒有衝突寫「無」" if bad else ""
 
 
-def _new_flow_missing(text: str, base: Path, repo: Path) -> list[str]:
-    """A new flow is approved on something to click and at least one real case that was walked through."""
+def _new_flow_missing(text: str, base: Path, repo: Path) -> list[tuple[str, str]]:
+    """(item, what is missing). A new flow is approved on something to click and at least one real case that was walked through."""
     missing = []
     place = "\n".join(_labelled(text, L_PROTOTYPE).values())
     if not re.search(r"https?://\w", place) and not any(f.suffix.lower() != ".md" for f in _named_files(place, base, repo)):
-        missing.append("可點擊雛形的位置（網址，或專案內存在的檔案）")
+        missing.append(("可點擊雛形", "可點擊雛形的位置（網址，或專案內存在的檔案）"))
     lines = list(_labelled(text, L_WALKTHROUGH).values())
     column = lambda header, cells, label: any(re.search(label, h, re.I) and not _blank(c) for h, c in zip(header, cells))
     walked = any(column(h, c, r"案例|\bcase\b") and column(h, c, r"結果|\bresult\b") for h, c in _table_rows(lines))
     parts = [part for entry in _entries(l for l in lines if not l.lstrip().startswith("|")) for part in entry]
     if not walked and not all(any(_states(parts, i, label) for i in range(len(parts))) for label in (r"案例|\bcase\b", r"結果|\bresult\b")):
-        missing.append("實際案例推演（至少一筆走過的案例與結果）")
+        missing.append(("實際案例推演", "實際案例推演（至少一筆走過的案例與結果）"))
     return missing
 
 
 def _escalation_sections(text: str, name: str, tier: str, base: Path, repo: Path) -> list[str]:
     """Pre-mortem, top three unknowns, outside comparison and pivot alternative. Only what is written counts."""
-    missing: list[str] = []
+    missing: list[tuple[str, str]] = []  # (item, what is missing)
     parts = [part for entry in _entries(_labelled(text, L_PREMORTEM).values()) for part in entry]
     roles = [human for human, label in PREMORTEM_ROLES if not any(_states(parts, i, label) for i in range(len(parts)))]
     if roles:
-        missing.append(f"事前驗屍的{'、'.join(roles)}")
+        missing.append(("事前驗屍", f"事前驗屍的{'、'.join(roles)}"))
 
     parts = [part for entry in _entries(_labelled(text, L_TOP_THREE).values()) for part in entry]
     counts, previous = dict.fromkeys((human for human, _ in TOP_THREE_PARTS), 0), set()
@@ -655,21 +681,22 @@ def _escalation_sections(text: str, name: str, tier: str, base: Path, repo: Path
             for human in said - previous:  # "選項 A：" directly followed by "選項 B：" is still one unknown
                 counts[human] += 1
             previous = said
-    missing += [f"前三大未知的{human}（只有 {n} 項，至少 3 項）" for human, n in counts.items() if n < 3]
+    missing += [("前三大未知", f"前三大未知的{human}（只有 {n} 項，至少 3 項）") for human, n in counts.items() if n < 3]
     if tier == "usability-new-flow":
         missing += _new_flow_missing(text, base, repo)
-    findings = [f"GATE-A-P3-PREMORTEM-INCOMPLETE: {name} 的風險分級是 {tier}，缺少：{'、'.join(missing)}"] if missing else []
+    listed = lambda: "、".join(what for _, what in missing)
+    findings = [_finding(f"GATE-A-P3-PREMORTEM-INCOMPLETE: {name} 的風險分級是 {tier}，缺少：{listed()}", *(item for item, _ in missing))] if missing else []
 
     missing = []
     pivot = _labelled(text, L_PIVOT)
     entries = _entries(line for i, line in _labelled(text, L_EXTERNAL).items() if i not in pivot)
     sourced = len({tuple(e) for e in entries if any(SOURCE_RE.search(part) for part in e)})
     if sourced < 2:
-        missing.append(f"外部對標（附來源的外部做法只有 {sourced} 個，至少 2 個，每個寫在自己的一行並附來源）")
+        missing.append(("外部對標", f"外部對標（附來源的外部做法只有 {sourced} 個，至少 2 個，每個寫在自己的一行並附來源）"))
     if not _filled(pivot.values()):
-        missing.append("換賽道替代方案")
+        missing.append(("換賽道替代方案",) * 2)
     if missing:
-        findings.append(f"GATE-A-P3-EXTERNAL-INCOMPLETE: {name} 的風險分級是 {tier}，缺少：{'、'.join(missing)}")
+        findings.append(_finding(f"GATE-A-P3-EXTERNAL-INCOMPLETE: {name} 的風險分級是 {tier}，缺少：{listed()}", *(item for item, _ in missing)))
     return findings
 
 
@@ -685,7 +712,7 @@ def check_settings_change(changed: set[str], pr_body: str) -> list[str]:
     touched = [path for path in GATE_SETTINGS if path in changed]
     if not touched or _approved(_drop_empty_fields(_drop_comments(pr_body))):
         return []
-    return [f"GATE-A-P2-NO-DECISION-APPROVAL: 本次變更改到把關設定（{'、'.join(touched)}），PR 說明必須寫「決策者核准：核准人，日期」，例如「決策者核准：王小明，2026-12-20」。{APPROVAL_HINT}"]
+    return [_finding(f"GATE-A-P2-NO-DECISION-APPROVAL: 本次變更改到把關設定（{'、'.join(touched)}），PR 說明必須寫「決策者核准：核准人，日期」，例如「決策者核准：王小明，2026-12-20」。{APPROVAL_HINT}", "改把關設定的核准")]
 
 
 def analyze_spec(spec_path: Path, repo: Path, lock_path: Path | None = None, refresh_lock: bool = False) -> dict[str, Any]:
@@ -711,18 +738,18 @@ def analyze_spec_text(text: str, name: str, base: Path, repo: Path, lock_path: P
     success = "\n".join(l for l in (field(text, L_SUCCESS) or "").splitlines() if not other_p1.search(l))
     has_metric = bool(success and METRIC_RE.search(success))
     if not has_metric:
-        findings.append(f"GATE-A-NO-METRIC: {name} 的成功定義沒有可量測的主要指標（需要數字與單位或門檻）")
+        findings.append(_finding(f"GATE-A-NO-METRIC: {name} 的成功定義沒有可量測的主要指標（需要數字與單位或門檻）", "成功指標"))
     if _blank(field(text, L_GUARDRAIL)):
         findings.append(f"GATE-A-P1-NO-GUARDRAIL: {name} 沒有寫反指標（護欄指標）")
     verify = field(text, L_VERIFY) or ""
     if not WHEN_RE.search(verify) or UNDECIDED_RE.search(verify) or len(re.sub(r"\W", "", verify)) < 8:
-        findings.append(f"GATE-A-NO-METRIC: {name} 沒有寫明驗收時點：之後什麼時候、用什麼驗證它對不對，例如「上線滿 28 天後，看結帳完成率」")
+        findings.append(_finding(f"GATE-A-NO-METRIC: {name} 沒有寫明驗收時點：之後什麼時候、用什麼驗證它對不對，例如「上線滿 28 天後，看結帳完成率」", "驗收時點"))
     scope, stop = field(text, L_SCOPE), field(text, L_STOP)
     missing = [human for human, value in (("不做範圍", scope), ("止損線", stop)) if _blank(value)]
     if not missing and scope == stop:
         missing = ["止損線"]  # one line under a shared label
     if missing:
-        findings.append(f"GATE-A-P1-NO-BOUNDARY: {name} 沒有寫{'與'.join(missing)}。不做範圍（這次不處理什麼）與止損線（碰到什麼就停手）要分開寫")
+        findings.append(_finding(f"GATE-A-P1-NO-BOUNDARY: {name} 沒有寫{'與'.join(missing)}。不做範圍（這次不處理什麼）與止損線（碰到什麼就停手）要分開寫", *missing))
 
     # P2 正確的方向 + 五級產品風險分流
     goal = field(text, L_GOAL)
@@ -742,16 +769,16 @@ def analyze_spec_text(text: str, name: str, base: Path, repo: Path, lock_path: P
     core_override = bool(override and YES_RE.match(override))
     if not approved and (tier in ESCALATION_TIERS or core_override):
         reason = f"風險分級 {tier}" if tier in ESCALATION_TIERS else "變更核心範圍或資料結構"
-        findings.append(f"GATE-A-P2-NO-DECISION-APPROVAL: {name} 屬於{reason}，開工前必須有決策者核准，例如「王小明，2026-12-20」。{APPROVAL_HINT}")
+        findings.append(_finding(f"GATE-A-P2-NO-DECISION-APPROVAL: {name} 屬於{reason}，開工前必須有決策者核准，例如「王小明，2026-12-20」。{APPROVAL_HINT}", "規格的核准"))
 
     # P3 內部背景知識：依據連結存在 + 三角失效雜湊
     basis = _basis(original, base, repo, inside_only)
     if not basis:
-        findings.append(f"GATE-A-P3-NO-INTERNAL-BASIS: {name} 沒有連到任何專案內的依據文件")
-    findings += [f"GATE-A-P3-NO-INTERNAL-BASIS: {name} 引用的依據文件不存在：{target}" for target, found in basis if not found]
+        findings.append(_finding(f"GATE-A-P3-NO-INTERNAL-BASIS: {name} 沒有連到任何專案內的依據文件", "依據連結"))
+    findings += [_finding(f"GATE-A-P3-NO-INTERNAL-BASIS: {name} 引用的依據文件不存在：{target}", "依據文件存在") for target, found in basis if not found]
     impact = _impact_problem(text)
     if impact:
-        findings.append(f"GATE-A-P3-NO-INTERNAL-BASIS: {name} {impact}")
+        findings.append(_finding(f"GATE-A-P3-NO-INTERNAL-BASIS: {name} {impact}", "系統現況衝擊表"))
     p3_hash = res["p3_hash"] = _basis_hash(basis)
 
     if lock_path and lock_path.is_file() and not refresh_lock:
@@ -1024,7 +1051,7 @@ def check_gate_c(report_path: Path, is_pm_report: bool, is_delivery: bool = Fals
 def _closing(name: str, visible: str) -> tuple[list[str], dict[str, int | None]]:
     """The closing numbers and the business chain. A missing number is None in the record, never zero."""
     record: dict[str, int | None] = {}
-    missing = []
+    missing, items = [], []
     written = lambda label, value: re.search(r"^[\s>|*_\-+\d.#]*[^:：|\n]{0,8}?(?:" + label + r")[*_ \t]*(?:[（(][^）)\n]*[）)][*_ \t]*)?(?:[:：|]|\n)[\s*_]*"
                                              + value, visible, re.I | re.M)
     for key, human, label in CLOSING_NUMBERS:
@@ -1032,14 +1059,17 @@ def _closing(name: str, visible: str) -> tuple[list[str], dict[str, int | None]]
         record[key] = int(m.group(1)) if m else None
         if not m:
             missing.append(human)
+            items.append("結案數字")
     m = written(L_TRACED, r"(\d+)[ \t]*[/／][ \t]*(\d+)(?!\d|[ \t]*[/／.]\d)")
     traced, total = map(int, m.groups()) if m else (0, 0)
     record.update(zip(TRACED_KEYS, (traced, total) if 0 < total >= traced else (None, None)))
     if record[TRACED_KEYS[1]] is None:
         missing.append("設計條目對回目標句的比例")
+        items.append(missing[-1])
     if not _filled(_labelled(visible, L_CHAIN).values()):
         missing.append("商業回推鏈")
-    return ([f"GATE-C-CLOSING-INCOMPLETE: {name} 缺少或未填：{'、'.join(missing)}（次數寫 0 或正整數，沒有發生就寫 0；比例寫成 12/12）"] if missing else []), record
+        items.append(missing[-1])
+    return ([_finding(f"GATE-C-CLOSING-INCOMPLETE: {name} 缺少或未填：{'、'.join(missing)}（次數寫 0 或正整數，沒有發生就寫 0；比例寫成 12/12）", *items)] if missing else []), record
 
 
 def _proof_findings(name: str, visible: str) -> list[str]:
@@ -1194,30 +1224,30 @@ def check_pr_review(pr_body: str, pr_reviews: str) -> tuple[list[str], dict[str,
     builders, reviewers = _pr_identities(_drop_quotes(_drop_comments(pr_body)), L_BUILDER), _pr_identities(text, L_REVIEWER)
     passed = any(map(PASS_RE.fullmatch, _declared(text, L_VERDICT))) and all(map(PASS_RE.fullmatch, _verdicts(text)))
 
-    problems = [] if builders else [f"PR 說明沒有寫明建置者（{NAME_HINT}）"]
+    problems = [] if builders else [("建置者", f"PR 說明沒有寫明建置者（{NAME_HINT}）")]
     if latest is None:
-        problems.append(WAITING_FOR_REVIEW.partition(": ")[2] + ("。已送出的審查來自沒有寫入權限的帳號，不算" if submitted else ""))
+        problems.append(("目前版本的審查", WAITING_FOR_REVIEW.partition(": ")[2] + ("。已送出的審查來自沒有寫入權限的帳號，不算" if submitted else "")))
     elif latest["state"] == "DISMISSED":
-        problems.append("最新一則審查已撤銷，更早的審查不會恢復效力。請對目前版本重新送出審查")
+        problems.append(("目前版本的審查", "最新一則審查已撤銷，更早的審查不會恢復效力。請對目前版本重新送出審查"))
     elif latest["commit_id"] != data["head_sha"]:
-        problems.append(REVIEW_OUTDATED.partition(": ")[2])
+        problems.append(("目前版本的審查", REVIEW_OUTDATED.partition(": ")[2]))
     else:
         if latest["state"] == "CHANGES_REQUESTED" or not passed:
-            problems.append("最新一則審查的結論不是通過。通過時，審查內文要有獨立的一行「審查結論：通過」，其他寫成「審查結論：」的行與「審查結論」標題的下一行也只能寫通過")
+            problems.append(("審查結論", "最新一則審查的結論不是通過。通過時，審查內文要有獨立的一行「審查結論：通過」，其他寫成「審查結論：」的行與「審查結論」標題的下一行也只能寫通過"))
         lists = {name: _review_list(text, label) for name, label in REVIEW_LISTS}
         absent = [name for name, said in lists.items() if not said]
         unsolved = [name for name, said in lists.items() if not all(map(NOTHING_RE.fullmatch, said))]
         if absent:
-            problems.append(f"最新一則審查沒有逐條列出：{'、'.join(absent)}。「漏了：」「多了：」「不符：」三項各自獨立一行，沒有問題就寫「無」")
+            problems.append(("漏了、多了、不符", f"最新一則審查沒有逐條列出：{'、'.join(absent)}。「漏了：」「多了：」「不符：」三項各自獨立一行，沒有問題就寫「無」"))
         if passed and unsolved:
-            problems.append(f"最新一則審查還列著問題（{'、'.join(unsolved)}），不算通過。逐條處理後重新審查，三項都只寫「無」才算通過，補充說明另起一段")
+            problems.append(("漏了、多了、不符", f"最新一則審查還列著問題（{'、'.join(unsolved)}），不算通過。逐條處理後重新審查，三項都只寫「無」才算通過，補充說明另起一段"))
         if not reviewers:
-            problems.append(f"最新一則審查沒有寫明獨立盲審者（{NAME_HINT}）")
-    findings = [f"GATE-C-NO-BLIND-REVIEW: {problem}" for problem in problems]
+            problems.append(("獨立盲審者", f"最新一則審查沒有寫明獨立盲審者（{NAME_HINT}）"))
+    findings = [_finding(f"GATE-C-NO-BLIND-REVIEW: {problem}", item) for item, problem in problems]
     if set(map(_norm, reviewers)) & set(map(_norm, builders)):
-        findings.append(f"GATE-C-SELF-REVIEW: 盲審者與建置者相同，自己審自己不算獨立盲審。兩者其實不同時，{NAME_HINT}")
+        findings.append(_finding(f"GATE-C-SELF-REVIEW: 盲審者與建置者相同，自己審自己不算獨立盲審。兩者其實不同時，{NAME_HINT}", "同一個名稱"))
     elif shared := {v for name in reviewers for v in vendors_of(name)} & {v for name in builders for v in vendors_of(name)}:
-        findings.append(f"GATE-C-SELF-REVIEW: 盲審者與建置者是同一家（{'、'.join(sorted(shared))}）的模型。同一家的模型互審不算獨立盲審，請改由另一家的模型或另一個人審查")
+        findings.append(_finding(f"GATE-C-SELF-REVIEW: 盲審者與建置者是同一家（{'、'.join(sorted(shared))}）的模型。同一家的模型互審不算獨立盲審，請改由另一家的模型或另一個人審查", "同一家廠商"))
     return findings, {"builder": (builders or [""])[0], "reviewer": (reviewers or [""])[0]}
 
 
@@ -1291,13 +1321,13 @@ def check_error_log(path: Path, repo: Path, changed: set[str] | None = None, bef
     changed: the files of this change. The rows it adds to before are then held to a check from the same change.
     """
     if not _inside(path, repo):
-        return ["GATE-D-ERROR-LOG: 錯誤紀錄檔必須放在專案內，請修正 project.yaml 的 gates.error_log"], 0
+        return [_finding("GATE-D-ERROR-LOG: 錯誤紀錄檔必須放在專案內，請修正 project.yaml 的 gates.error_log", *CHECK_ITEMS["GATE-D-ERROR-LOG"])], 0
     text = _read(path) if path.is_file() else ""
     rows, findings = _error_rows(text), []
     for lineno, row in rows:
         blank = [name for name, value in row.items() if _blank(value)]
         if blank:
-            findings.append(f"GATE-D-ERROR-LOG: {path.name} 第 {lineno} 行沒有填：{'、'.join(blank)}（第一次發生時，「補了什麼檢查」寫「只記錄」）")
+            findings.append(_finding(f"GATE-D-ERROR-LOG: {path.name} 第 {lineno} 行沒有填：{'、'.join(blank)}（第一次發生時，「補了什麼檢查」寫「只記錄」）", "欄位沒填"))
     if changed is None or path.relative_to(repo).as_posix() not in changed:
         before = text  # nothing was added, or nobody said what changed
     cells = [row for _, row in rows]
@@ -1308,15 +1338,15 @@ def check_error_log(path: Path, repo: Path, changed: set[str] | None = None, bef
         files = [_check_files(c, path.parent, repo) for c in checks]
         unchecked = sum(not f for f in files)
         if unchecked > 1:
-            findings.append(f"GATE-D-ERROR-LOG: {path.name} 的類別「{category}」已經是第 {len(checks)} 次發生，其中 {unchecked} 列沒有指到檢查。"
-                            "只有第一次可以只記錄，其餘每一列的「補了什麼檢查」都要寫出專案內實際存在的測試或檢查程式路徑（程式檔或 .github/workflows/ 的流程檔）")
+            findings.append(_finding(f"GATE-D-ERROR-LOG: {path.name} 的類別「{category}」已經是第 {len(checks)} 次發生，其中 {unchecked} 列沒有指到檢查。"
+                            "只有第一次可以只記錄，其餘每一列的「補了什麼檢查」都要寫出專案內實際存在的測試或檢查程式路徑（程式檔或 .github/workflows/ 的流程檔）", "重複發生要有新檢查"))
             continue
         known = sum(old is not None for _, old in mine) + sum(_norm(row["類別"]) == key for row in gone)
         repeats = len(checks) - max(known, 1)  # rows this change adds, without the first time ever
         fresh = sum(bool(named & (changed or set())) for (row, old), named in zip(mine, files) if old is None or old["補了什麼檢查"] != row["補了什麼檢查"])
         if fresh < repeats:
-            findings.append(f"GATE-D-ERROR-LOG: {path.name} 的類別「{category}」已經是第 {len(checks)} 次發生，但沒有附上新的檢查。"
-                            "「補了什麼檢查」要指到這次變更新增或修改的測試或檢查程式，只指到原本就有、這次沒動的檔案不算")
+            findings.append(_finding(f"GATE-D-ERROR-LOG: {path.name} 的類別「{category}」已經是第 {len(checks)} 次發生，但沒有附上新的檢查。"
+                            "「補了什麼檢查」要指到這次變更新增或修改的測試或檢查程式，只指到原本就有、這次沒動的檔案不算", "重複發生要有新檢查"))
     return findings, len(rows)
 
 
@@ -1356,7 +1386,7 @@ def check_handoff(path: Path, latest_comment_date: str = "") -> list[str]:
     A newer comment makes the whiteboard stale. Without a time on line 1, a comment on the same day cannot be compared, so it fails too.
     """
     if not path.is_file():
-        return [f"HANDOFF-INCOMPLETE: 找不到交接白板 {path}"]
+        return [_finding(f"HANDOFF-INCOMPLETE: 找不到交接白板 {path}", *CHECK_ITEMS["HANDOFF-INCOMPLETE"])]
     # Headings and blank lines do not count.
     board = [re.sub(r"^[\s>*\-+]*(?:\d+[.)、]\s*)?", "", l).replace("**", "").strip()
              for l in _read(path).splitlines() if l.strip() and not l.lstrip().startswith("#")][:4]
@@ -1366,9 +1396,9 @@ def check_handoff(path: Path, latest_comment_date: str = "") -> list[str]:
     stamp = parse_stamp(board[0])
     unread_time = stamp is not None and stamp.time is None and bool(UNREAD_TIME_RE.search(board[0]))
     if not board[0].startswith("狀態") or len(states) != 1 or stamp is None or unread_time:
-        findings.append(
-            f"HANDOFF-INCOMPLETE: {path.name} 第 1 行必須是「狀態：<狀態> YYYY-MM-DD HH:MM」（日期與時間之間只用一個空白），狀態只能是下列其中一個：{'、'.join(HANDOFF_STATES)}"
-        )
+        findings.append(_finding(
+            f"HANDOFF-INCOMPLETE: {path.name} 第 1 行必須是「狀態：<狀態> YYYY-MM-DD HH:MM」（日期與時間之間只用一個空白），狀態只能是下列其中一個：{'、'.join(HANDOFF_STATES)}", "狀態與時間"
+        ))
     missing = []
     for lineno, label, human in HANDOFF_LINES:
         line = board[lineno - 1]
@@ -1379,7 +1409,7 @@ def check_handoff(path: Path, latest_comment_date: str = "") -> list[str]:
         if not ok:
             missing.append(f"第 {lineno} 行 {human}")
     if missing:
-        findings.append(f"HANDOFF-INCOMPLETE: {path.name} 開頭四行白板缺少或未填：{'、'.join(missing)}（第 2 行要分別寫出 P1、P2、P3）")
+        findings.append(_finding(f"HANDOFF-INCOMPLETE: {path.name} 開頭四行白板缺少或未填：{'、'.join(missing)}（第 2 行要分別寫出 P1、P2、P3）", "其他三行"))
 
     if latest_comment_date:
         latest = parse_stamp(latest_comment_date, whole=True)
@@ -1534,13 +1564,20 @@ def _log_events(log_path: str, project: Any, gate: str, findings: list[str], ext
         cid = f.split(":", 1)[0]
         if f not in (WAITING_FOR_REVIEW, REVIEW_OUTDATED):
             caught.setdefault("GATE-B-CONFIG-SCHEMA" if cid.startswith("CFG-") else cid, f)
+    caught_items = {(f.split(":", 1)[0], item) for f in findings if f not in (WAITING_FOR_REVIEW, REVIEW_OUTDATED) for item in getattr(f, "items", ())}
     waiting = {f.split(":", 1)[0] for f in (WAITING_FOR_REVIEW, REVIEW_OUTDATED) if f in findings}
     change = {"change": _pr_key()} if _pr_key().startswith("refs/pull/") else {}
-    records = [
-        {"ts": ts, "project": project, "gate": gate, "check_id": cid, "category": cat, **change,
-         "result": "catch" if cid in caught else "waiting" if cid in waiting else "pass", **({"detail": caught[cid]} if cid in caught else {})}
-        for cid, (g, cat) in CHECKS.items() if g == gate
-    ]
+    records = []
+    for cid, (g, cat) in CHECKS.items():
+        if g != gate:
+            continue
+        missed = "waiting" if cid in waiting else "pass"
+        rec = {"ts": ts, "project": project, "gate": gate, "check_id": cid, "category": cat, **change, "result": "catch" if cid in caught else missed}
+        if cid in caught:
+            rec["detail"] = caught[cid]
+        if cid in CHECK_ITEMS:
+            rec["items"] = {item: "catch" if (cid, item) in caught_items else missed for item in CHECK_ITEMS[cid]}
+        records.append(rec)
     records += [{"ts": ts, "project": project, "gate": gate, **e} for e in extra]
     path = Path(log_path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1679,7 +1716,7 @@ def main(argv: list[str] | None = None) -> int:
         ok = ok and not ci_findings
 
     if args.handoff or gate == "handoff":
-        handoff = check_handoff(Path(args.handoff), args.latest_comment_date) if args.handoff else ["HANDOFF-INCOMPLETE: --gate handoff 需要搭配 --handoff <檔案>"]
+        handoff = check_handoff(Path(args.handoff), args.latest_comment_date) if args.handoff else [_finding("HANDOFF-INCOMPLETE: --gate handoff 需要搭配 --handoff <檔案>", *CHECK_ITEMS["HANDOFF-INCOMPLETE"])]
         out["handoff"] = handoff
         ok = ok and not handoff
         log.append(("handoff", handoff, []))

@@ -8,6 +8,7 @@ checks earn their keep. One JSON object per line:
   result       catch | waiting | pass | false_positive | error; waiting = a new PR or a new push that nobody has reviewed yet, not a catch
   change       the PR the record belongs to; a check that catches the same PR again is one catch
   check_id     id of the automated check (absent on errors nobody checks yet)
+  items        which of the checks that share one id it was about, as {"止損線": "catch", "不做範圍": "pass"}; same values as result
   category     P1 | P2 | P3-internal | P3-external | report | other (derived from check_id when absent)
   risk_tier    feasibility | usability-routine | usability-new-flow | value | viability-irreversible
   escalated    true when a decision-maker was interrupted
@@ -106,18 +107,37 @@ def load_records(text: str) -> tuple[list[dict], int]:
     return records, skipped
 
 
+def _items(rec: dict) -> dict[str, str]:
+    return rec["items"] if isinstance(rec.get("items"), dict) else {}
+
+
+def _roi(c: Counter, full_window: bool) -> dict[str, Any]:
+    real = max(c["catch"] - c["false_positive"], 0)
+    return {"catches": c["catch"], "false_positives": c["false_positive"], "real_catches": real, "net_value": real - c["false_positive"],
+            "passes": c["pass"], "waiting": c["waiting"], "observed_full_window": full_window}
+
+
+def _prune_reason(row: dict[str, Any], window_days: int) -> str:
+    """Why a check, or one item of a shared id, no longer earns its keep. Empty when it does or is too new to judge."""
+    if row["false_positives"] > row["real_catches"]:
+        return f"誤判 {row['false_positives']} 次多於真攔截 {row['real_catches']} 次"
+    if row["real_catches"] == 0 and row["observed_full_window"]:
+        return f"整個 {window_days} 天區間真攔截 0 次" + (f"，另有 {row['waiting']} 次是正常等待審查" if row["waiting"] else "")
+    return ""
+
+
 def audit(records: list[dict], now: dt.datetime, window_days: int = 28, skipped: int = 0) -> dict[str, Any]:
     start = now - dt.timedelta(days=window_days)
     window = [r for r in records if start <= r["_ts"] <= now]
 
-    first_seen: dict[str, dt.datetime] = {}
+    first_seen: dict[tuple, dt.datetime] = {}  # by (check id, item); the item is empty for the id as a whole
     for r in records:
         cid = r.get("check_id")
-        if cid and r["_ts"] <= now and (cid not in first_seen or r["_ts"] < first_seen[cid]):
-            first_seen[cid] = r["_ts"]
+        for key in [(cid, item) for item in ("", *_items(r))] if cid and r["_ts"] <= now else []:
+            first_seen[key] = min(r["_ts"], first_seen.get(key, r["_ts"]))
 
     distribution = Counter({c: 0 for c in CATEGORIES})
-    per_check: dict[str, Counter] = {}
+    per_check: dict[str, dict[str, Counter]] = {}  # check id -> item -> results; the item is empty for the id as a whole
     attention = Counter({t: 0 for t in RISK_TIERS + (UNTIERED,)})
     unchecked_errors: Counter = Counter()
     billed_specs: set = set()
@@ -125,16 +145,19 @@ def audit(records: list[dict], now: dt.datetime, window_days: int = 28, skipped:
     for r in window:
         result = str(r.get("result") or "").lower()
         cid = r.get("check_id")
-        if result == "catch" and r.get("change"):
-            key = (r.get("repo"), r.get("project"), r["change"], cid)
-            if key in caught:
-                continue  # the same mistake, seen again on the next push
-            caught.add(key)
         weight = r.get("count") if type(r.get("count")) is int and r["count"] > 0 else 1
+        repeated = False  # the same mistake, seen again on the next push
+        for item, outcome in [*_items(r).items(), ("", result)]:
+            key = (r.get("repo"), r.get("project"), r.get("change"), cid, item)
+            repeated = outcome == "catch" and bool(r.get("change")) and key in caught
+            if outcome == "catch":
+                caught.add(key)
+            if cid and outcome in ("catch", "waiting", "pass", "false_positive") and not repeated:
+                per_check.setdefault(cid, {}).setdefault(item, Counter())[outcome] += weight
+        if repeated:
+            continue
         if result in ("catch", "error"):
             distribution[category_of(r)] += weight
-        if cid and result in ("catch", "waiting", "pass", "false_positive"):
-            per_check.setdefault(cid, Counter())[result] += weight
         spec_key = (r.get("repo"), r.get("project"), r["spec"]) if r.get("spec") else None
         if r.get("escalated") is True and spec_key not in billed_specs:
             if spec_key:
@@ -147,17 +170,15 @@ def audit(records: list[dict], now: dt.datetime, window_days: int = 28, skipped:
     checks: list[dict[str, Any]] = []
     pruning: list[dict[str, Any]] = []
     for cid in sorted(per_check):
-        c = per_check[cid]
-        catches, fps = c["catch"], c["false_positive"]
-        real = max(catches - fps, 0)
-        full_window = first_seen[cid] <= start
-        row = {"check_id": cid, "catches": catches, "false_positives": fps, "real_catches": real,
-               "net_value": real - fps, "passes": c["pass"], "waiting": c["waiting"], "observed_full_window": full_window}
-        checks.append(row)
-        if fps > real:
-            pruning.append({"check_id": cid, "reason": f"誤判 {fps} 次多於真攔截 {real} 次", "advice": PRUNE_ADVICE})
-        elif real == 0 and full_window:
-            pruning.append({"check_id": cid, "reason": f"整個 {window_days} 天區間真攔截 0 次" + (f"，另有 {c['waiting']} 次是正常等待審查" if c["waiting"] else ""), "advice": PRUNE_ADVICE})
+        roi = {item: _roi(c, first_seen[cid, item] <= start) for item, c in per_check[cid].items()}
+        whole = roi.pop("", None) or _roi(Counter(), False)
+        items = [{"item": item, **row} for item, row in sorted(roi.items())]
+        checks.append({"check_id": cid, **whole, "items": items})
+        reason = _prune_reason(whole, window_days)
+        if reason:
+            pruning.append({"check_id": cid, "reason": reason, "advice": PRUNE_ADVICE})
+        else:  # the id earns its keep; maybe not every check that shares it
+            pruning += [{"check_id": cid, "item": row["item"], "reason": why, "advice": PRUNE_ADVICE} for row in items if (why := _prune_reason(row, window_days))]
 
     latest: dict[tuple, dict] = {}  # one PR is checked many times; only its newest record counts
     for r in window:
@@ -222,12 +243,13 @@ def render_md(rep: dict[str, Any]) -> str:
         "",
         "## 2. 每項檢查的投資報酬",
         "",
-        "真攔截 = 攔截 - 誤判；淨值 = 真攔截 - 誤判。同一個 PR 的同一項檢查只算一次攔截。還沒有人審查的 PR 是正常等待，不算攔截。",
+        "真攔截 = 攔截 - 誤判；淨值 = 真攔截 - 誤判。同一個 PR 的同一項檢查只算一次攔截。還沒有人審查的 PR 是正常等待，不算攔截。「其中」是合用同一個編號的各種檢查。",
         "",
     ]
     if rep["checks"]:
         lines += _table(["檢查", "攔截", "誤判", "真攔截", "淨值", "通過"],
-                        [[c["check_id"], c["catches"], c["false_positives"], c["real_catches"], c["net_value"], c["passes"]] for c in rep["checks"]])
+                        [[name, r["catches"], r["false_positives"], r["real_catches"], r["net_value"], r["passes"]]
+                         for c in rep["checks"] for name, r in [(c["check_id"], c), *((f"其中：{_cell(i['item'])}", i) for i in c["items"] if c["catches"] or c["false_positives"])]])
     else:
         lines.append("區間內沒有檢查紀錄。")
     lines += ["", "## 3. 決策者注意力帳單", "", f"區間內共打斷決策者 {bill['total']} 次。", ""]
@@ -248,7 +270,7 @@ def render_md(rep: dict[str, Any]) -> str:
     lines += _table(["數字", "本週加總", "未填件數"], [[name, week["totals"][k], week["unfilled"][k]] for k, name in CLOSING_NUMBERS.items()])
     lines += ["", "## 6. 自動修剪候選", ""]
     if rep["pruning_candidates"]:
-        lines += _table(["檢查", "原因", "建議"], [[p["check_id"], p["reason"], p["advice"]] for p in rep["pruning_candidates"]])
+        lines += _table(["檢查", "原因", "建議"], [[p["check_id"] + (f"（{_cell(p['item'])}）" if p.get("item") else ""), p["reason"], p["advice"]] for p in rep["pruning_candidates"]])
     else:
         lines.append("沒有修剪候選。")
     lines += ["", "## 7. 升級為硬閘門的候選", ""]

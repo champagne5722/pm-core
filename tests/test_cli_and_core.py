@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import BIN, CLOSING, EXTERNAL_SECTION, REAL_HOME, ROOT, ids, init_repo, make_spec, review, reviews_json, run_cli, run_gate, spec_text
+from helpers import BIN, CLOSING, EXTERNAL_SECTION, NEW_FLOW_SECTION, REAL_HOME, ROOT, VERDICT, ids, init_repo, make_spec, review, reviews_json, run_cli, run_gate, spec_text
 
 import pm_gate
 import weekly_audit
@@ -174,6 +174,44 @@ class TestEventLog(CliCase):
         self.assertEqual(passed(), ([True], 1))
         self.write("docs/error-log.md", "| 日期 | 類別 |\n| --- | --- |\n| 2026-12-20 |  |\n")
         self.assertEqual(passed(), ([False], 0), "a later gate blocked the same change")
+
+    def test_a_shared_id_says_which_of_its_checks_caught_something(self):
+        log = self.repo / "out" / "gate.jsonl"
+        def items(cid, *args, **spec):
+            log.unlink(missing_ok=True)
+            extra = ["--spec", make_spec(self.repo, **spec)] if spec else []
+            run_gate("--repo", self.repo, *args, *extra, "--log-jsonl", log)
+            row = next(r for r in map(json.loads, log.read_text(encoding="utf-8").splitlines()) if r.get("check_id") == cid)
+            self.assertEqual(set(row["items"]), set(pm_gate.CHECK_ITEMS[cid]))
+            return {name for name, result in row["items"].items() if result == "catch"}
+        flow = dict(tier="usability-new-flow", approval="產品負責人，2026-12-20", external=EXTERNAL_SECTION + NEW_FLOW_SECTION)
+        premortem = "GATE-A-P3-PREMORTEM-INCOMPLETE"
+        for want, cid, change in (
+            (set(), premortem, flow), ({"可點擊雛形", "實際案例推演"}, premortem, {**flow, "external": EXTERNAL_SECTION}),
+            ({"事前驗屍"}, premortem, {**flow, "external": flow["external"].replace("一線反對者", "旁人")}),
+            ({"前三大未知"}, premortem, {**flow, "external": flow["external"].replace("前三大未知", "其他")}),
+            ({"驗收時點"}, "GATE-A-NO-METRIC", {"verify": ""}), ({"成功指標", "驗收時點"}, "GATE-A-NO-METRIC", {"verify": "", "success": "更好用"}),
+            ({"止損線"}, "GATE-A-P1-NO-BOUNDARY", {"stop": ""}), ({"系統現況衝擊表"}, "GATE-A-P3-NO-INTERNAL-BASIS", {"impact": ""}),
+            ({"依據文件存在"}, "GATE-A-P3-NO-INTERNAL-BASIS", {"basis": "[舊文件](nope.md)"}),
+            ({"換賽道替代方案"}, "GATE-A-P3-EXTERNAL-INCOMPLETE", {**flow, "external": flow["external"].replace("換賽道", "其他做法")}),
+        ):
+            self.assertEqual(items(cid, "--gate", "1", **change), want, (cid, change))
+        self.write("project.yaml", "project: demo\ngates:\n  require_pr_review: true\n")
+        body = self.write("in/body.md", "- 建置者：model-alpha-1\n" + CLOSING.replace("- 介入回合數：2 回合\n", ""))
+        for want, verdict in (({"審查結論"}, VERDICT.replace("通過", "不通過")), ({"漏了、多了、不符"}, VERDICT.replace("漏了：無", "漏了：第 3 項"))):
+            args = ("--gate", "3", "--pr-body", body, "--pr-reviews", self.write("in/reviews.json", reviews_json(review(verdict))))
+            self.assertEqual(items("GATE-C-NO-BLIND-REVIEW", *args), want)
+            self.assertEqual(items("GATE-C-CLOSING-INCOMPLETE", *args), {"結案數字"})
+
+    def test_every_finding_of_a_shared_id_names_its_item(self):
+        source = (ROOT / "pm-gate/bin/pm_gate.py").read_text(encoding="utf-8")
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertLessEqual(set(pm_gate.CHECK_ITEMS), set(pm_gate.CHECKS))
+        for cid, items in pm_gate.CHECK_ITEMS.items():
+            self.assertIn(f"| `{cid}` | {'；'.join(items)} |", readme)
+            for m in re.finditer(rf'f?"{cid}: ', source):
+                before = source[:m.start()].rstrip(" \n")
+                self.assertTrue(before.endswith("_finding(") or re.search(r"\n(?:REVIEW_OUTDATED|WAITING_FOR_REVIEW) =$", before), source[m.start():m.start() + 90])
 
     def test_approvals_written_in_two_prs_are_two_interruptions(self):
         self.write("project.yaml", "project: demo\ngates:\n  require_pr_spec: true\n")
