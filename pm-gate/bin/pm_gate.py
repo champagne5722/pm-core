@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 """pm-gate v4: public, zero-secret, cross-project hard-gate engine (Python 3 stdlib only).
 
-Gate 1 (alias a): Three Ps input completeness of a spec.
+Gate 1: Three Ps input completeness of a spec.
     P1 measurable success metric + how and when it is verified later + guardrail metric + out-of-scope list + stop-loss line.
     P2 restated goal + one of five product risk tiers; escalation tiers need decision-maker approval.
     P3 internal basis links exist, nothing in it is still unverified + a system impact table + Triangle Invalidation
     (hash lock next to the spec); a list of unknown risks. Escalation tiers also need a pre-mortem, the top three
     unknowns, two sourced outside practices and one pivot alternative. A new flow also needs a clickable prototype
     and a walked case.
-Gate 2 (alias b): project hygiene. Tracked .scratch/, real local user paths, broken markdown links
+Gate 2: project hygiene. Tracked .scratch/, real local user paths, broken markdown links
     (installed skills are skipped), AGENTS.md line limit (default 150), strict project.yaml schema.
-Gate 3 (alias c): delivery artifacts. Evidence for every claim, a gap statement, the closing numbers and the business chain;
+Gate 3: delivery artifacts. Evidence for every claim, a gap statement, the closing numbers and the business chain;
     PM reports need the senior PM note, and an inline diagram when they are HTML. Plain wording is judged by the
     blind reviewer.
-Gate 4 (alias d): the project's error log (default docs/error-log.md). Every row is complete, and a category that
+Gate 4: the project's error log (default docs/error-log.md). Every row is complete, and a category that
     happens again names an existing check file each time. Only the first time may be just recorded. With --diff-files,
     a repeat added by this change must name a check that the same change adds or edits.
 Handoff (optional, --handoff): four-line whiteboard at the top of a ticket or handoff note, plus a staleness
@@ -42,7 +42,6 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, NamedTuple
 
-GATE_ALIASES = {"1": "a", "2": "b", "3": "c", "4": "d"}
 LOW_RISK_TIERS = ("feasibility", "usability-routine")
 ESCALATION_TIERS = ("usability-new-flow", "value", "viability-irreversible")
 RISK_TIERS = LOW_RISK_TIERS + ESCALATION_TIERS
@@ -345,7 +344,6 @@ GATES_KEYS = {
     "check_broken_links": bool,
     "check_agents_md_length": bool,
     "agents_max_lines": int,
-    "max_agents_md_lines": int,  # pre-v4 name, still accepted
     "spec_globs": list,
     "delivery_globs": list,
     "pm_report_globs": list,
@@ -390,20 +388,26 @@ def _gates(cfg: dict[str, Any]) -> dict[str, Any]:
     return gates if isinstance(gates, dict) else {}
 
 
+# A step that uses, checks out or downloads the private handbook. A comment or a condition that only names it does not.
+PRIVATE_HANDBOOK_RE = re.compile(r"(?m)^[^#\n]*(?:\b(?:uses|repository)\s*:\s*['\"]?|\b(?:git|gh|curl|wget)\s[^#\n]*)champagne5722/pm-agent-playbook(?![\w-])", re.I)
+
+
 def workflow_refs(text: str) -> list[str]:
     """Every ref a workflow checks out, with or without quotes."""
     return [m.group(2) for m in re.finditer(r"(?m)^\s*ref:\s*(['\"]?)([A-Za-z0-9_./-]+)\1", text)]
 
 
 def check_ci_workflow_safety(workflow_text: str, **_ignored: Any) -> list[str]:
-    """Caller workflow must check out pm-core or the shared playbook by an immutable 40-char commit SHA."""
+    """Caller workflow must check out pm-core by an immutable 40-char commit SHA, and never fetch the private handbook."""
     findings: list[str] = []
-    if re.search(r"uses:\s*champagne5722/pm-agent-playbook/\.github/workflows/", workflow_text):
-        findings.append("CI-CROSS-ORG-PRIVATE-REUSABLE: 跨組織引用私有可重用流程會得到 404，請改為簽出公開的 pm-core")
+    if PRIVATE_HANDBOOK_RE.search(workflow_text):
+        findings.append("CI-CROSS-ORG-PRIVATE-REUSABLE: 流程不可以取用私有的 pm-agent-playbook，別的專案沒有權限讀取。請改為簽出公開的 pm-core")
+        if "pm-core" not in workflow_text:
+            return findings
     blocks = re.split(r"(?m)^(?=\s*-\s+)", workflow_text)
     core_blocks = [
         b for b in blocks
-        if re.search(r"(?m)^\s*repository:\s*['\"]?champagne5722/(?:pm-core|pm-agent-playbook)(?:['\"]|\s|#|$)", b)
+        if re.search(r"(?m)^\s*repository:\s*['\"]?champagne5722/pm-core(?:['\"]|\s|#|$)", b)
     ]
     if core_blocks:
         for b in core_blocks:
@@ -861,8 +865,7 @@ def analyze_spec_text(text: str, name: str, base: Path, repo: Path, lock_path: P
     if lock_path and not refresh_lock:
         findings += _check_lock(name, lock_path, p3_hash) if linked or lock_path.is_file() else []
     elif lock_path:
-        p12_hash = hashlib.sha256(original.encode("utf-8")).hexdigest()[:16]
-        lock_path.write_text(json.dumps({"p12_hash": p12_hash, "p3_hash": p3_hash}, indent=2) + "\n", encoding="utf-8")
+        lock_path.write_text(json.dumps({"p3_hash": p3_hash}, indent=2) + "\n", encoding="utf-8")
 
     # P3 還不知道的事：每份規格都要列，後三類風險另外要事前驗屍、前三大未知與外部對標
     unknowns = [l for l in _labelled(text, L_UNKNOWNS).values() if not _blank(l)]
@@ -971,7 +974,7 @@ def check_gate_b(repo: Path, cfg: dict[str, Any]) -> dict[str, Any]:
 
     agents_md_lines = 0
     agents_md_findings: list[str] = []
-    max_lines = int(gates.get("agents_max_lines", gates.get("max_agents_md_lines", 150)))
+    max_lines = int(gates.get("agents_max_lines", 150))
     agents_md = repo / "AGENTS.md"
     if gates.get("check_agents_md_length", True) and agents_md.is_file():
         agents_md_lines = len(_read(agents_md).splitlines())
@@ -1682,7 +1685,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="pm-gate v4: cross-project hard-gate engine")
     ap.add_argument("--repo", required=True)
     ap.add_argument("--config", default="", help="project.yaml path (default: <repo>/project.yaml when present)")
-    ap.add_argument("--gate", choices=["all", "a", "b", "c", "d", "1", "2", "3", "4", "ci", "config", "handoff"], default="all")
+    ap.add_argument("--gate", choices=["all", "1", "2", "3", "4", "ci", "config", "handoff"], default="all")
     ap.add_argument("--spec", action="append", default=[], help="Spec file for Gate 1 (repeatable); adds to gates.spec_globs")
     ap.add_argument("--lock", default="", help="Triangle Invalidation lockfile for a single --spec")
     ap.add_argument("--refresh-lock", action="store_true", help="Re-attest P1 and P2, then rewrite the lockfile")
@@ -1694,11 +1697,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pr-reviews", default="", help="JSON file with the PR's head commit and its formal reviews; format in check_pr_review")
     ap.add_argument("--summary-md", default="", help="Write a plain-language Markdown summary for one sticky comment")
     ap.add_argument("--log-jsonl", default="", help="Append structured check events for weekly_audit.py")
-    ap.add_argument("--fail-on-broken-links", action="store_true", help="Accepted for pre-v4 callers; broken links always fail in v4")
-    ap.add_argument("--ci", action="store_true", help="Accepted for pre-v4 callers; no effect")
     args = ap.parse_args(argv)
 
-    gate = GATE_ALIASES.get(args.gate, args.gate)
+    gate = args.gate
     repo = Path(args.repo).resolve()
     cfg_path = Path(args.config) if args.config else repo / "project.yaml"
     cfg_text = cfg_path.read_text(encoding="utf-8") if cfg_path.is_file() else ""
@@ -1733,11 +1734,11 @@ def main(argv: list[str] | None = None) -> int:
     if small and is_small:
         small["review"] = small_fix_review(changed or set(), repo, fork_point) if review_required else ""
 
-    if gate in ("all", "b", "config"):
+    if gate in ("all", "2", "config"):
         out["config_findings"] = cfg_findings
         ok = ok and not cfg_findings
 
-    if gate in ("all", "a"):
+    if gate in ("all", "1"):
         ssot_dirs = cfg.get("ssot_dirs") if isinstance(cfg.get("ssot_dirs"), list) else None
         specs = [(Path(s), Path(args.lock) if args.lock and len(args.spec) == 1 else _lock_of(Path(s))) for s in args.spec]
         # Refreshing one named spec must not confirm the others.
@@ -1767,14 +1768,14 @@ def main(argv: list[str] | None = None) -> int:
                 for r, key in zip(results, [os.path.relpath(p.resolve(), repo).replace(os.sep, "/") for p, _ in specs] or [_pr_key()])
             ]))
 
-    if gate in ("all", "b"):
+    if gate in ("all", "2"):
         gate_b = check_gate_b(repo, cfg)
         out["gate_b"] = gate_b
         ok = ok and not gate_b["findings"]
         # Counted in the weekly audit, because it had no spec and maybe no review.
         log.append(("2", gate_b["findings"] + cfg_findings, [{"event": "small_fix", "delivery": _pr_key()}] if is_small else []))
 
-    if gate in ("all", "c"):
+    if gate in ("all", "3"):
         pm_reports = _glob_files(repo, gates.get("pm_report_globs"), changed)
         deliveries = _glob_files(repo, gates.get("delivery_globs"), changed)
         review_pr = review_required and not is_small
@@ -1796,7 +1797,7 @@ def main(argv: list[str] | None = None) -> int:
         if pm_reports or deliveries or review_pr or gate_c:
             log.append(("3", gate_c, [{"event": "delivery", **r} for r in records]))
 
-    if gate in ("all", "d"):
+    if gate in ("all", "4"):
         out["gate_d"], rows = check_error_log(repo / _error_log_path(gates), repo, changed, error_log_before(repo, fork_point) if fork_point else "")
         ok = ok and not out["gate_d"]
         if rows or out["gate_d"]:
@@ -1807,7 +1808,7 @@ def main(argv: list[str] | None = None) -> int:
         wf_dir = repo / ".github" / "workflows"
         for wf in sorted(wf_dir.glob("*.y*ml")) if wf_dir.is_dir() else []:
             txt = _read(wf)
-            if "pm-agent-playbook" in txt or "pm-core" in txt:
+            if "pm-core" in txt or PRIVATE_HANDBOOK_RE.search(txt):
                 ci_findings += check_ci_workflow_safety(txt)
         out["ci_findings"] = ci_findings
         ok = ok and not ci_findings

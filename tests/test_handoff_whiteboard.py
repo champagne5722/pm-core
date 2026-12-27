@@ -197,10 +197,10 @@ class TestHandoffCli(HandoffCase):
         self.path.write_text(board(status="狀態：進行中 2026-12-20"), encoding="utf-8")
         repo = Path(self._td.name) / "repo"
         repo.mkdir()
-        code, out = run_gate("--repo", repo, "--gate", "b")
+        code, out = run_gate("--repo", repo, "--gate", "2")
         self.assertEqual(code, 0)
         self.assertNotIn("handoff", out)
-        code, out = run_gate("--repo", repo, "--gate", "b", "--handoff", self.path)
+        code, out = run_gate("--repo", repo, "--gate", "2", "--handoff", self.path)
         self.assertEqual((code, out["gate_b"]["findings"], ids(out["handoff"])), (1, [], {"HANDOFF-INCOMPLETE"}))
 
     def test_gate_handoff_without_file_fails_cleanly(self):

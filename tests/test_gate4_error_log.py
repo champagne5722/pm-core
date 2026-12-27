@@ -228,7 +228,7 @@ class TestErrorLog(Gate4Case):
         self.assertIn("| 錯誤紀錄 | 未通過 |", summary.read_text(encoding="utf-8"))
         records = [r for r in map(json.loads, log.read_text(encoding="utf-8").splitlines()) if r["gate"] == "4"]
         self.assertEqual([(r["check_id"], r["result"]) for r in records], [(ID, "catch")])
-        self.assertEqual(run_gate("--repo", self.repo, "--gate", "d")[1]["gate_d"], out["gate_d"])
+        self.assertEqual(run_gate("--repo", self.repo, "--gate", "4")[1]["gate_d"], out["gate_d"])
 
     def test_one_check_id_and_the_starter_log_is_ready_to_fill(self):
         self.assertEqual([cid for cid, (gate, _) in pm_gate.CHECKS.items() if gate == "4"], [ID])

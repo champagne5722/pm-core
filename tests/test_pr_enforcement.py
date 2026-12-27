@@ -75,14 +75,14 @@ class TestDiffFiles(PrCase):
 
     def test_explicit_spec_is_always_checked(self):
         spec = self.write("notes/draft.md", "# 草稿\n")
-        code, out = self.gate("a", [], None, None, "--spec", spec)
+        code, out = self.gate("1", [], None, None, "--spec", spec)
         self.assertEqual((code, len(out["gate_a_specs"])), (1, 1))
 
     def test_only_the_folder_guide_is_skipped(self):
         self.write("docs/specs/README.md", "# 規格說明\n")
-        self.assertEqual(self.gate("a")[0], 0)
+        self.assertEqual(self.gate("1")[0], 0)
         self.write("docs/specs/checkout/README.md", "# 不完整的規格\n")
-        self.assertEqual([s["spec"] for s in self.gate("a")[1]["gate_a_specs"]], ["README.md"])
+        self.assertEqual([s["spec"] for s in self.gate("1")[1]["gate_a_specs"]], ["README.md"])
 
     def test_missing_input_files_fail_instead_of_skipping_checks(self):
         for flag in ("--diff-files", "--pr-body", "--pr-reviews"):

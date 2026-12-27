@@ -213,10 +213,8 @@ class TestAgentsMdLimit(Gate2Case):
         self.agents(75)
         self.assertEqual(pm_gate.check_gate_b(self.repo, cfg)["findings"], [])
 
-    def test_pre_v4_key_still_honoured(self):
-        self.agents(51)
-        cfg = pm_gate.parse_simple_yaml("gates:\n  max_agents_md_lines: 50\n")
-        self.assertEqual(ids(pm_gate.check_gate_b(self.repo, cfg)["findings"]), {"GATE-B-AGENTS-MD-TOO-LONG"})
+    def test_the_pre_v4_key_is_gone(self):
+        self.assertEqual(ids(pm_gate.check_config_schema("gates:\n  max_agents_md_lines: 50\n")), {"CFG-UNKNOWN-KEYS"})
 
     def test_pm_core_own_agents_md_within_limit(self):
         agents = ROOT / "AGENTS.md"
@@ -276,14 +274,14 @@ class TestProjectYamlSchema(Gate2Case):
         self.assertEqual(code, 1)
         self.assertIn("CFG-UNKNOWN-KEYS", ids(out["config_findings"]))
         self.write("project.yaml", "project: demo\ngates:\n\tforbid_scratch: true\n")
-        code, out = run_gate("--repo", self.repo, "--gate", "b")
+        code, out = run_gate("--repo", self.repo, "--gate", "2")
         self.assertEqual(code, 1)
         self.assertEqual(ids(out["config_findings"]), {"CFG-MALFORMED"})
 
 
 class TestPmCoreSelfScan(unittest.TestCase):
     def test_pm_core_itself_passes_gate_2(self):
-        code, out = run_gate("--repo", ROOT, "--gate", "b")
+        code, out = run_gate("--repo", ROOT, "--gate", "2")
         self.assertEqual(out["gate_b"]["findings"], [])
         self.assertEqual((out["gate_b"]["scratch_count"], out["gate_b"]["local_path_count"], out["gate_b"]["broken_link_count"]), (0, 0, 0))
         self.assertEqual(code, 0)

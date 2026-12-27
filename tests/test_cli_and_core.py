@@ -34,45 +34,44 @@ class CliCase(unittest.TestCase):
         return p
 
 
-class TestGateAliases(CliCase):
-    def test_letter_and_number_aliases_are_equivalent(self):
+class TestGateNumbers(CliCase):
+    def test_gates_are_named_by_number_only(self):
         spec = make_spec(self.repo)
         lock(self.repo, spec)
         self.write("project.yaml", "project: demo\ngates:\n  delivery_globs:\n    - deliveries/*.md\n")
         self.write("deliveries/d1.md", GOOD_DELIVERY)
-        for letter, number, key in (("a", "1", "gate_a"), ("b", "2", "gate_b"), ("c", "3", "gate_c")):
-            extra = ["--spec", spec] if letter == "a" else []
-            code_l, out_l = run_gate("--repo", self.repo, "--gate", letter, *extra)
-            code_n, out_n = run_gate("--repo", self.repo, "--gate", number, *extra)
-            self.assertEqual((code_l, out_l), (code_n, out_n), letter)
-            self.assertEqual(code_l, 0, out_l)
-            self.assertIn(key, out_l)
-            self.assertEqual(out_l["gate"], letter)
+        for letter, number, key in (("a", "1", "gate_a"), ("b", "2", "gate_b"), ("c", "3", "gate_c"), ("d", "4", "gate_d")):
+            code, out = run_gate("--repo", self.repo, "--gate", number, *(["--spec", spec] if number == "1" else []))
+            self.assertEqual((code, out["gate"]), (0, number), out)
+            self.assertIn(key, out)
+            self.assertEqual(run_cli("pm_gate.py", "--repo", self.repo, "--gate", letter).returncode, 2, letter)
 
-    def test_each_alias_fails_on_its_own_violation_only(self):
+    def test_each_gate_fails_on_its_own_violation_only(self):
         self.write("project.yaml", "project: demo\ngates:\n  delivery_globs:\n    - deliveries/*.md\n")
         self.write("deliveries/d1.md", GOOD_DELIVERY.replace("缺口", "備註"))
         self.write("notes.md", f"at {REAL_HOME}\n")
         self.write("GLOSSARY.md", "# 術語表\n")
         bad_spec = self.write("spec.md", spec_text(tier="value"))
-        self.assertEqual(run_gate("--repo", self.repo, "--gate", "a", "--spec", bad_spec)[0], 1)
-        code, out = run_gate("--repo", self.repo, "--gate", "b")
+        self.assertEqual(run_gate("--repo", self.repo, "--gate", "1", "--spec", bad_spec)[0], 1)
+        code, out = run_gate("--repo", self.repo, "--gate", "2")
         self.assertEqual((code, ids(out["gate_b"]["findings"])), (1, {"GATE-B-LOCAL-PATH"}))
         self.assertNotIn("gate_c", out)
-        code, out = run_gate("--repo", self.repo, "--gate", "c")
+        code, out = run_gate("--repo", self.repo, "--gate", "3")
         self.assertEqual((code, ids(out["gate_c"])), (1, {"GATE-C-NO-GAP-STATEMENT"}))
         self.assertNotIn("gate_b", out)
 
-    def test_gate_all_runs_everything_and_pre_v4_flags_are_accepted(self):
+    def test_gate_all_runs_everything_and_flags_without_effect_are_gone(self):
         self.write("project.yaml", "project: demo\n")
-        code, out = run_gate("--repo", self.repo, "--config", self.repo / "project.yaml", "--gate", "all", "--ci", "--fail-on-broken-links")
+        for flag in ("--ci", "--fail-on-broken-links"):
+            self.assertEqual(run_cli("pm_gate.py", "--repo", self.repo, flag).returncode, 2, flag)
+        code, out = run_gate("--repo", self.repo, "--config", self.repo / "project.yaml", "--gate", "all")
         self.assertEqual(code, 0, out)
         for key in ("config_findings", "gate_a", "gate_b", "gate_c", "ci_findings", "ok"):
             self.assertIn(key, out)
 
     def test_config_is_optional_and_missing_explicit_config_fails_cleanly(self):
-        self.assertEqual(run_gate("--repo", self.repo, "--gate", "b")[0], 0)
-        code, out = run_gate("--repo", self.repo, "--config", self.repo / "nope.yaml", "--gate", "b")
+        self.assertEqual(run_gate("--repo", self.repo, "--gate", "2")[0], 0)
+        code, out = run_gate("--repo", self.repo, "--config", self.repo / "nope.yaml", "--gate", "2")
         self.assertEqual((code, ids(out["config_findings"])), (1, {"CFG-MISSING"}))
 
     def test_spec_globs_with_committed_sibling_lock(self):
@@ -84,12 +83,12 @@ class TestGateAliases(CliCase):
         self.assertEqual(run_gate("--repo", self.repo, "--gate", "1", "--refresh-lock")[0], 0)
         code, out = run_gate("--repo", self.repo, "--gate", "1")
         self.assertEqual((code, out["gate_a_specs"]), (0, [{"spec": "checkout.md", "risk_tier": "feasibility", "findings": 0}]))
-        self.assertTrue((self.repo / "specs" / "checkout.md.p3lock.json").is_file())
+        self.assertEqual(list(json.loads((self.repo / "specs/checkout.md.p3lock.json").read_text(encoding="utf-8"))), ["p3_hash"], "only what is compared later")
         self.write("GLOSSARY.md", "# 術語表\n- 新增一條定義\n")
-        code, out = run_gate("--repo", self.repo, "--gate", "a")
+        code, out = run_gate("--repo", self.repo, "--gate", "1")
         self.assertEqual((code, ids(out["gate_a"])), (1, {"GATE-A-TRIANGLE-INVALIDATED"}))
-        self.assertEqual(run_gate("--repo", self.repo, "--gate", "a", "--refresh-lock")[0], 0)
-        self.assertEqual(run_gate("--repo", self.repo, "--gate", "a")[0], 0)
+        self.assertEqual(run_gate("--repo", self.repo, "--gate", "1", "--refresh-lock")[0], 0)
+        self.assertEqual(run_gate("--repo", self.repo, "--gate", "1")[0], 0)
 
 
     def test_a_named_spec_that_the_globs_also_match_is_checked_once(self):
@@ -259,8 +258,8 @@ class TestEventLog(CliCase):
 
     def test_gates_without_inputs_log_nothing(self):
         log = self.repo / "out" / "gate.jsonl"
-        run_gate("--repo", self.repo, "--gate", "a", "--log-jsonl", log)
-        run_gate("--repo", self.repo, "--gate", "c", "--log-jsonl", log)
+        run_gate("--repo", self.repo, "--gate", "1", "--log-jsonl", log)
+        run_gate("--repo", self.repo, "--gate", "3", "--log-jsonl", log)
         self.assertFalse(log.exists())
 
     def test_check_registry_and_audit_agree_on_categories(self):
@@ -269,7 +268,7 @@ class TestEventLog(CliCase):
         self.assertEqual(pm_gate.RISK_TIERS, weekly_audit.RISK_TIERS)
 
 
-class TestCiWorkflowSafety(unittest.TestCase):
+class TestCiWorkflowSafety(CliCase):
     def test_template_is_pinned_zero_secret_and_pull_request_only(self):
         tpl = TEMPLATE.read_text(encoding="utf-8")
         self.assertEqual(pm_gate.check_ci_workflow_safety(tpl), [])
@@ -284,6 +283,19 @@ class TestCiWorkflowSafety(unittest.TestCase):
     def test_cross_org_private_reusable_workflow_rejected(self):
         wf = "jobs:\n  check:\n    uses: champagne5722/pm-agent-playbook/.github/workflows/pm-gate.yml@v1\n"
         self.assertIn("CI-CROSS-ORG-PRIVATE-REUSABLE", ids(pm_gate.check_ci_workflow_safety(wf, caller_owner="example-org")))
+
+    def test_the_private_handbook_is_never_fetched(self):
+        sha, name = "c" * 40, "champagne5722/pm-agent-playbook"
+        for line in (f"repository: {name}", f'repository: "{name}"  # x', "repository: Champagne5722/PM-Agent-Playbook", f"with: {{ repository: {name}, ref: {sha} }}",
+                     f"- run: git clone https://github.com/{name}.git", f"- run: gh repo clone {name}", f"- run: gh api repos/{name}/contents/x"):
+            for core in ("", f"  - uses: actions/checkout@v4\n    with:\n      repository: champagne5722/pm-core\n      ref: {sha}\n"):
+                wf = f"steps:\n{core}  - uses: actions/checkout@v4\n    with:\n      {line}\n      ref: {sha}\n"
+                self.assertEqual(ids(pm_gate.check_ci_workflow_safety(wf)), {"CI-CROSS-ORG-PRIVATE-REUSABLE"}, line)
+                self.write(".github/workflows/x.yml", wf)
+                self.assertEqual(ids(run_gate("--repo", self.repo, "--gate", "ci")[1]["ci_findings"]), {"CI-CROSS-ORG-PRIVATE-REUSABLE"}, line)
+        for line in (f"# repository: {name}", f"if: github.repository != '{name}'", f"repository: {name}-public"):
+            self.write(".github/workflows/x.yml", f"jobs:\n  a:\n    {line}\n    runs-on: ubuntu-latest\n")
+            self.assertEqual(run_gate("--repo", self.repo, "--gate", "ci")[1]["ci_findings"], [], line)
 
     def test_mutable_or_missing_ref_rejected(self):
         for ref in ("main", "v1"):
@@ -311,7 +323,7 @@ class TestCiWorkflowSafety(unittest.TestCase):
             "  - name: shared\n"
             "    uses: actions/checkout@v4\n"
             "    with:\n"
-            "      repository: champagne5722/pm-agent-playbook\n"
+            "      repository: champagne5722/pm-core\n"
             f"      ref: {sha}\n"
             "      path: shared\n"
         )
@@ -389,7 +401,7 @@ class TestZeroLockInAndZeroLeak(unittest.TestCase):
     def test_readme_states_the_role_and_documents_every_cli(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertNotIn("封存", readme)
-        for needle in ("pm-agent-playbook", "40", "--gate 1", "--gate a", "--gate all", "weekly_audit.py", "gh_account_guard.py", "--log-jsonl",
+        for needle in ("pm-agent-playbook", "40", "--gate 1", "--gate all", "weekly_audit.py", "gh_account_guard.py", "--log-jsonl",
                        "check-push", "git_pre_push_guard.sh", "fetch_gate_logs.py", "--no-verify", "init_project.py", "--existing", "--check", "--require-check", "--base", "--repos", "--gate 4", "error_log", "--diff-files", "--pr-body", "--pr-reviews", "--summary-md", "require_pr_spec", "require_pr_review"):
             self.assertIn(needle, readme)
 
