@@ -163,7 +163,7 @@ APPROVAL_WORDS_RE = re.compile(r"\d+\s*[年月日時分]|[\d\W_]|核准人|核�
 
 # Field labels. Matching is by label only, so any authoring tool or template can satisfy the gates.
 L_DEFINITION = r"成功的?定義|definition of success"  # also the name of the whole P1 section
-L_SUCCESS = L_DEFINITION + r"|成功指標|主要指標|success metric|primary metric"
+L_SUCCESS = L_DEFINITION + r"|成功指標|主要指標|主指標|success metric|primary metric"
 L_GUARDRAIL = r"反指標|護欄指標|(?<!商業)護欄|(?<!business )guardrail|counter[- ]?metric"
 L_SCOPE = r"不做範圍|不做的事|範圍外|out[- ]of[- ]scope|non[- ]goals?"
 L_STOP = r"[停止]損|stop[- ]loss"

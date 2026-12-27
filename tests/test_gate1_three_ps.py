@@ -213,7 +213,8 @@ class TestP1SuccessDefinition(Gate1Case):
                         f"## P1 成功的定義\n- 成功指標：{goal}\n- {self.MIDDLE}", f"## P1 成功的定義\n- {self.MIDDLE}\n- 成功指標：{goal}", f"## P1 成功的定義\n- **主要成功指標（上線滿 28 天時）**：{goal}\n- {self.MIDDLE}",
                         f"## P1 成功的定義\n- 成功指標：\n  - 結帳完成率：>= 92%\n- {self.MIDDLE}", f"## P1 成功的定義\n- 成功指標：\n  - {goal}\n- {self.MIDDLE}", f"## P1 成功的定義\n**成功指標**：\n\n- {goal}\n\n{self.MIDDLE}",
                         f"## P1 成功的定義\n成功指標：\n- 結帳完成率：>= 92%\n{self.MIDDLE}", f"## P1 成功的定義\n### 成功指標\n{goal}\n### 結果落在中間時\n再觀察 14 天", f"## P1 成功的定義\n\n| 項目 | 內容 |\n| --- | --- |\n| 成功指標 | {goal} |\n| {self.MIDDLE.replace('：', ' | ')} |",
-                        "## 成功指標\n- 結帳完成率：>= 92%", f"## 成功指標\n{goal}\n### 反指標\n客訴率 < 1%", f"## 目標（成功指標）\n{goal}"):
+                        "## 成功指標\n- 結帳完成率：>= 92%", f"## 成功指標\n{goal}\n### 反指標\n客訴率 < 1%", f"## 目標（成功指標）\n{goal}",
+                        f"## P1 成功的定義\n- 主指標：{goal}\n- {self.MIDDLE}", f"## P1 成功的定義\n\n| 項目 | 內容 |\n| --- | --- |\n| 主指標 | {goal} |\n| {self.MIDDLE.replace('：', ' | ')} |"):
             self.assertEqual(self.p1(section), set(), section)
 
     def test_english_labels_and_table_layout_accepted(self):
