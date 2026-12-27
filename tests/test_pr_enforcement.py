@@ -690,6 +690,18 @@ class TestQuotesAndExamplesInTheDescription(PrCase):
         for example in self.shown(EVIDENCE + "- 缺口：無\n" + CLOSING):
             self.assertEqual(found("- 建置者：model-alpha-1\n\n範例：\n\n" + example), {"GATE-C-NO-EVIDENCE", "GATE-C-NO-GAP-STATEMENT", "GATE-C-CLOSING-INCOMPLETE"}, example)
 
+    def test_a_code_block_that_starts_on_the_line_of_a_list_item_ends_where_it_ends(self):
+        self.config("require_pr_review")
+        found = lambda body: ids(self.gate("3", ["src/app.py"], body, [review()])[1]["gate_c"])
+        approved = lambda body: not self.gate("1", ["project.yaml"], body)[1]["gate_a"]
+        for start in ("- ", "1. ", "2) ", "10. ", "- 1. ", "1.  "):
+            pad = " " * len(start)
+            block = f"{start}```bash\n{pad}python3 -m unittest\n{pad}```\n"
+            self.assertEqual(found("怎麼重跑：\n\n" + block + "\n" + BODY), set(), block)
+            self.assertTrue(approved(block + f"\n{pad}- {self.APPROVAL}\n"), "text below the block still belongs to the list item")
+            for shown in (f"{start}```\n{pad}{self.APPROVAL}\n{pad}```\n", f"```\n{start}```\n{self.APPROVAL}\n```\n"):
+                self.assertFalse(approved(shown), shown)
+
     def test_a_spec_that_is_only_shown_is_no_spec(self):
         self.config("require_pr_spec")
         found = lambda body: ids(self.gate("1", ["src/app.py"], body)[1]["gate_a"])

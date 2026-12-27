@@ -547,14 +547,15 @@ def _drop_code(text: str) -> str:
                 kept.append("")
                 continue
             tag = ""
-        m = re.match(r"\s*(?:[-*+]\s+)?(`{3,}(?!.*`)|~{3,})(.*)$", line)
+        m = re.match(r"(\s*(?:(?:[-*+]|\d+[.)])[ \t]+)*)(`{3,}(?!.*`)|~{3,})(.*)$", line)
         if fence:
-            if m and m.group(1).startswith(fence) and not m.group(2).strip():
+            if m and not m.group(1).strip() and m.group(2).startswith(fence) and not m.group(3).strip():
                 fence = ""
             kept.append("")
             continue
         if m:
-            fence = m.group(1)
+            fence = m.group(2)
+            item = len(m.group(1).expandtabs(4)) if m.group(1).strip() else item
             kept.append("")
             continue
         wide = line.expandtabs(4)
@@ -914,7 +915,7 @@ def _approved(text: str) -> bool:
 
     A sentence that only mentions an approval, or quotes how to write one, is not an approval.
     """
-    unquoted = QUOTED_RE.sub(lambda m: "" if DATE_RE.search(m.group(0)) else m.group(0), _own_words(text))
+    unquoted = QUOTED_RE.sub(lambda m: "" if DATE_RE.search(m.group(0)) else m.group(0), text)
     approval = field("\n".join(line for line in unquoted.splitlines() if not APPROVAL_LINE_RE.search(line) or OWN_APPROVAL_RE.match(line)), L_APPROVAL)
     return bool(approval and DATE_RE.search(approval) and len(APPROVAL_WORDS_RE.sub("", approval)) >= 2
                 and not NOT_APPROVED_RE.search(approval) and not REFUSED_RE.search(approval))
@@ -979,7 +980,7 @@ def analyze_spec_text(text: str, name: str, base: Path, repo: Path, lock_path: P
     else:
         tier = tiers[0]
     res["risk_tier"] = tier
-    approved = res["escalated"] = _approved(text)
+    approved = res["escalated"] = _approved(text if inside_only else _own_words(text))  # PR text comes without quotes and code blocks already
     override = field(text, L_OVERRIDE)
     core_override = bool(override and YES_RE.match(override))
     if not approved and (tier in ESCALATION_TIERS or core_override):
