@@ -123,6 +123,19 @@ HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
 METRIC_RE = re.compile(r"(?<!第)(?<!第 )(?<![\dA-Za-z.])\d+(?:\.\d+)?\s*(?:[%％]|毫?秒|ms|分|小時|天|週|元|倍|次|件|項|筆|人|個|題|頁|張|步|回合|百分點|[千萬億名位家份條]|成(?!功|為|立|果)|USD|TWD|\$)"
                        r"|(?<![月\d.])(?<!月 )\d+\s*日(?!前|起)|(?:<=|>=|[<>≤≥＜＞])\s*\d", re.I)
 PLACEHOLDER_RE = re.compile(r"^\W*(?:無|沒有|none|n/?a|tbd|todo|待定|待補|待確認|尚未決定|pending)?\W*$", re.I)
+# Text that starts by saying that it is not filled in yet. "待補貨訂單 0 件" and "尚未付款的訂單" are content, and so is a quoted 「待確認」.
+_LEAD, _END = r"^(?:[^\w「『“\"`]|_)*(?:目前|現階段|暫時?)?", r"(?!\w|[./-]\w)"
+_NOT_YET = r"(?:尚未|還沒有?)"
+_DECIDE, _WRITE = r"(?:決定|確定|定案|想[到好過]?|討論)", r"(?:整理|填寫?|寫|補[充上齊]?(?![貨繳款件票])|規劃|安排|評估|[蒐收]集|釐清|找到?|提供)"
+_CHECK, _NO_NOUN = r"(?:執行|測試?|驗證?|確認|查證?|完成|量測?|取得)", r"(?![^，,。；;\n]*的)"
+_STUB = (r"(?:待補(?:[充上件齊寫完]|資料|內容|說明|證據|紀錄|數[字據])*|待填寫?|待寫|tb[ad]|todo)(?:" + _END + r"|(?=下[次週周]|之後|稍後|由|請))"
+         r"|(?:之後|稍後|日後|以後|晚點|下[次週周])再(?:補|寫|說|想|決定|定|討論|填|看|確認|整理|談|評估|研究|議|(?![購訪買回次度])\w{0,2}(?!\w))"
+         r"|" + _NOT_YET + f"(?:{_DECIDE}|{_WRITE})?{_END}")
+_UNDECIDED = (rf"待(?:定|確認|決定|討論|整理){_END}|pending(?=\s*(?:[^\w\s]|$))|{_NOT_YET}(?:{_DECIDE}|{_WRITE}{_NO_NOUN}|{_CHECK}{_END}"
+              r"|[^，,。；;的\n]{0,8}(?:要不要|是否|哪|什麼|怎麼|如何))")
+OPEN_STUB_RE = re.compile(f"{_LEAD}(?:{_STUB})", re.I)  # where open questions belong, "尚未決定折扣上限" is an answer
+STUB_RE = re.compile(f"{_LEAD}(?:{_STUB}|{_UNDECIDED})", re.I)
+EVIDENCE_STUB_RE = re.compile(f"{_LEAD}(?:{_STUB}|{_UNDECIDED}|{_NOT_YET}{_CHECK}{_NO_NOUN})", re.I)
 NOT_APPROVED_RE = re.compile(r"(尚未|未核准|待核准|待定|待確認|待補|pending|tbd|todo)", re.I)
 # An approval is a name and a date, so any word of negation in it means that nobody approved.
 REFUSED_RE = re.compile(r"[不未沒無免毋]|駁回|拒絕|否決|reject|refuse|denied|\b(?:not|no)\b", re.I)
@@ -221,6 +234,7 @@ SOURCE_RE = re.compile(r"https?://\w|(?:來源|出處|\bsource)[^:：\n]{0,8}[:�
 _SOURCE_LABEL = r"(?:來源|出處|\bsource)[^:：；\n]{0,8}[:：]"
 PROTOTYPE_EXTS = {".html", ".htm", ".jsx", ".tsx", ".vue", ".svelte", ".fig", ".sketch", ".xd"}  # files that hold a screen, not settings or notes
 GAP_RE = re.compile(r"缺口|未驗證|尚未驗證|未完成|未涵蓋|\bgaps?\b|unverified|not verified", re.I)
+GAP_ITEM_RE = re.compile(r"[\s>*_+\-]*[^:：|\n]{0,8}?(?:" + GAP_RE.pattern + r")[^:：|\n]{0,8}[:：](.*)$", re.I)
 CLAIM_RE = re.compile(r"全部完成|全部通過|全數通過|都沒問題|一切正常|沒有問題|all good|all done|all passed|\bLGTM\b|100\s*%\s*完成", re.I)
 YES_RE = re.compile(r"^\W*(?:是(?!否)|(?:yes|true|y)\b)", re.I)
 # The whole evidence cell. "原本未驗證的 3 筆已補測" says something, "尚未驗證" does not.
@@ -502,8 +516,9 @@ def field(text: str, label: str, mode: str = "any") -> str | None:
     return None
 
 
-def _blank(content: str | None) -> bool:
-    return content is None or bool(PLACEHOLDER_RE.match(content))
+def _blank(content: str | None, open_question: bool = False) -> bool:
+    """The one test for a field that is not filled in: nothing, a placeholder, or text that starts by saying it comes later."""
+    return content is None or bool(PLACEHOLDER_RE.match(content) or (OPEN_STUB_RE if open_question else STUB_RE).match(content))
 
 
 def _empty_row(line: str) -> bool:
@@ -554,8 +569,8 @@ def _labelled(text: str, label: str) -> dict[int, str]:
 
 
 def _filled(lines: Any) -> bool:
-    """True when at least one line says something, not just a placeholder or a stray word."""
-    return any(not _blank(l) and len(re.sub(r"\W", "", l)) >= 4 for l in lines)
+    """True when at least one line says something, not just a placeholder, a label without a value, or a stray word."""
+    return any(not _blank(l) and not _blank(re.sub(r"^[^:：]{1,20}[:：]", "", l)) and len(re.sub(r"\W", "", l)) >= 4 for l in lines)
 
 
 def _is_rule(line: str) -> bool:
@@ -816,12 +831,13 @@ def analyze_spec_text(text: str, name: str, base: Path, repo: Path, lock_path: P
     text = _drop_empty_fields(original)  # an empty label must not borrow the next field as its value
 
     # P1 成功的定義
-    if not METRIC_RE.search(OTHER_P1_RE.sub("", field(text, L_SUCCESS) or "")):
+    success = field(text, L_SUCCESS)
+    if _blank(success) or not METRIC_RE.search(OTHER_P1_RE.sub("", success or "")):
         findings.append(_finding(f"GATE-A-NO-METRIC: {name} 的成功定義沒有可量測的主要指標（需要數字與單位或門檻）", "成功指標"))
     if _blank(field(text, L_GUARDRAIL)):
         findings.append(f"GATE-A-P1-NO-GUARDRAIL: {name} 沒有寫反指標（護欄指標）")
     verify = field(text, L_VERIFY) or ""
-    if not WHEN_RE.search(verify) or UNDECIDED_RE.search(verify) or len(re.sub(r"\W", "", verify)) < 8:
+    if _blank(verify) or not WHEN_RE.search(verify) or UNDECIDED_RE.search(verify) or len(re.sub(r"\W", "", verify)) < 8:
         findings.append(_finding(f"GATE-A-NO-METRIC: {name} 沒有寫明驗收時點：之後什麼時候、用什麼驗證它對不對，例如「上線滿 28 天後，看結帳完成率」", "驗收時點"))
     scope, stop = field(text, L_SCOPE), field(text, L_STOP)
     missing = [human for human, value in (("不做範圍", scope), ("止損線", stop)) if _blank(value)]
@@ -868,7 +884,7 @@ def analyze_spec_text(text: str, name: str, base: Path, repo: Path, lock_path: P
         lock_path.write_text(json.dumps({"p3_hash": p3_hash}, indent=2) + "\n", encoding="utf-8")
 
     # P3 還不知道的事：每份規格都要列，後三類風險另外要事前驗屍、前三大未知與外部對標
-    unknowns = [l for l in _labelled(text, L_UNKNOWNS).values() if not _blank(l)]
+    unknowns = [l for l in _labelled(text, L_UNKNOWNS).values() if not _blank(l, open_question=True)]
     if not any(len(re.sub(r"\W", "", NO_UNKNOWNS_RE.sub("", l))) >= (3 if NO_UNKNOWNS_RE.match(l) else 1) for l in unknowns):
         findings.append(f"GATE-A-P3-NO-UNKNOWNS: {name} 沒有列出未知風險。至少寫一項，真的沒有時寫「無」並附原因")
     if tier in ESCALATION_TIERS:
@@ -1024,7 +1040,7 @@ def _no_evidence(cell: str) -> bool:
     """True for a cell that is blank or only a placeholder, also with a remark in brackets behind it."""
     cell = html.unescape(re.sub(r"</?[a-z]+\s*/?>", "", cell, flags=re.I))
     bare = re.sub(r"[（(][^）)]*[）)]", "", cell)
-    return bool(NO_EVIDENCE_RE.fullmatch(cell) or (re.search(r"\w", bare) and NO_EVIDENCE_RE.fullmatch(bare)))
+    return bool(NO_EVIDENCE_RE.fullmatch(cell) or EVIDENCE_STUB_RE.match(cell) or (re.search(r"\w", bare) and NO_EVIDENCE_RE.fullmatch(bare)))
 
 
 def _claimed_proof(line: str) -> str | None:
@@ -1085,6 +1101,29 @@ def _without_gaps(text: str) -> str:
         if not level and indent < 0:
             kept.append(line)
     return "\n".join(kept)
+
+
+def _gap_stated(visible: str) -> bool:
+    """True when the gaps are written down, or said to be none. A gap field, column or section that only holds a placeholder is not a statement."""
+    lines, said, mentioned = visible.splitlines(), [], False  # said: what each place meant for the gaps says; one that was left empty does not count
+    for i, line in enumerate(lines):
+        heading, item = HEADING_RE.match(line.strip()), GAP_ITEM_RE.match(line)
+        if heading:
+            body = field("\n".join(lines[i:]), re.escape(heading.group(2)), mode="heading") if GAP_RE.search(heading.group(2)) and not re.search(L_EVIDENCE, heading.group(2), re.I) else ""
+        elif item:
+            body = item.group(1) if re.search(r"\w", item.group(1)) else re.split(r"\n\s*(?:\n|#)", "\n".join(lines[i + 1:]).strip("\n"))[0]
+        else:
+            body, mentioned = "", mentioned or ("|" not in line and bool(GAP_RE.search(line)))
+        said.append(next((l for l in (body or "").splitlines() if re.search(r"\w", l) and not _blank(l, open_question=True)), body or ""))
+    for header, *rows in _tables(visible):
+        for cells in ([] if any(re.search(f"{L_PROOF}|{L_CLAIM}", h, re.I) for h in header[1:]) else [header]) + rows:
+            if re.fullmatch(r"[\W_]*(?:缺口\w*|gaps?)[\W_]*", cells[0], re.I):  # one field per row
+                said.append(" ".join(cells[1:]))
+            elif cells is not header:
+                said += [c for c, h in zip(cells, header) if re.search(r"缺口|\bgaps?\b", h, re.I)]
+                mentioned = mentioned or any(map(GAP_RE.search, cells))
+    said = [text for text in said if re.search(r"\w", text)]
+    return all(NOTHING_RE.fullmatch(text) or not _blank(text, open_question=True) for text in said) if said else mentioned
 
 
 def _evidence(visible: str) -> tuple[int, list[str]]:
@@ -1161,8 +1200,8 @@ def _proof_findings(name: str, visible: str) -> list[str]:
     elif not backed:
         claim = "宣稱完成或全部通過，但" if CLAIM_RE.search(visible) else ""
         findings.append(f"GATE-C-NO-EVIDENCE: {name} {claim}沒有寫了證據的對帳表（表頭寫「完成聲明」與「證據」，每項聲明一列。清單不算證據）")
-    if not GAP_RE.search(visible):
-        findings.append(f"GATE-C-NO-GAP-STATEMENT: {name} 沒有說明缺口（沒有缺口也要明寫「缺口：無」）")
+    if not _gap_stated(visible):
+        findings.append(f"GATE-C-NO-GAP-STATEMENT: {name} 沒有說明缺口，或只寫了「待補」這類佔位字（沒有缺口也要明寫「缺口：無」）")
     return findings
 
 

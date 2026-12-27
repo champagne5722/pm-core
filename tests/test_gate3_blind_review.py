@@ -5,7 +5,7 @@ import time
 import unittest
 from pathlib import Path
 
-from helpers import CHAIN, CLOSING, NUMBERS, ids
+from helpers import STUBS, CHAIN, CLOSING, NUMBERS, ids
 
 import pm_gate
 
@@ -128,6 +128,24 @@ class TestEveryClaimNeedsItsOwnEvidence(Gate3Case):
                 self.assertNotIn("折扣正確套用", found[0])
         self.assertEqual(ids(self.found(self.table("| 甲項完成 |  |  |\n", "| 乙項完成 |  |  |\n") + "\n缺口：無\n")), {self.ID}, "every cell blank")
 
+    def test_a_cell_that_starts_with_a_placeholder_is_blocked(self):
+        for cell in STUBS + ("尚未驗證跨幣別", "尚未測試，預計 12-20", "還沒驗證，等客服資料", "稍後再補"):
+            self.assertEqual(ids(self.found(self.table(self.GOOD, f"| 步驟減為 3 步 | {cell} | 無 |\n"))), {self.ID}, cell)
+        for cell in ("尚未付款的訂單 28 筆比對", "尚未驗證的 3 筆已補測，見紀錄 8", "待補貨清單第 3 頁", "todo.md 第 3 行"):
+            self.assertEqual(self.found(self.table(f"| 步驟減為 3 步 | {cell} | 無 |\n")), [], cell)
+
+    def test_the_gap_statement_must_say_something(self):
+        table = "\n## 證據對照\n\n| 完成聲明 | 證據 |\n| --- | --- |\n| 折扣正確套用 | 28 筆比對 |\n"
+        for gap in ("待補", "待補，之後再寫", "TBD", "TODO", "尚未", "尚未整理", "之後再補", ""):
+            for form in (f"\n- 缺口：{gap}\n", f"\n缺口說明：{gap}\n", f"\n## 缺口\n\n{gap}\n", f"\n| 缺口 | {gap} |\n", f"\n- 缺口：\n  - {gap}\n"):
+                self.assertEqual(ids(self.found(table + form)), {"GATE-C-NO-GAP-STATEMENT"}, form)
+        self.assertEqual(ids(self.found(self.table("| 步驟減為 3 步 | 測試紀錄第 12 筆 | 待補 |\n"))), {"GATE-C-NO-GAP-STATEMENT"})
+        for gap in ("無", "無。", "**無**", "沒有", "尚未驗證跨幣別訂單", "尚未決定要不要支援外幣", "跨幣別待補測", "待補測跨幣別訂單", "None"):
+            for form in (f"\n- 缺口：{gap}\n", f"\n## 缺口\n\n{gap}\n", f"\n| 缺口 | {gap} |\n", f"\n- 缺口：\n  - {gap}\n"):
+                self.assertEqual(self.found(table + form), [], form)
+        self.assertEqual(self.found(self.table("| 步驟減為 3 步 | 測試紀錄第 12 筆 |  |\n") + "\n缺口：無\n"), [], "one statement for the whole table")
+        self.assertEqual(self.found(table + "\n跨幣別訂單尚未驗證。\n"), [], "a sentence that names what is open")
+
     def test_real_evidence_that_mentions_these_words_passes(self):
         for cell in ("測試紀錄第 12 筆", "（測試紀錄第 12 筆）", "原本未驗證的 3 筆已補測，見紀錄 8", "[紀錄](https://example.com/a)", "<https://example.com/a>", "無障礙檢查 0 項錯誤", "待補的 3 筆已於 12-20 補上，見紀錄 9", "之後補測 3 筆，結果見紀錄 10"):
             self.assertEqual(self.found(self.table(f"| 步驟減為 3 步 | {cell} | 無 |\n")), [], cell)
@@ -231,7 +249,7 @@ class TestPmReportOnlyChecks(Gate3Case):
         self.assertEqual(pm_gate.check_gate_c(spec, is_pm_report=False), [])
 
     def test_senior_note_is_required(self):
-        for senior in (None, "", "待補", "無"):
+        for senior in (None, "", "無", *STUBS):
             self.assertEqual(self.report(pm_html(senior=senior)), {"GATE-C-NO-SENIOR-NOTE"}, senior)
         self.assertEqual(self.report(delivery_md(), "report.md"), {"GATE-C-NO-SENIOR-NOTE"})
         self.assertEqual(self.report(pm_html(senior=None, body="<p>資深 PM 會多看的一點：折扣用完後的回訪率</p>")), set())
@@ -289,7 +307,7 @@ class TestClosingRecord(Gate3Case):
             self.assertEqual((found, (record["traced_items"], record["design_items"])), ([], want), value)
 
     def test_business_chain_is_required(self):
-        for chain in ("", "- 商業回推鏈：\n", "- 商業回推鏈：待補\n", "- 商業回推鏈：無\n", "- 商業回推鏈：\n- 備註：這是別的欄位內容\n"):
+        for chain in ("", "- 商業回推鏈：\n", "- 商業回推鏈：待補\n", "- 商業回推鏈：無\n", "- 商業回推鏈：\n  - 商業結果：待補\n  - 所以：TBD\n", *(f"- 商業回推鏈：{stub}\n" for stub in STUBS), "- 商業回推鏈：\n- 備註：這是別的欄位內容\n"):
             found = self.found("\n" + NUMBERS + chain)
             self.assertEqual(ids(found), {self.ID}, chain)
             self.assertIn("商業回推鏈", found[0])

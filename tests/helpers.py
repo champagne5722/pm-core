@@ -14,6 +14,11 @@ LINUX_HOME = "/ho" + "me/box/.agent-personal"
 WORKSPACE = "/work" + "space/my-secret-dir"
 
 
+# Every way to say "not filled in yet" that any required field must refuse.
+STUBS = ("待補", "待補，之後再寫", "**待補**（下週）", "待補資料", "待補：客服提供", "TBD", "TBD by Friday", "TODO", "TODO: 找客服確認", "todo，下週補", "尚未", "尚未決定", "尚未決定要看哪個數字",
+         "尚未整理，之後再補", "還沒想到", "之後再補", "之後再寫，先送審", "之後再說明細節", "待定", "待確認，下週回覆", "pending")
+
+
 def init_repo(base) -> Path:
     repo = Path(base)
     repo.mkdir(parents=True, exist_ok=True)

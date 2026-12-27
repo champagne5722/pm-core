@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from helpers import EXTERNAL_ONLY, EXTERNAL_SECTION, IMPACT, NEW_FLOW_SECTION, PREMORTEM_SECTION, TOP_THREE_SECTION, ids, make_spec, run_gate, spec_text
+from helpers import STUBS, EXTERNAL_ONLY, EXTERNAL_SECTION, IMPACT, NEW_FLOW_SECTION, PREMORTEM_SECTION, TOP_THREE_SECTION, ids, make_spec, run_gate, spec_text
 
 import pm_gate
 
@@ -43,6 +43,21 @@ class TestP1SuccessDefinition(Gate1Case):
         fluff = self.repo / "fluff.md"
         fluff.write_text("# 計畫\n\n目標是全面升級並優化體驗，讓大家更好用，細節之後再討論。\n", encoding="utf-8")
         self.assertEqual(ids(pm_gate.check_gate_a(fluff, self.repo)), self.EMPTY_SPEC_IDS)
+
+    def test_a_placeholder_never_fills_a_field(self):
+        for stub in STUBS:
+            for field, want in (("success", "GATE-A-NO-METRIC"), ("guardrail", "GATE-A-P1-NO-GUARDRAIL"), ("boundary", "GATE-A-P1-NO-BOUNDARY"), ("stop", "GATE-A-P1-NO-BOUNDARY"), ("verify", "GATE-A-NO-METRIC")):
+                self.assertEqual(self.gate(**{field: stub}), {want}, (field, stub))
+        for stub in ("待補", "TBD，之後再寫", "TODO", "尚未", "尚未整理", "還沒想到", "之後再補"):
+            self.assertEqual(self.gate(unknowns=stub), {"GATE-A-P3-NO-UNKNOWNS"}, stub)
+
+    def test_words_that_only_look_like_a_placeholder_pass(self):
+        for text in ("尚未付款的訂單比例 < 3%", "待補貨訂單 0 件", "尚未完成付款的訂單 < 3%", "之後再購率 >= 30%", "「待確認」狀態的訂單 < 5 件", "待補償金額 < 100 元", "尚未定價的商品 0 件", "客訴率 < 1%，之後再看退款率"):
+            for field in ("success", "guardrail", "boundary", "stop"):
+                self.assertEqual(self.gate(**{field: text}), set(), (field, text))
+        self.assertEqual(self.gate(boundary="之後再做的匯出功能"), set())
+        for text in ("尚未決定折扣上限", "尚未確認會員能不能疊加折扣", "還沒想到缺貨時怎麼通知", "待確認：兩張折價券能不能疊加"):
+            self.assertEqual(self.gate(unknowns=text), set(), "an open question is what this list is for: " + text)
 
     def test_success_field_without_number_rejected(self):
         self.assertIn("GATE-A-NO-METRIC", self.gate(success="讓結帳更順暢"))
