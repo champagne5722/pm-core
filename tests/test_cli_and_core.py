@@ -366,8 +366,8 @@ class TestZeroLockInAndZeroLeak(unittest.TestCase):
                 self.assertNotIn(forbidden, text, f"{forbidden} leaked into {rel}")
 
     def test_shipped_files_are_not_bound_to_any_skill(self):
-        # The only mentions left explain the skipped third-party folders and the removed setting.
-        allowed = re.compile(r"\.claude/skills/|\.agents/skills/|installed skills|third-party skills|CFG-REMOVED-SKILLS|`skills`|cfg\.pop\(")
+        # The only mentions left explain the skipped third-party folders, whatever the tool is called, and the removed setting.
+        allowed = re.compile(r"\.工具名稱/skills/|TOOL_SKILLS_RE|installed in skills/|CFG-REMOVED-SKILLS|`skills`|cfg\.pop\(")
         rels = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-co", "--exclude-standard"], capture_output=True, text=True, check=True).stdout.split()
         found = [f"{rel}: {line.strip()}" for rel in rels if not rel.startswith("tests/") and (ROOT / rel).is_file()
                  for line in [rel, *(ROOT / rel).read_text(encoding="utf-8").splitlines()]

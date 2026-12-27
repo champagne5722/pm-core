@@ -199,15 +199,15 @@ class TestBrokenLinks(Gate2Case):
 
     def test_installed_skills_are_skipped_but_project_docs_are_not(self):
         text = "[x](missing.md) and `docs/elsewhere.md`\n"
-        for rel in (".claude/skills/pack/SKILL.md", ".agents/skills/pack/refs/a.md"):
+        for rel in (".claude/skills/pack/SKILL.md", ".agents/skills/pack/refs/a.md", ".codex/skills/pack/SKILL.md", ".some-new-tool/skills/pack/a.md"):
             self.write(rel, text)
         res = pm_gate.check_gate_b(self.repo, {})
         self.assertEqual((res["findings"], res["broken_link_count"], res["unresolved_mention_count"]), ([], 0, 0))
-        for rel in ("README.md", "docs/a.md", ".claude/notes.md"):
+        for rel in ("README.md", "docs/a.md", ".claude/notes.md", "skills/pack/a.md", "docs/.tool/skills/pack/a.md", ".github/pull_request_template.md"):
             self.write(rel, text)
         res = pm_gate.check_gate_b(self.repo, {})
-        self.assertEqual(set(res["broken_link_sample"]), {f"{rel} -> missing.md" for rel in ("README.md", "docs/a.md", ".claude/notes.md")})
-        self.assertEqual(res["unresolved_mention_count"], 3)
+        self.assertEqual(set(res["broken_link_sample"]), {f"{rel} -> missing.md" for rel in ("README.md", "docs/a.md", ".claude/notes.md", "skills/pack/a.md", "docs/.tool/skills/pack/a.md", ".github/pull_request_template.md")})
+        self.assertEqual(res["unresolved_mention_count"], 6)
         self.assertEqual(ids(res["findings"]), {"GATE-B-BROKEN-LINK"})
 
     def test_local_paths_and_scratch_inside_installed_skills_are_still_caught(self):
@@ -222,9 +222,10 @@ class TestBrokenLinks(Gate2Case):
 
     def test_nested_worktrees_are_skipped_but_other_files_are_not(self):
         text = f"at {REAL_HOME}\n[x](missing.md)\n"
-        self.write(".claude/worktrees/other-task/docs/a.md", text)
+        for tool in (".claude", ".agents", ".codex", ".some-new-tool"):
+            self.write(f"{tool}/worktrees/other-task/docs/a.md", text)
         self.assertEqual(pm_gate.check_gate_b(self.repo, {})["findings"], [])
-        rels = {"docs/a.md", ".claude/notes.md", "docs/worktrees/b.md"}
+        rels = {"docs/a.md", ".claude/notes.md", "docs/worktrees/b.md", "worktrees/c.md", "docs/.tool/worktrees/d.md"}
         for rel in rels:
             self.write(rel, text)
         res = pm_gate.check_gate_b(self.repo, {})

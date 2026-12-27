@@ -9,7 +9,7 @@ Gate 1: Three Ps input completeness of a spec.
     unknowns, two sourced outside practices and one pivot alternative. A new flow also needs a clickable prototype
     and a walked case.
 Gate 2: project hygiene. Tracked .scratch/, real local user paths, broken markdown links
-    (installed skills are skipped), AGENTS.md line limit (default 150), strict project.yaml schema.
+    (what a tool installed is skipped), AGENTS.md line limit (default 150), strict project.yaml schema.
 Gate 3: delivery artifacts. Evidence for every claim, a gap statement, the closing numbers and the business chain;
     PM reports need the senior PM note, and an inline diagram when they are HTML. Plain wording is judged by the
     blind reviewer.
@@ -96,8 +96,10 @@ CHECK_ITEMS: dict[str, tuple[str, ...]] = {
 
 ACTIVE_EXTS = {".json", ".yaml", ".yml", ".sh", ".py", ".mjs", ".js", ".ts", ".tsx", ".md"}
 IGNORED_PATH_PARTS = {".git", "node_modules", ".next", "dist", "build", "data", ".scratch", "_pm_playbook", "__pycache__"}
-# Installed third-party skills must not be edited, so their links are not checked. Local paths there still are.
-IGNORED_LINK_PREFIXES = (".claude/skills/", ".agents/skills/")
+# A tool keeps its files in a hidden folder at the root of the project, whatever the tool is called.
+# What it installed in skills/ must not be edited, so links there are not checked. Local paths there still are.
+TOOL_SKILLS_RE = re.compile(r"\.[^/]+/skills/")
+TOOL_WORKTREES_RE = re.compile(r"\.[^/]+/worktrees")  # separate checkouts
 # Path patterns are assembled from pieces so this file passes its own local-path scan.
 _WIN_DRIVE = "C" + ":" + r"\\"
 # The lookbehind rejects relative paths and import aliases. It allows "/" before the match, so file:// URLs are still caught.
@@ -931,10 +933,10 @@ def check_gate_a(spec_path: Path, repo: Path, lock_path: Path | None = None, ref
 # ---------------------------------------------------------------- Gate 2
 
 def _walk(repo: Path):
-    """Yield project files. Nested worktrees under .claude/worktrees are separate checkouts, so they are pruned."""
+    """Yield project files. Worktrees that a tool keeps inside the project are separate checkouts, so they are pruned."""
     for root, dirs, files in os.walk(repo):
         dirs[:] = [d for d in dirs if d not in IGNORED_PATH_PARTS
-                   and Path(root, d).relative_to(repo).as_posix() != ".claude/worktrees"]
+                   and not TOOL_WORKTREES_RE.fullmatch(Path(root, d).relative_to(repo).as_posix())]
         for fn in files:
             yield Path(root) / fn
 
@@ -992,7 +994,7 @@ def check_gate_b(repo: Path, cfg: dict[str, Any]) -> dict[str, Any]:
                 if _has_real_local_path(line, suffix == ".md"):
                     local_path_hits.append(f"{rel}:{idx}")
                     break
-        if check_links and suffix == ".md" and not rel.startswith(IGNORED_LINK_PREFIXES):
+        if check_links and suffix == ".md" and not TOOL_SKILLS_RE.match(rel):
             no_fences = re.sub(r"```[\s\S]*?```", "", content)
             for target in MD_LINK_RE.findall(re.sub(r"`[^`\n]*`", "", no_fences)):
                 if URL_SCHEME_RE.match(target) or any(ch in target for ch in "<>{}*$") or target.lower() in ("url", "path"):
@@ -1414,16 +1416,26 @@ def _error_rows(text: str) -> list[tuple[int, dict[str, str]]]:
     """(line number, cell by column name) for every filled row of the error log."""
     # Examples and template hints are not rows. Keep their line breaks, so the line numbers match the file.
     lines = re.sub(r"<!--[\s\S]*?-->|```[\s\S]*?```", lambda m: "\n" * m.group(0).count("\n"), text).splitlines() + [""]
+    split = lambda line: [c.replace("**", "").strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+    is_row, is_rule = (lambda line: line.lstrip().startswith("|")), re.compile(r"\s*\|[\s|:\-]*-[\s|:\-]*").fullmatch
+    known = lambda cells: {name for name, word in ERROR_LOG_COLUMNS if any(word in c for c in cells)}
+    is_log = lambda cells: len(known(cells)) >= (2 if "日期" in known(cells) else 3)  # a guide to the categories has fewer of these columns
+    titles = [split(line) for i, line in enumerate(lines[:-1]) if is_row(line) and is_rule(lines[i + 1])]
+    if not any(map(is_log, titles)):
+        is_log = known  # columns are missing: hold the closest table to the rule instead of passing the file
     header: list[str] = []  # kept across blank lines and text, so a gap in the table never hides a row
+    other = False  # inside a table that is not the log
     rows = []
     for lineno, line in enumerate(lines[:-1], 1):
-        if not line.lstrip().startswith("|"):
+        if not is_row(line):
+            other = False
             continue
-        cells = [c.replace("**", "").strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
-        if re.fullmatch(r"\s*\|[\s|:\-]*-[\s|:\-]*", lines[lineno]) and (not header or any("類別" in c for c in cells)):
-            header = cells  # the line above a |---| rule
+        cells = split(line)
+        if is_rule(lines[lineno]) and (is_log(cells) or lineno == 1 or not is_row(lines[lineno - 2])):  # a title is above a |---| rule, and starts its table
+            other = not is_log(cells)
+            header = header if other else cells
             continue
-        if any(c.strip(":- ") for c in cells):  # not the rule under the header, nor an unfilled row
+        if not other and any(c.strip(":- ") for c in cells):  # not the rule under the header, nor an unfilled row
             rows.append((lineno, {name: next((c for h, c in zip(header, cells) if word in h), "") for name, word in ERROR_LOG_COLUMNS}))
     return rows
 

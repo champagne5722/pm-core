@@ -184,6 +184,22 @@ class TestErrorLog(Gate4Case):
             self.assertEqual(len(self.gate(row(), gap, row())), 1)
         self.assertEqual(self.gate(row(), "\n" + HEAD.split("\n\n", 1)[1], row(category="連結失效")), [], "a second header is still a header")
 
+    def test_another_table_in_the_file_is_not_the_log(self):
+        guides = ("| 欄位 | 怎麼寫 |\n| --- | --- |\n| 類別 | 同一類用同一個名稱 |\n| 根本原因 |  |\n", "| 類別 | 說明 |\n|---|---|\n| 金額單位寫錯 | 沒有標單位 |\n| 連結失效 | 待補 |\n",
+                  "| 類別 | 對應的檢查 |\n|---|---|\n| 金額單位寫錯 | 人工核對 |\n| 金額單位寫錯 | 人工核對 |\n")
+        self.write("tests/test_unit.py", "")
+        for guide in guides:
+            for good in ((guide + "\n", HEAD, row()), (HEAD, row(), "\n", guide), (HEAD, row(), "\n## 說明\n\n", guide, "\n", HEAD, row(check="tests/test_unit.py"))):
+                self.assertEqual(self.gate(*good, head=""), [], good)
+            for bad in ((guide + "\n", HEAD, row(cause="")), (HEAD, row(cause=""), "\n", guide), (HEAD, "\n", guide, "\n", row(cause="")), (HEAD, row(), "\n", guide, "\n", HEAD, row())):
+                found = self.gate(*bad, head="")
+                self.assertEqual(len(found), 1, (bad, found))
+
+    def test_a_table_with_missing_columns_is_still_the_log(self):
+        for head, cells in (("| 類別 | 觸發條件 | 根本原因 |\n|---|---|---|\n", "| 單位 | 複製 | 沒標 |\n"), ("| 日期 | 觸發條件 |\n|---|---|\n", "| 2026-12-20 | 複製 |\n"), ("| 日期 | 事件 |\n|---|---|\n", "| 2026-12-20 | 複製 |\n")):
+            self.assertIn("沒有填", self.gate(cells, head=head)[0], head)
+        self.assertEqual(len(self.gate(row(cause=""), "| - | - | - | - | - |\n", row())), 1 + 1, "a row of dashes does not turn the row above it into a header")
+
     def test_ways_to_name_the_file(self):
         self.write("tests/test_unit.py", "")
         for check in ("`tests/test_unit.py`", "[單位測試](../tests/test_unit.py)", "新增 tests/test_unit.py，核對單位", "tests/test_unit.py::test_a", "./tests/test_unit.py"):
