@@ -235,6 +235,19 @@ class TestP2RiskTriage(Gate1Case):
                      "無需核准，2026-12-20", "無人核准，2026-12-20", "毋須核准，2026-12-20", "未取得，2026-12-20", "Not required, 2026-12-20", "No approval needed, 2026-12-20"):
             self.assertFalse(self.approved(text), text)
 
+    def test_an_approval_that_is_only_mentioned_or_shown_is_not_an_approval(self):
+        spec = make_spec(self.repo, tier="value", external=EXTERNAL_SECTION)
+        base, line = spec.read_text(encoding="utf-8"), f"決策者核准：{APPROVAL}"
+
+        def found(text):
+            spec.write_text(base.replace("- 風險分級：value\n", "- 風險分級：value\n" + text), encoding="utf-8")
+            return ids(pm_gate.check_gate_a(spec, self.repo))
+        for text in (f"- 還要補上「{line}」\n", f"- 格式是 `{line}`\n", f"- 格式是 {line}\n", f"> {line}\n", f"\n```\n{line}\n```\n"):
+            self.assertEqual(found(text), {"GATE-A-P2-NO-DECISION-APPROVAL"}, text)
+            self.assertEqual(found(text + f"\n- {line}\n"), set(), text)
+        for text in (f"- {line}\n", f"- **決策者核准**：{APPROVAL}\n", f"\n| 項目 | 內容 |\n| --- | --- |\n| 決策者核准 | {APPROVAL} |\n"):
+            self.assertEqual(found(text), set(), text)
+
     def test_missing_unknown_or_multiple_tiers_rejected(self):
         for tier in ("", "medium", "feasibility / value"):
             self.assertIn("GATE-A-P2-NO-RISK-TIER", self.gate(tier=tier), tier)

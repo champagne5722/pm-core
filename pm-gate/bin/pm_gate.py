@@ -173,6 +173,9 @@ OTHER_P1_RE = re.compile(r"(?:^|[，,；;。（(])[\s>|*\-+\d.#]*(?:(?:LABELS)|[
 L_GOAL = r"目標重述|重述目標|restated goal|goal restatement|problem statement"
 L_TIER = r"風險分級|風險等級|風險層級|risk[ _-]?tier"
 L_APPROVAL = r"決策者核准|決策者核可|決策者簽核|decision[- ]maker approval|approved[- ]by"
+# A line that has the label and a value. Only one that starts with the label, and does not go on to say how to write it, approves something.
+APPROVAL_LINE_RE = re.compile(r"(?:" + L_APPROVAL + r")[^:：|\n]{0,24}[:：|]", re.I)
+OWN_APPROVAL_RE = re.compile(r"[\s|*_`\-+\d.)#、一二三四五六七八九十]*(?:\[x\][\s*_]*)?(?:" + L_APPROVAL + r")(?![^:：|\n]*[:：|]?[^\w\n]*(?:格式|寫法|範例|寫成|例如))", re.I)
 L_OVERRIDE = r"變更核心範圍|變更核心結構|覆寫核心|core[- ]scope[- ]override|schema[- ]override"
 L_IMPACT = r"現況(?:的)?衝擊|系統(?:的)?衝擊|衝擊表|system impact|impact table"
 L_EXTERNAL = r"外部基準|外部對標|外部背景|外部知識|external benchmark|external p3|outside[- ]in"
@@ -285,6 +288,7 @@ PR_NAME = "PR 說明"
 APPROVAL_HINT = "只寫核准人與日期，含有「不、未、沒、無、免」這類否定字、駁回或待定都不算核准"
 NAME_HINT = "寫人名或模型名稱與版本，不要放在括號裡，括號內的字不算名稱"
 PASS_RE = re.compile(r"通過|pass(?:ed)?|approved?", re.I)  # the whole verdict, so "不通過" or "修好後通過" is not a pass
+QUOTED_RE = re.compile(r"「[^」\n]*」|『[^』\n]*』|“[^”\n]*”|\"[^\"\n]*\"|`[^`\n]*`")
 NOTHING_RE = re.compile(r"\W*(?:無|沒有|none)\W*", re.I)  # the whole answer, so "無，但第 3 項還沒看" is not nothing
 VENDORS = {"Anthropic": r"claude|anthropic|(?<![a-z])(?:opus|sonnet|haiku)(?![a-z])", "OpenAI": r"gpt|openai|codex", "Google": r"gemini|google"}
 WRITE_PERMISSIONS = ("admin", "write")  # as GitHub reports them; maintain counts as write
@@ -906,8 +910,12 @@ def _escalation_sections(text: str, name: str, tier: str, base: Path, repo: Path
 
 
 def _approved(text: str) -> bool:
-    """True when the decision-maker approval names a person and a date, and does not say it was refused or is pending."""
-    approval = field(text, L_APPROVAL)
+    """True when the decision-maker approval names a person and a date, and does not say it was refused or is pending.
+
+    A sentence that only mentions an approval, or quotes how to write one, is not an approval.
+    """
+    unquoted = QUOTED_RE.sub(lambda m: "" if DATE_RE.search(m.group(0)) else m.group(0), _own_words(text))
+    approval = field("\n".join(line for line in unquoted.splitlines() if not APPROVAL_LINE_RE.search(line) or OWN_APPROVAL_RE.match(line)), L_APPROVAL)
     return bool(approval and DATE_RE.search(approval) and len(APPROVAL_WORDS_RE.sub("", approval)) >= 2
                 and not NOT_APPROVED_RE.search(approval) and not REFUSED_RE.search(approval))
 
@@ -1335,7 +1343,7 @@ def _verdicts(text: str) -> list[str]:
     skip = r"(?:[\s*_]|</?\w+>)*"
     label = r"(?:" + L_VERDICT + r")" + skip + r"(?:[（(][^）)]*[）)]" + skip + r")?"
     said, title = re.compile(label + r"[:：|](.*)$", re.I), re.compile(r"(?:#{1,6}\s.*?|[\W\d_]*)" + label + r"[\W_]*", re.I)
-    unquoted = (re.sub(r"「[^」]*」|『[^』]*』|“[^”]*”|\"[^\"]*\"|`[^`]*`", lambda m: "" if re.search(L_VERDICT, m.group(0), re.I) else m.group(0), line)
+    unquoted = (QUOTED_RE.sub(lambda m: "" if re.search(L_VERDICT, m.group(0), re.I) else m.group(0), line)
                 for line in text.splitlines())
     earlier = re.compile(rf"[\W\d_]*(?:上一?|前一?)[輪次版]的?(?:{L_VERDICT})(?!.*(?:{L_VERDICT}))", re.I)
     lines = [line for line in unquoted if re.search(r"\w", line) and not earlier.match(line) and (re.search(L_VERDICT, line, re.I) or not (_pr_identities(line, L_REVIEWER) or _declared(line, "|".join(rx for _, rx in REVIEW_LISTS))))]

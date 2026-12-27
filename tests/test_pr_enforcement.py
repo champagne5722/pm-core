@@ -646,6 +646,20 @@ class TestQuotesAndExamplesInTheDescription(PrCase):
             self.assertEqual(found(body), {"GATE-A-P2-NO-DECISION-APPROVAL"}, body)
             self.assertEqual(found(body + "\n" + self.APPROVAL + "\n"), set(), "the author's own line counts")
 
+    def test_an_approval_that_is_only_mentioned_in_a_line_is_no_approval(self):
+        found = lambda body: ids(self.gate("1", ["project.yaml"], body)[1]["gate_a"])
+        for line in ("需要補上「%s」", "- 格式是 `%s`", "格式是 %s", "請補 %s", "「%s」", "`%s`", "- [ ] %s", "決策者核准：要寫成「%s」", "決策者核准：格式是「王小明，2026-12-20」",
+                     "決策者核准：\n  - 照「%s」填寫", "決策者核准的格式：王小明，2026-12-20", "決策者核准：例如王小明，2026-12-20", "| 說明 | 格式是「%s」 |"):
+            line = line.replace("%s", self.APPROVAL)
+            self.assertEqual(found("調整把關設定。\n\n" + line + "\n"), {"GATE-A-P2-NO-DECISION-APPROVAL"}, line)
+            self.assertEqual(found(self.APPROVAL + "\n\n" + line + "\n"), set(), "the author's own line counts")
+
+    def test_ordinary_ways_to_write_an_approval_count(self):
+        for line in (self.APPROVAL, "- **決策者核准**：王小明，2026-12-20", "- **決策者核准：** 王小明，2026-12-20", "1. 決策者核准：王小明，2026-12-20", "- [x] " + self.APPROVAL, "三、" + self.APPROVAL,
+                     "| 決策者核准 | 王小明，2026-12-20 |", "| 項目 | 內容 |\n| --- | --- |\n| **決策者核准** | 王小明，2026-12-20 |", "## 決策者核准\n\n王小明，2026-12-20", "## P2 決策者核准\n\n王小明，2026-12-20",
+                     "- 決策者核准：\n  - 王小明，2026-12-20", "決策者核准（把關設定）：王小明，2026-12-20", "`決策者核准`：王小明，2026-12-20", "Approved by: Jason Ron, 2026-12-20", "決策者核准：王小明，2026-12-20，範圍見「把關設定」"):
+            self.assertEqual(self.gate("1", ["project.yaml"], "調整把關設定。\n\n" + line + "\n")[1]["gate_a"], [], line)
+
     def test_a_small_fix_that_is_only_quoted_or_shown_is_no_small_fix(self):
         self.config("require_pr_spec", "require_pr_review")
         self.write("docs/workflow.md", "舊\n")
