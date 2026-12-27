@@ -676,6 +676,26 @@ class TestBasisWrittenBack(PrCase):
         self.write("docs/specs/a.md", "# 舊規格\n\n[資料夾](../)\n")
         self.assertEqual(self.gate_a(["docs/specs/a.md.p3lock.json"]), [], "a folder is not a basis")
 
+    def test_a_finished_spec_moved_out_of_the_spec_folder_is_no_longer_tied_to_its_basis(self):
+        old = ["docs/specs/a.md", "docs/specs/a.md.p3lock.json"]
+
+        def move(folder):
+            (self.repo / folder).mkdir(parents=True)
+            for i, rel in enumerate(old):
+                (self.repo / rel).rename(self.repo / folder / Path(rel).name)
+                old[i] = f"{folder}/{Path(rel).name}"
+            return old[:]
+        before = old[:]
+        after = move("docs/specs-done")
+        self.assertEqual(self.gate_a(before + after), [], "the PR that moves it")
+        self.write("GLOSSARY.md", "# 術語表\n\n新事實\n")
+        self.assertEqual(self.gate_a(["GLOSSARY.md"]), [], "a later PR that changes the basis")
+        code, out = self.gate("2")
+        self.assertEqual((code, out["gate_b"]["findings"]), (0, []))
+        move("docs/specs/done")
+        self.write("docs/specs/done/a.md", SPEC.replace("../../GLOSSARY.md", "../../../GLOSSARY.md"))
+        self.assertEqual(ids(self.gate_a(["GLOSSARY.md"])), {"GATE-A-TRIANGLE-INVALIDATED"}, "a folder that spec_globs still matches does not end it")
+
     def test_the_ssot_folders_of_the_project_are_used(self):
         self.write("project.yaml", CONFIG.replace("gates:", "ssot_dirs: [docs/terms]\ngates:") + "  require_pr_spec: true\n")
         self.assertEqual(ids(self.gate_a(["docs/specs/a.md"], "")), {"GATE-A-P3-NO-INTERNAL-BASIS"})

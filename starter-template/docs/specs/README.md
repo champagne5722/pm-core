@@ -99,6 +99,8 @@ python3 pm-gate/bin/pm_gate.py --repo <本專案資料夾> --gate 1 --spec <本�
 
 之後任何 PR 改到規格連結的依據文件，檢查都會擋下，直到重新確認 P1 與 P2 並再執行一次同一個指令。沒有鎖定檔的規格會被擋下。
 
+規格做完而且不再沿用時，連同鎖定檔搬到 `docs/specs-done/`，之後依據變動就不再要求重新確認。搬移時一併修正檔案裡的相對連結，並放進下一個一般變更的 PR。
+
 ## 風險分級
 
 下列五個值選一個，意思與放行條件見 [pm-core 工作流程](https://github.com/champagne5722/pm-core/blob/main/docs/workflow.md)：
