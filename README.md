@@ -17,10 +17,10 @@ pm-gate/bin/weekly_audit.py       每週防腐化健康稽核
 pm-gate/bin/fetch_gate_logs.py    取得雲端檢查紀錄，供每週稽核使用
 pm-gate/bin/gh_account_guard.py   帳號與專案擁有者不符時，拒絕對 GitHub 寫入
 pm-gate/bin/init_project.py       建立新專案、接上既有專案、自我檢查
-pm-gate/ci/caller-workflow-template.yml    PR 檢查的流程範本
-pm-gate/ci/review-workflow-template.yml    送出審查後重跑 PR 檢查的流程範本
-pm-gate/ci/handoff-workflow-template.yml   交接白板檢查的流程範本
 starter-template/                 新專案範本
+starter-template/.github/workflows/pm-gate.yml          PR 檢查的流程範本，只有這一份
+starter-template/.github/workflows/pm-gate-review.yml   送出審查後重跑 PR 檢查的流程範本，只有這一份
+starter-template/.github/workflows/pm-handoff-gate.yml  交接白板檢查的流程範本，只有這一份
 bin/gh_safe.sh                    帳號防護的包裝指令
 bin/git_pre_push_guard.sh         直接 git push 前的帳號防護，供 pre-push 掛鉤呼叫
 tests/                            python3 -m unittest discover -s tests
@@ -623,9 +623,9 @@ v4.2 之後的一般升級，把 PR 檢查與交接白板流程檔的 `ref` 換�
 | 要改的地方 | 怎麼改 | 沒改的結果 |
 | --- | --- | --- |
 | `AGENTS.md` | 加上標題「每個變更要交什麼」，內容照 `starter-template/AGENTS.md`：連到規則正本，並列出各類產出在專案裡的位置。已有舊版段落時，把整段換掉 | 自我檢查的「入口檔」不通過 |
-| PR 檢查流程檔 `.github/workflows/pm-gate.yml` 的全部內容 | 用 `pm-gate/ci/caller-workflow-template.yml` 整份取代，不能只換 `ref` | 使用舊參數 `--pr-comments` 的流程檔會直接失敗，因為這個參數已刪除。由審查事件觸發的舊流程檔會產生第二個同名檢查，審查通過後合併仍被鎖住。更早的流程檔沒有傳入 PR 說明，不會執行閘門 1 與 3 的強制檢查，也不會顯示錯誤 |
-| 審查後重跑流程檔 `.github/workflows/pm-gate-review.yml` | 新增，內容用 `pm-gate/ci/review-workflow-template.yml` | 審查通過後檢查不會重跑，合併一直被鎖住 |
-| 交接白板流程檔 `.github/workflows/pm-handoff-gate.yml` 的全部內容 | 用 `pm-gate/ci/handoff-workflow-template.yml` 整份取代。專案改過 `BOARD_TIMEZONE` 時，取代後再改回來 | 留言時間只有日期，分鐘比對不會作用，也不會顯示錯誤 |
+| PR 檢查流程檔 `.github/workflows/pm-gate.yml` 的全部內容 | 用 `starter-template/.github/workflows/pm-gate.yml` 整份取代，不能只換 `ref` | 使用舊參數 `--pr-comments` 的流程檔會直接失敗，因為這個參數已刪除。由審查事件觸發的舊流程檔會產生第二個同名檢查，審查通過後合併仍被鎖住。更早的流程檔沒有傳入 PR 說明，不會執行閘門 1 與 3 的強制檢查，也不會顯示錯誤 |
+| 審查後重跑流程檔 `.github/workflows/pm-gate-review.yml` | 新增，內容用 `starter-template/.github/workflows/pm-gate-review.yml` | 審查通過後檢查不會重跑，合併一直被鎖住 |
+| 交接白板流程檔 `.github/workflows/pm-handoff-gate.yml` 的全部內容 | 用 `starter-template/.github/workflows/pm-handoff-gate.yml` 整份取代。專案改過 `BOARD_TIMEZONE` 時，取代後再改回來 | 留言時間只有日期，分鐘比對不會作用，也不會顯示錯誤 |
 | `.github/ISSUE_TEMPLATE/` 內的議題範本 | 把狀態行的 `YYYY-MM-DD` 改成 `YYYY-MM-DD HH:MM` | 新議題的白板只有日期，同一天有新留言時會被擋，要補上時間 |
 | `project.yaml` 的 `gates` | 設定 `spec_globs`、`delivery_globs`、`pm_report_globs`，並把 `require_pr_spec` 與 `require_pr_review` 設為 `true` | 閘門 1 與 3 沒有檢查對象，自我檢查的「設定檔」不通過 |
 | 錯誤紀錄檔 | 建立 `docs/error-log.md`，格式照 `starter-template/docs/error-log.md`，之後的出錯記在這裡。放在別處時設定 `gates.error_log`。欄位不同的舊紀錄檔不要用 `gates.error_log` 指過去，否則每一列都會被擋 | 閘門 4 沒有檢查對象，自我檢查的「設定檔」不通過 |

@@ -859,13 +859,11 @@ class TestBasisWrittenBack(PrCase):
 
 
 class TestWorkflowTemplates(unittest.TestCase):
-    CALLER = ROOT / "pm-gate/ci/caller-workflow-template.yml"
-    HANDOFF = ROOT / "pm-gate/ci/handoff-workflow-template.yml"
-    RERUN = ROOT / "pm-gate/ci/review-workflow-template.yml"
     STARTER = ROOT / "starter-template/.github/workflows"
+    CALLER, HANDOFF, RERUN = STARTER / "pm-gate.yml", STARTER / "pm-handoff-gate.yml", STARTER / "pm-gate-review.yml"
 
     def test_all_workflows_are_pinned_and_need_no_secret(self):
-        for p in (self.CALLER, self.HANDOFF, self.RERUN, *sorted(self.STARTER.glob("*.yml"))):
+        for p in (self.CALLER, self.HANDOFF, self.RERUN):
             text = p.read_text(encoding="utf-8")
             if "pm-core" in text:
                 self.assertEqual(pm_gate.check_ci_workflow_safety(text), [], p.name)
@@ -876,21 +874,23 @@ class TestWorkflowTemplates(unittest.TestCase):
             for ref in re.findall(r"uses:\s*\S+@(\S+)", text):
                 self.assertRegex(ref, r"^[0-9a-f]{40}$")
 
-    def test_starter_workflows_match_the_templates(self):
-        self.assertEqual((self.STARTER / "pm-gate.yml").read_bytes(), self.CALLER.read_bytes())
-        self.assertEqual((self.STARTER / "pm-handoff-gate.yml").read_bytes(), self.HANDOFF.read_bytes())
-        self.assertEqual((self.STARTER / "pm-gate-review.yml").read_bytes(), self.RERUN.read_bytes())
+    def test_there_is_one_copy_of_each_workflow_and_the_documents_point_to_it(self):
+        copies = [p.relative_to(ROOT).as_posix() for p in ROOT.rglob("*.yml") if ".git" not in p.relative_to(ROOT).parts and "jobs:" in p.read_text(encoding="utf-8")]
+        self.assertEqual(sorted(copies), sorted(p.relative_to(ROOT).as_posix() for p in (self.CALLER, self.HANDOFF, self.RERUN)))
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        for path in copies:
+            self.assertIn(path, readme)
+        for rel in ("README.md", "docs/workflow.md", "pm-gate/bin/init_project.py"):
+            self.assertNotIn("pm-gate/ci", (ROOT / rel).read_text(encoding="utf-8"), rel)
 
     def test_pr_workflow_checks_out_the_pr_head_first(self):
-        for p in (self.CALLER, self.STARTER / "pm-gate.yml"):
-            first = re.split(r"(?m)^      - ", p.read_text(encoding="utf-8"))[1]
-            self.assertTrue(first.startswith("uses: actions/checkout@"), p.name)
-            self.assertIn("ref: ${{ github.event.pull_request.head.sha }}", first)
-            self.assertIn("fetch-depth: 0", first)
+        first = re.split(r"(?m)^      - ", self.CALLER.read_text(encoding="utf-8"))[1]
+        self.assertTrue(first.startswith("uses: actions/checkout@"))
+        self.assertIn("ref: ${{ github.event.pull_request.head.sha }}", first)
+        self.assertIn("fetch-depth: 0", first)
 
     def test_event_log_is_kept_without_deciding_the_result(self):
-        for p, kind in ((self.CALLER, "gate"), (self.STARTER / "pm-gate.yml", "gate"),
-                        (self.HANDOFF, "handoff"), (self.STARTER / "pm-handoff-gate.yml", "handoff")):
+        for p, kind in ((self.CALLER, "gate"), (self.HANDOFF, "handoff")):
             text = p.read_text(encoding="utf-8")
             self.assertIn(f"--log-jsonl /tmp/pm-{kind}-events.jsonl", text)
             steps = re.split(r"(?m)^      - ", text)

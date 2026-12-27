@@ -14,7 +14,7 @@ from helpers import BIN, CLOSING, EXTERNAL_SECTION, NEW_FLOW_SECTION, REAL_HOME,
 import pm_gate
 import weekly_audit
 
-TEMPLATE = ROOT / "pm-gate" / "ci" / "caller-workflow-template.yml"
+TEMPLATE = ROOT / "starter-template/.github/workflows/pm-gate.yml"
 GOOD_DELIVERY = (
     "# 交付報告\n\n"
     "## 證據對照\n\n| 完成聲明 | 證據 | 缺口 |\n| --- | --- | --- |\n| 步驟減為 3 步 | 測試紀錄第 12 筆 | 無 |\n" + CLOSING
@@ -423,8 +423,8 @@ class TestCiWorkflowSafety(CliCase):
 
 
 class TestZeroLockInAndZeroLeak(unittest.TestCase):
-    SOURCES = ["pm-gate/bin/pm_gate.py", "pm-gate/bin/weekly_audit.py", "docs/workflow.md", "pm-gate/ci/caller-workflow-template.yml",
-               "pm-gate/ci/handoff-workflow-template.yml", "pm-gate/ci/review-workflow-template.yml", "pm-gate/bin/init_project.py"]
+    SOURCES = ["pm-gate/bin/pm_gate.py", "pm-gate/bin/weekly_audit.py", "docs/workflow.md", "starter-template/.github/workflows/pm-gate.yml",
+               "starter-template/.github/workflows/pm-handoff-gate.yml", "starter-template/.github/workflows/pm-gate-review.yml", "pm-gate/bin/init_project.py"]
 
     def test_no_framework_or_pack_names_in_gates_docs_or_template(self):
         for rel in self.SOURCES:

@@ -170,7 +170,7 @@ def _check_workflow(target: Path, rel: str) -> tuple[str, str]:
     active = re.sub(r"(?m)(?:^|\s)#.*$", "", text)
     missing = [need for need in WORKFLOW_NEEDS[rel] if need not in active]
     outdated = [old for old in WORKFLOW_OUTDATED.get(rel, ()) if old in active]
-    replace = "用 pm-gate/ci/ 的範本整份取代"
+    replace = "用 starter-template/.github/workflows/ 的同名檔案整份取代"
     if rel == REVIEW_WORKFLOW:  # it uses nothing from pm-core, so there is no version to compare
         return (f"{rel} 的內容不完整，缺少 {'、'.join(missing)}，審查通過後不會自動重跑檢查", replace) if missing else ("", "")
     blocks = [b for b in re.split(r"(?m)^(?=\s*-\s+)", text) if re.search(r"(?m)^\s*repository:\s*['\"]?champagne5722/pm-core\b", b)]

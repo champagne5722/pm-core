@@ -14,8 +14,8 @@ from workflow_runner import Job, starts
 
 import weekly_audit
 
-CI = ROOT / "pm-gate/ci"
-GATE, RERUN, HANDOFF = CI / "caller-workflow-template.yml", CI / "review-workflow-template.yml", CI / "handoff-workflow-template.yml"
+CI = ROOT / "starter-template/.github/workflows"
+GATE, RERUN, HANDOFF = CI / "pm-gate.yml", CI / "pm-gate-review.yml", CI / "pm-handoff-gate.yml"
 BODY = ("- 規格：docs/specs/checkout.md\n- 建置者：model-alpha-1\n\n## 證據對照\n\n| 完成聲明 | 證據 |\n| --- | --- |\n| 步驟減為 3 步 | 測試紀錄第 12 筆 |\n\n"
         "- 缺口：無\n" + CLOSING)
 BOT = "github-actions[bot]"

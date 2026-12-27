@@ -105,7 +105,7 @@ class TestInitProject(InitCase):
         spec = re.sub(r"(### 換賽道替代方案\n(?:<!--.*-->\n)?)- *\n", r"\1- 改成每月自動出貨的訂閱制\n", spec)
         delivery = self.fill(self.template("deliveries"), {
             "看不懂次數": "0", "親自抓漏次數": "0", "介入回合數": "1", "沒講清楚的卡點數": "0", "設計條目對回目標句的比例": "3/3",
-            "商業回推鏈": "營收來自回訪客戶，所以先減步驟"}, ["| 步驟減為 3 步 | 測試紀錄第 12 筆 | 無 |\n"])
+            "商業回推鏈": "營收來自回訪客戶，所以先減步驟", "缺口": "匯出功能尚未驗證"}, ["| 步驟減為 3 步 | 測試紀錄第 12 筆 |\n"])
         self.assertEqual(self.gates(spec, delivery), (set(), set()))
         self.assertEqual(self.gates(spec.replace("風險分級：value", "風險分級：usability-new-flow"))[0], set())
         for part in ("### 只有新動線才要填", "### 系統現況衝擊表"):
@@ -116,6 +116,16 @@ class TestInitProject(InitCase):
         low = spec.split("## 高風險", 1)[0]
         self.assertEqual(self.gates(low)[0], {"GATE-A-P3-PREMORTEM-INCOMPLETE", "GATE-A-P3-EXTERNAL-INCOMPLETE"})
         self.assertEqual(self.gates(re.sub("- 決策者核准：.*\n", "- 決策者核准：\n", low).replace("風險分級：value", "風險分級：feasibility"))[0], set())
+
+    def test_the_delivery_template_asks_for_the_same_evidence_and_gaps_as_the_pr_template(self):
+        self.init()
+        delivery, pr = self.template("deliveries"), (self.target / ".github/PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")
+        for part in ("| 完成聲明 | 證據 |\n| --- | --- |\n|  |  |\n", "## 缺口聲明\n", "- 缺口：\n"):
+            self.assertIn(part, pr)
+            self.assertIn(part, delivery)
+        done = delivery.replace("|  |  |\n", "| 登入頁可正常開啟 | 測試紀錄第 3 筆 |\n")
+        self.assertEqual(self.gates(delivery=done)[1], {"GATE-C-NO-GAP-STATEMENT", "GATE-C-CLOSING-INCOMPLETE"}, "the gap has its own line")
+        self.assertIn("GATE-C-NO-EVIDENCE", self.gates(delivery=done.replace("## 缺口聲明", "| 匯出功能未測 |  |\n\n## 缺口聲明").replace("筆 |\n\n|", "筆 |\n|"))[1])
 
     def test_markdown_reports_are_checked_too(self):
         self.init()
