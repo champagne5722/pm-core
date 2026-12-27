@@ -2,6 +2,7 @@
 import datetime as dt
 import json
 import re
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -29,25 +30,25 @@ def run_audit(rows, window_days=28):
 SAMPLE = [
     # Useful check: 3 catches, 1 later judged a false positive.
     rec(40, check_id="GATE-A-NO-METRIC", result="pass"),
-    rec(20, check_id="GATE-A-NO-METRIC", result="catch"),
-    rec(12, check_id="GATE-A-NO-METRIC", result="catch"),
-    rec(5, check_id="GATE-A-NO-METRIC", result="catch"),
-    rec(4, check_id="GATE-A-NO-METRIC", result="false_positive"),
+    rec(20, check_id="GATE-A-NO-METRIC", result="catch", change="refs/pull/1/merge"),
+    rec(12, check_id="GATE-A-NO-METRIC", result="catch", change="refs/pull/2/merge"),
+    rec(5, check_id="GATE-A-NO-METRIC", result="catch", change="refs/pull/3/merge"),
+    rec(4, check_id="GATE-A-NO-METRIC", result="false_positive", change="refs/pull/4/merge"),
     # Dead check: observed for the whole window, never caught anything.
     rec(35, check_id="GATE-B-SCRATCH-TRACKED", result="pass"),
     rec(10, check_id="GATE-B-SCRATCH-TRACKED", result="pass"),
     # Noisy check: more false positives than real catches.
-    rec(9, check_id="GATE-C-NO-DIAGRAM", result="catch"),
-    rec(8, check_id="GATE-C-NO-DIAGRAM", result="catch"),
-    rec(8, check_id="GATE-C-NO-DIAGRAM", result="catch"),
-    rec(7, check_id="GATE-C-NO-DIAGRAM", result="false_positive"),
-    rec(7, check_id="GATE-C-NO-DIAGRAM", result="false_positive"),
+    rec(9, check_id="GATE-C-NO-DIAGRAM", result="catch", change="refs/pull/5/merge"),
+    rec(8, check_id="GATE-C-NO-DIAGRAM", result="catch", change="refs/pull/6/merge"),
+    rec(8, check_id="GATE-C-NO-DIAGRAM", result="catch", change="refs/pull/7/merge"),
+    rec(7, check_id="GATE-C-NO-DIAGRAM", result="false_positive", change="refs/pull/8/merge"),
+    rec(7, check_id="GATE-C-NO-DIAGRAM", result="false_positive", change="refs/pull/9/merge"),
     # New check: only 3 days of history, zero catches so far.
     rec(3, check_id="GATE-A-P3-NO-EXTERNAL", result="pass"),
     # Other categories.
-    rec(6, check_id="GATE-A-P2-NO-RISK-TIER", result="catch"),
-    rec(6, check_id="GATE-A-TRIANGLE-INVALIDATED", result="catch"),
-    rec(6, check_id="GATE-A-P3-EXTERNAL-INCOMPLETE", result="catch"),
+    rec(6, check_id="GATE-A-P2-NO-RISK-TIER", result="catch", change="refs/pull/10/merge"),
+    rec(6, check_id="GATE-A-TRIANGLE-INVALIDATED", result="catch", change="refs/pull/11/merge"),
+    rec(6, check_id="GATE-A-P3-EXTERNAL-INCOMPLETE", result="catch", change="refs/pull/12/merge"),
     # Decision-maker interruptions.
     rec(11, event="spec", spec="a.md", risk_tier="value", escalated=True),
     rec(10, event="spec", spec="a.md", risk_tier="value", escalated=True),  # rerun of the same spec
@@ -58,7 +59,7 @@ SAMPLE = [
     rec(3, escalated=True, risk_tier="usability-routine"),
     rec(3, escalated=True),
     # Outside the window: must not count.
-    rec(60, check_id="GATE-A-P1-NO-BOUNDARY", result="catch"),
+    rec(60, check_id="GATE-A-P1-NO-BOUNDARY", result="catch", change="refs/pull/13/merge"),
     rec(60, escalated=True, risk_tier="value"),
 ]
 
@@ -228,9 +229,32 @@ class TestCatchesPerPullRequest(unittest.TestCase):
         self.assertEqual((check["catches"], rep["failure_distribution"]["report"], rep["failure_distribution"]["P1"]), (2, 2, 1))
         _, check = self.row(*({**same[0], "repo": r} for r in ("a/x", "a/y")))
         self.assertEqual(check["catches"], 2, "the same number in two repos")
-        _, check = self.row(*(rec(1, check_id=self.ID, result="catch") for _ in range(2)))
-        self.assertEqual(check["catches"], 2, "records without a PR cannot be told apart")
 
+    def test_records_without_a_pr_are_listed_apart_and_never_counted(self):
+        old = [rec(d, check_id=self.ID, result="catch", items={"建置者": "catch", "審查結論": "pass"}) for d in (3, 2, 1)]
+        rep, check = self.row(*old, rec(1, check_id=self.ID, result="catch", change="refs/pull/1/merge", items={"建置者": "catch", "審查結論": "pass"}),
+                              rec(1, check_id="HANDOFF-STALE", result="catch"), rec(1, check_id="HANDOFF-STALE", result="catch"),
+                              rec(1, check_id=self.ID, result="false_positive"))
+        self.assertEqual((check["catches"], check["false_positives"], rep["failure_distribution"]["report"], rep["failure_distribution"]["other"]), (1, 0, 1, 0))
+        self.assertEqual({i["item"]: i["catches"] for i in check["items"]}, {"建置者": 1, "審查結論": 0})
+        text = wa.render_md(rep)
+        self.assertIn("無法歸到合併請求的舊紀錄 3 筆，不計入攔截", text)
+        self.assertIn("交接白板的攔截 2 筆", text)
+        self.assertIn("沒有寫 PR 編號的誤判 1 筆，不計入誤判", text)
+        self.assertNotIn("無法歸到合併請求", wa.render_md(run_audit([rec(1, check_id=self.ID, result="catch", change="refs/pull/1/merge")])))
+
+    def test_a_check_with_uncounted_catches_is_not_proposed_for_removal(self):
+        for cid in (self.ID, "HANDOFF-STALE"):
+            rep = run_audit([rec(30, check_id=cid, result="pass"), rec(2, check_id=cid, result="catch")])
+            self.assertEqual(rep["pruning_candidates"], [], f"{cid} did catch something")
+        rows = [rec(3, check_id=self.ID, result=r, change=f"refs/pull/{n}/merge") for n in (1, 2) for r in ("catch", "false_positive")]
+        self.assertEqual(len(run_audit(rows)["pruning_candidates"]), 1)
+        old = [rec(3, check_id=self.ID, result="catch") for _ in range(2)]
+        self.assertEqual(run_audit(rows + old)["pruning_candidates"], [], "the uncounted ones may be real")
+
+    def test_one_false_block_noted_twice_counts_once(self):
+        _, check = self.row(*(rec(d, check_id=self.ID, result=r, change="refs/pull/1/merge") for d in (3, 2) for r in ("catch", "false_positive")))
+        self.assertEqual((check["catches"], check["false_positives"]), (1, 1))
 
     def test_two_specs_in_one_pr_are_two_interruptions_and_one_catch(self):
         one = dict(check_id="GATE-A-NO-METRIC", result="catch", project="p", change="refs/pull/1/merge", escalated=True, risk_tier="value")
@@ -263,6 +287,17 @@ class TestItemsOfASharedId(unittest.TestCase):
         rep = run_audit([self.rec(5, 1, 不做範圍="catch", 止損線="pass"), self.rec(4, 1, 不做範圍="catch", 止損線="catch")])
         self.assertEqual((rep["checks"][0]["catches"], [i["catches"] for i in rep["checks"][0]["items"]]), (1, [1, 1]))
 
+    def test_items_add_up_to_the_total_or_the_page_says_why(self):
+        unnamed = rec(6, check_id=self.ID, result="catch", project="p", change="refs/pull/9/merge")
+        rep = run_audit([self.rec(5, 1, 不做範圍="catch", 止損線="pass"), self.rec(4, 2, 不做範圍="pass", 止損線="catch"), unnamed])
+        text = wa.render_md(rep)
+        self.assertIn(f"| {self.ID} | 3 |", text)
+        self.assertIn("| 其中：沒有記下是哪一種 | 1 |", text)
+        self.assertNotIn("子項加總比總數多", text)
+        text = wa.render_md(run_audit([self.rec(5, 1, 不做範圍="catch", 止損線="catch"), self.rec(4, 2, 不做範圍="catch", 止損線="pass")]))
+        self.assertNotIn("沒有記下是哪一種", text)
+        self.assertIn(f"子項加總比總數多：{self.ID} 多 1 次。同一個 PR 被幾種檢查攔下時，每一種各算一次。", text)
+
     def test_an_id_that_never_caught_anything_is_proposed_once(self):
         rep = run_audit([self.rec(d, 1, 不做範圍="pass", 止損線="pass") for d in (30, 2)] + [rec(2, check_id="GATE-A-NO-METRIC", result="catch", items="壞掉的值")])
         self.assertEqual([(p["check_id"], p.get("item")) for p in rep["pruning_candidates"]], [(self.ID, None)])
@@ -278,6 +313,50 @@ class TestProposals(unittest.TestCase):
             text = run_cli("weekly_audit.py", "--input", path, "--now", NOW.isoformat()).stdout
         self.assertEqual([l for l in text.splitlines() if "建議檢討移除或合併" in l],
                          ["| GATE-B-SCRATCH-TRACKED | 整個 28 天區間真攔截 0 次 | 建議檢討移除或合併 |"])
+
+    def test_test_data_with_more_false_blocks_than_real_ones_gives_a_proposal(self):
+        row = lambda n, result, cid="GATE-C-NO-DIAGRAM": rec(5, repo="acme-org/shop", check_id=cid, result=result, change=f"refs/pull/{n}/merge")
+        rows = [row(n, "catch") for n in (1, 1, 2, 3)] + [row(n, "false_positive") for n in (1, 2)]
+        rows += [row(n, "catch", "GATE-A-NO-METRIC") for n in (1, 2)] + [row(1, "false_positive", "GATE-A-NO-METRIC")]  # as many false as real: stays
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "log.jsonl"
+            path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+            text = run_cli("weekly_audit.py", "--input", path, "--now", NOW.isoformat()).stdout
+        self.assertEqual([l for l in text.splitlines() if "建議檢討移除或合併" in l],
+                         ["| GATE-C-NO-DIAGRAM | 誤判 2 次多於真攔截 1 次 | 建議檢討移除或合併 |"])
+
+    def test_the_command_in_the_readme_records_a_false_block(self):
+        command = next(l for l in (ROOT / "README.md").read_text(encoding="utf-8").splitlines() if l.startswith("echo '") and "false_positive" in l)
+        with tempfile.TemporaryDirectory() as td:
+            subprocess.run(["sh", "-c", command], cwd=td, check=True)
+            rep = json.loads(run_cli("weekly_audit.py", "--input", Path(td) / "manual.jsonl", "--now", NOW.isoformat(), "--json").stdout)
+        self.assertEqual([(c["check_id"], c["false_positives"]) for c in rep["checks"]], [("GATE-C-NO-DIAGRAM", 1)])
+
+
+class TestApprovalsInThePrText(unittest.TestCase):
+    """An approval in the PR text may be the one that a change to the gate settings always needs."""
+
+    def bill(self, tier="feasibility", spec="refs/pull/7/merge", **extra):
+        rep = run_audit([rec(d, event="spec", spec=spec, risk_tier=tier, escalated=True, change="refs/pull/7/merge", **extra) for d in (2, 1)])
+        return rep["attention_bill"], wa.render_md(rep)
+
+    def test_a_required_approval_is_not_an_over_escalation(self):
+        bill, text = self.bill(settings_changed=True)
+        self.assertEqual((bill["total"], bill["low_risk_over_escalations"], bill["unknown"]), (0, {}, 0))
+        self.assertNotIn("低風險過度升級", text)
+        self.assertIn("改到把關設定時規則要求的核准不算在內", text)
+
+    def test_an_approval_nobody_required_still_is(self):
+        self.assertEqual(self.bill(settings_changed=False)[0]["low_risk_over_escalations"], {"feasibility": 1})
+        self.assertEqual(self.bill(spec="docs/specs/a.md")[0]["low_risk_over_escalations"], {"feasibility": 1}, "a spec file holds its own approval")
+
+    def test_a_high_risk_spec_needs_its_own_approval(self):
+        self.assertEqual(self.bill("value", settings_changed=True)[0]["total"], 1)
+
+    def test_unknown_is_said_and_not_counted(self):
+        bill, text = self.bill()
+        self.assertEqual((bill["total"], bill["unknown"]), (0, 1))
+        self.assertIn("另有 1 份", text)
 
 
 class TestCli(unittest.TestCase):

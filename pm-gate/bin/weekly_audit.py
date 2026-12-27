@@ -6,7 +6,8 @@ checks earn their keep. One JSON object per line:
 
   ts           ISO 8601 time (required)
   result       catch | waiting | pass | false_positive; waiting = a new PR or a new push that nobody has reviewed yet, not a catch
-  change       the PR the record belongs to; a check that catches the same PR again is one catch
+  change       the PR the record belongs to; a check that catches the same PR again is one catch. A catch or a false
+               positive without it cannot be told apart from a rerun, so it is listed apart and not counted
   check_id     id of the automated check
   items        which of the checks that share one id it was about, as {"止損線": "catch", "不做範圍": "pass"}; same values as result
   category     P1 | P2 | P3-internal | P3-external | report | other (derived from check_id when absent)
@@ -36,12 +37,13 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from fetch_gate_logs import DEFAULT_DAYS, FetchError, fetch
-from pm_gate import vendors_of
+from fetch_gate_logs import DEFAULT_DAYS, PAGE_SIZE, ArtifactExpired, FetchError, fetch, gh_api
+from pm_gate import GATE_SETTINGS, vendors_of
 
 CATEGORIES = ("P1", "P2", "P3-internal", "P3-external", "report", "other")
 LOW_RISK_TIERS = ("feasibility", "usability-routine")
-RISK_TIERS = LOW_RISK_TIERS + ("usability-new-flow", "value", "viability-irreversible")
+HIGH_RISK_TIERS = ("usability-new-flow", "value", "viability-irreversible")
+RISK_TIERS = LOW_RISK_TIERS + HIGH_RISK_TIERS
 UNTIERED = "未分級"
 SPARE_DAYS = 7  # a check is only judged when it already ran before the window, so read a little further back
 PRUNE_ADVICE = "建議檢討移除或合併"
@@ -107,6 +109,27 @@ def load_records(text: str) -> tuple[list[dict], int]:
     return records, skipped
 
 
+def _approval_in_pr_text(rec: dict) -> str:
+    """Number of the PR when its text is a spec with an approval that its own risk tier does not need. Empty otherwise."""
+    pr = re.match(r"refs/pull/(\d+)/", str(rec.get("spec") or ""))
+    return pr.group(1) if pr and rec.get("escalated") is True and rec.get("risk_tier") not in HIGH_RISK_TIERS else ""
+
+
+def settings_changed(repo: str, number: str) -> bool | None:
+    """Did this PR change the gate settings, which always needs an approval in the PR text? None when GitHub does not say."""
+    page = 1
+    while True:
+        try:
+            rows = json.loads(gh_api(f"repos/{repo}/pulls/{number}/files?per_page={PAGE_SIZE}&page={page}"))
+            if any(f.get(key) in GATE_SETTINGS for f in rows for key in ("filename", "previous_filename")):
+                return True
+        except (FetchError, ArtifactExpired, ValueError, AttributeError, TypeError):
+            return None
+        if len(rows) < PAGE_SIZE:
+            return False
+        page += 1
+
+
 def _items(rec: dict) -> dict[str, str]:
     return rec["items"] if isinstance(rec.get("items"), dict) else {}
 
@@ -114,14 +137,17 @@ def _items(rec: dict) -> dict[str, str]:
 def _roi(c: Counter, full_window: bool) -> dict[str, Any]:
     real = max(c["catch"] - c["false_positive"], 0)
     return {"catches": c["catch"], "false_positives": c["false_positive"], "real_catches": real, "net_value": real - c["false_positive"],
-            "passes": c["pass"], "waiting": c["waiting"], "observed_full_window": full_window}
+            "passes": c["pass"], "waiting": c["waiting"], "uncounted_catches": c["catch without a PR"], "observed_full_window": full_window}
 
 
 def _prune_reason(row: dict[str, Any], window_days: int) -> str:
-    """Why a check, or one item of a shared id, no longer earns its keep. Empty when it does or is too new to judge."""
-    if row["false_positives"] > row["real_catches"]:
+    """Why a check, or one item of a shared id, no longer earns its keep. Empty when it does or is too new to judge.
+
+    Catches without a PR are not counted, but they may be real, so they speak for the check.
+    """
+    if row["false_positives"] > row["real_catches"] + row["uncounted_catches"]:
         return f"誤判 {row['false_positives']} 次多於真攔截 {row['real_catches']} 次"
-    if row["real_catches"] == 0 and row["observed_full_window"]:
+    if row["real_catches"] + row["uncounted_catches"] == 0 and row["observed_full_window"]:
         return f"整個 {window_days} 天區間真攔截 0 次" + (f"，另有 {row['waiting']} 次是正常等待審查" if row["waiting"] else "")
     return ""
 
@@ -140,23 +166,33 @@ def audit(records: list[dict], now: dt.datetime, window_days: int = 28, skipped:
     per_check: dict[str, dict[str, Counter]] = {}  # check id -> item -> results; the item is empty for the id as a whole
     attention = Counter({t: 0 for t in RISK_TIERS + (UNTIERED,)})
     billed_specs: set = set()
-    caught: set = set()
+    unknown_specs: set = set()
+    counted: set = set()  # (check id, item, outcome, PR)
+    without_pr: Counter = Counter()
     for r in window:
         result = str(r.get("result") or "").lower()
         cid = r.get("check_id")
-        weight = r.get("count") if type(r.get("count")) is int and r["count"] > 0 else 1
+        pr = (r.get("repo"), r.get("project"), r["change"]) if r.get("change") else None
         repeated = False  # the same mistake, seen again on the next push
         for item, outcome in [*_items(r).items(), ("", result)]:
-            key = (r.get("repo"), r.get("project"), r.get("change"), cid, item)
-            repeated = outcome == "catch" and bool(r.get("change")) and key in caught
-            if outcome == "catch":
-                caught.add(key)
+            once_per_pr = outcome in ("catch", "false_positive")
+            key = (cid, item, outcome, pr)
+            repeated = once_per_pr and bool(pr) and key in counted
+            if once_per_pr and pr:
+                counted.add(key)
             if cid and outcome in ("catch", "waiting", "pass", "false_positive") and not repeated:
-                per_check.setdefault(cid, {}).setdefault(item, Counter())[outcome] += weight
-        if result == "catch" and not repeated:
-            distribution[category_of(r)] += weight
+                per_check.setdefault(cid, {}).setdefault(item, Counter())[outcome if pr or not once_per_pr else f"{outcome} without a PR"] += 1
+        if result == "catch" and pr and not repeated:
+            distribution[category_of(r)] += 1
+        elif result == "catch" and not pr:
+            without_pr["whiteboard_catches" if str(cid).startswith("HANDOFF-") else "catches"] += 1
+        elif result == "false_positive" and not pr:
+            without_pr["false_positives"] += 1
         spec_key = (r.get("repo"), r.get("project"), r["spec"]) if r.get("spec") else None
-        if r.get("escalated") is True and (spec_key not in billed_specs if spec_key else not repeated):
+        if _approval_in_pr_text(r) and r.get("settings_changed") is not False:
+            if r.get("settings_changed") is None:
+                unknown_specs.add(spec_key)
+        elif r.get("escalated") is True and (spec_key not in billed_specs if spec_key else not repeated):
             if spec_key:
                 billed_specs.add(spec_key)  # repeated gate runs on one spec are one interruption; two specs in one PR are two
             tier = r.get("risk_tier")
@@ -168,7 +204,11 @@ def audit(records: list[dict], now: dt.datetime, window_days: int = 28, skipped:
         roi = {item: _roi(c, first_seen[cid, item] <= start) for item, c in per_check[cid].items()}
         whole = roi.pop("", None) or _roi(Counter(), False)
         items = [{"item": item, **row} for item, row in sorted(roi.items())]
-        checks.append({"check_id": cid, **whole, "items": items})
+        unnamed = Counter()  # a PR of which no record says which item it was about
+        for outcome in ("catch", "false_positive") if items else ():
+            prs, named = ({k[3] for k in counted if k[0] == cid and k[2] == outcome and bool(k[1]) is of_item} for of_item in (False, True))
+            unnamed[outcome] = len(prs - named)
+        checks.append({"check_id": cid, **whole, "items": items, "unnamed": _roi(unnamed, False)})
         reason = _prune_reason(whole, window_days)
         if reason:
             pruning.append({"check_id": cid, "reason": reason, "advice": PRUNE_ADVICE})
@@ -194,7 +234,8 @@ def audit(records: list[dict], now: dt.datetime, window_days: int = 28, skipped:
         "failure_distribution": dict(distribution),
         "checks": checks,
         "check_total": len(checks),
-        "attention_bill": {"total": sum(attention.values()), "by_tier": dict(attention), "low_risk_over_escalations": low_over},
+        "without_pr": {k: without_pr[k] for k in ("catches", "whiteboard_catches", "false_positives")},
+        "attention_bill": {"total": sum(attention.values()), "unknown": len(unknown_specs), "by_tier": dict(attention), "low_risk_over_escalations": low_over},
         "model_split": [{"builder": b, "reviewer": rv, "other_vendor": other_vendor(b, rv), "count": n} for (b, rv), n in sorted(split.items())],
         "weekly_numbers": {"deliveries": len(this_week), "small_fixes": len(recent) - len(this_week), "totals": {k: sum(v) for k, v in numbers.items()},
                            "unfilled": {k: len(this_week) - len(v) for k, v in numbers.items()}},
@@ -215,6 +256,26 @@ def _repo_lines(repos: list[dict[str, Any]]) -> list[str]:
 
 def _cell(text: str) -> str:
     return re.sub(r"[|<>`\[\]@]", " ", text).strip()[:80] or "未填"
+
+
+def _count_notes(rep: dict[str, Any]) -> list[str]:
+    """What the table of checks leaves out, and why its items may not add up to the total."""
+    old = rep["without_pr"]
+    more = [(c["check_id"], n) for c in rep["checks"]
+            if c["items"] and (n := sum(i["catches"] for i in c["items"]) + c["unnamed"]["catches"] - c["catches"]) > 0]
+    return [line for show, line in (
+        (old["catches"], f"無法歸到合併請求的舊紀錄 {old['catches']} 筆，不計入攔截。這些紀錄沒有 PR 編號，來自舊版檢查程式或本機執行。"),
+        (old["whiteboard_catches"], f"交接白板的攔截 {old['whiteboard_catches']} 筆，也不計入攔截。白板檢查的是議題，紀錄沒有議題編號，分不出是不是同一次。"),
+        (old["false_positives"], f"沒有寫 PR 編號的誤判 {old['false_positives']} 筆，不計入誤判。補上 `change` 才會計入。"),
+        (more, f"子項加總比總數多：{'、'.join(f'{cid} 多 {n} 次' for cid, n in more)}。同一個 PR 被幾種檢查攔下時，每一種各算一次。"),
+    ) if show for line in ("", line)]
+
+
+def _check_rows(c: dict[str, Any]) -> list[list[Any]]:
+    named = [(c["check_id"], c), *((f"其中：{_cell(i['item'])}", i) for i in c["items"] if c["catches"] or c["false_positives"])]
+    if c["unnamed"]["catches"] or c["unnamed"]["false_positives"]:
+        named.append(("其中：沒有記下是哪一種", {**c["unnamed"], "passes": "無紀錄"}))
+    return [[name, r["catches"], r["false_positives"], r["real_catches"], r["net_value"], r["passes"]] for name, r in named]
 
 
 def render_md(rep: dict[str, Any]) -> str:
@@ -238,11 +299,13 @@ def render_md(rep: dict[str, Any]) -> str:
     ]
     if rep["checks"]:
         lines += _table(["檢查", "攔截", "誤判", "真攔截", "淨值", "通過"],
-                        [[name, r["catches"], r["false_positives"], r["real_catches"], r["net_value"], r["passes"]]
-                         for c in rep["checks"] for name, r in [(c["check_id"], c), *((f"其中：{_cell(i['item'])}", i) for i in c["items"] if c["catches"] or c["false_positives"])]])
+                        [row for c in rep["checks"] for row in _check_rows(c)])
+        lines += _count_notes(rep)
     else:
         lines.append("區間內沒有檢查紀錄。")
-    lines += ["", "## 3. 決策者注意力帳單", "", f"區間內共打斷決策者 {bill['total']} 次。", ""]
+    lines += ["", "## 3. 決策者注意力帳單", "", f"區間內共打斷決策者 {bill['total']} 次。改到把關設定時規則要求的核准不算在內。", ""]
+    if bill["unknown"]:
+        lines += [f"另有 {bill['unknown']} 份寫在 PR 說明的低風險或未分級規格附有核准，但查不到那個 PR 有沒有改到把關設定，沒有算進來。用 --repos 執行才會查。", ""]
     lines += _table(["風險分級", "打斷次數", "備註"], [
         [t, n, "低風險過度升級，應改由機器驗證加獨立盲審放行" if t in bill["low_risk_over_escalations"] else ""]
         for t, n in bill["by_tier"].items()
@@ -294,7 +357,8 @@ def main(argv: list[str] | None = None) -> int:
             found, bad = load_records("\n".join(fetch(repo, max(DEFAULT_DAYS, args.window_days + SPARE_DAYS))[0]))
         except FetchError as exc:
             problem = " ".join(str(exc).split())
-        records += [{**r, "repo": repo} for r in found]
+        asked = {n: settings_changed(repo, n) for n in {_approval_in_pr_text(r) for r in found} if n}
+        records += [{**r, "repo": repo, "settings_changed": asked.get(_approval_in_pr_text(r))} for r in found]
         skipped += bad
         repos.append({"repo": repo, "records": len(found), "problem": problem})
     rep = audit(records, now, args.window_days, skipped)

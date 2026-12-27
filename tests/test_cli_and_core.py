@@ -144,7 +144,8 @@ class TestEventLog(CliCase):
         self.write("deliveries/d1.md", GOOD_DELIVERY.replace("缺口", "備註"))
         spec = make_spec(self.repo, tier="value", approval="產品負責人，2026-12-20", external=EXTERNAL_SECTION, guardrail="")
         lock(self.repo, spec)
-        code, _ = run_gate("--repo", self.repo, "--gate", "all", "--spec", spec, "--log-jsonl", log)
+        with mock.patch.dict(os.environ, {"GITHUB_REF": "refs/pull/7/merge"}):
+            code, _ = run_gate("--repo", self.repo, "--gate", "all", "--spec", spec, "--log-jsonl", log)
         self.assertEqual(code, 1)
         rows = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()]
         by_id = {r["check_id"]: r for r in rows if "check_id" in r}
@@ -156,7 +157,7 @@ class TestEventLog(CliCase):
         self.assertEqual([(r["risk_tier"], r["escalated"]) for r in spec_rows], [("value", True)])
 
         self.assertEqual([{k: v for k, v in r.items() if k != "ts"} for r in rows if r.get("event") == "delivery"], [
-            {"project": "demo", "gate": "3", "event": "delivery", "delivery": "deliveries/d1.md", "passed": False, "builder": "", "reviewer": "",
+            {"project": "demo", "gate": "3", "change": "refs/pull/7/merge", "event": "delivery", "delivery": "deliveries/d1.md", "passed": False, "builder": "", "reviewer": "",
              "confusion_count": 1, "user_caught_count": 0, "intervention_rounds": 2, "unclear_points": 0,
              "traced_items": 12, "design_items": 12}])
 

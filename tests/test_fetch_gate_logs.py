@@ -41,6 +41,11 @@ if m and (d / (m[1] + ".fail")).exists():
 if m:
     sys.stdout.buffer.write((d / (m[1] + ".zip")).read_bytes())
     sys.exit(0)
+m = re.fullmatch(r"repos/acme-org/shop/pulls/(\d+)/files\?per_page=(\d+)&page=(\d+)", url)
+if m and (d / ("pr" + m[1] + ".json")).exists():
+    size, page = int(m[2]), int(m[3])
+    print(json.dumps(json.loads((d / ("pr" + m[1] + ".json")).read_text())[(page - 1) * size:page * size]))
+    sys.exit(0)
 fail(1, "gh: unexpected call")
 ''' % sys.executable
 
@@ -150,7 +155,7 @@ class TestFetchGateLogs(unittest.TestCase):
         self.assertEqual(run_cli("weekly_audit.py", "--input", self.out).returncode, 0)
 
     def test_output_feeds_weekly_audit(self):
-        self.artifact("pm-gate-events-1-1", [event("GATE-A-NO-METRIC", "catch"), event("GATE-B-LOCAL-PATH")])
+        self.artifact("pm-gate-events-1-1", [event("GATE-A-NO-METRIC", "catch", change="refs/pull/1/merge"), event("GATE-B-LOCAL-PATH")])
         self.assertEqual(self.fetch().returncode, 0)
         rep = json.loads(run_cli("weekly_audit.py", "--input", self.out, "--json").stdout)
         self.assertEqual((rep["window"]["records_in_window"], rep["window"]["skipped_lines"], rep["check_total"]), (2, 0, 2))
@@ -162,7 +167,7 @@ class TestFetchGateLogs(unittest.TestCase):
 
     def test_one_command_reads_many_repos_and_reports_the_unreadable_ones(self):
         # The fake gh only knows acme-org/shop, so every other repo is unreadable.
-        self.artifact("pm-gate-events-1-1", [event("GATE-A-NO-METRIC", "catch")])
+        self.artifact("pm-gate-events-1-1", [event("GATE-A-NO-METRIC", "catch", change="refs/pull/1/merge")])
         p = self.audit("--repos", "acme-org/private", REPO, "not-a-repo", "--format", "md")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(p.stdout.count("# 每週防腐化健康稽核"), 1, "one page for all repos")
@@ -173,12 +178,26 @@ class TestFetchGateLogs(unittest.TestCase):
         self.assertEqual({c[0] for c in self.calls()}, {"api"}, "never switches accounts")
 
     def test_one_command_adds_hand_written_records(self):
-        self.artifact("pm-gate-events-1-1", [event("GATE-A-NO-METRIC", "catch")])
+        self.artifact("pm-gate-events-1-1", [event("GATE-A-NO-METRIC", "catch", change="refs/pull/1/merge")])
         manual = self.d / "manual.jsonl"
-        manual.write_text(event("GATE-A-NO-METRIC", "false_positive") + "\n", encoding="utf-8")
+        manual.write_text(event("GATE-A-NO-METRIC", "false_positive", change="refs/pull/1/merge") + "\n", encoding="utf-8")
         rep = json.loads(self.audit("--repos", REPO, "--input", str(manual), "--json").stdout)
         self.assertEqual([(c["catches"], c["false_positives"]) for c in rep["checks"]], [(1, 1)])
         self.assertEqual(rep["repos"], [{"repo": REPO, "records": 1, "problem": ""}])
+
+    def test_low_risk_approvals_in_the_pr_text_are_compared_with_the_changed_files(self):
+        other = [{"filename": f"src/{i}.py"} for i in range(100)]
+        for number, files in ((1, other + [{"filename": "project.yaml"}]), (2, other), (3, [{"filename": "old.yaml", "previous_filename": "project.yaml"}])):
+            (self.d / f"pr{number}.json").write_text(json.dumps(files))
+        spec = lambda n, tier="feasibility": event(None, None, event="spec", spec=f"refs/pull/{n}/merge", change=f"refs/pull/{n}/merge", risk_tier=tier, escalated=True)
+        self.artifact("pm-gate-events-1-1", [spec(1), spec(1), spec(2), spec(3), spec(4), spec(5, "value")])  # PR 4 cannot be read
+        p = self.audit("--repos", REPO, "--json")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        bill = json.loads(p.stdout)["attention_bill"]
+        self.assertEqual((bill["total"], bill["low_risk_over_escalations"], bill["unknown"]), (2, {"feasibility": 1}, 1))
+        asked = [c[1] for c in self.calls() if "/pulls/" in c[1]]
+        self.assertEqual(len(asked), len(set(asked)), "each PR is read once")
+        self.assertFalse([u for u in asked if "/pulls/5/" in u], "a high-risk spec needs an approval anyway")
 
     def test_records_from_before_the_window_are_read_too(self):
         now = dt.datetime.now(dt.timezone.utc)
