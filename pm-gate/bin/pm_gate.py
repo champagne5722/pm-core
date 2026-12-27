@@ -182,7 +182,7 @@ L_EXTERNAL = r"外部基準|外部對標|外部背景|外部知識|external benc
 L_BUILDER = r"建置者|製作者|執行者|產出者|builder|built[- ]by|author[- ]model"
 L_REVIEWER = r"盲審者|審查者|reviewer|reviewed[- ]by"  # the person; "獨立審查：看過首頁" describes the review
 L_VERDICT = r"(?:獨立)?審查結論|review verdict"
-REVIEW_LISTS = (("漏了", r"漏了|missing"), ("多了", r"多了|extra"), ("不符", r"不符|mismatch(?:es)?"))
+REVIEW_LISTS = (("漏了", r"漏了|漏(?=\s*\d)|missing"), ("多了", r"多了|多(?=\s*\d)|extra"), ("不符", r"不符|mismatch(?:es)?"))
 L_EVIDENCE = r"證據|佐證|驗證結果|evidence|verification"
 L_PROOF = r"證據|佐證|evidence"  # the column itself; "驗證結果：通過" next to it is a result, not evidence
 L_CLAIM = r"聲明|\bclaims?\b"
@@ -290,6 +290,14 @@ APPROVAL_HINT = f"只寫核准人與日期，含有「不、未、沒、無、�
 NAME_HINT = "寫人名或模型名稱與版本，不要放在括號裡，括號內的字不算名稱"
 PASS_RE = re.compile(r"通過|pass(?:ed)?|approved?", re.I)  # the whole verdict, so "不通過" or "修好後通過" is not a pass
 QUOTED_RE = re.compile(r"「[^」\n]*」|『[^』\n]*』|“[^”\n]*”|\"[^\"\n]*\"|`[^`\n]*`")
+# A second round goes through the points of the first: "漏了（…）：已補齊". Only a result that opens a clause settles one, so "已處理訂單的通知" does not.
+SETTLED_RE = re.compile(r"(?<![^\W_])(?:(?:現在?|目前|確認|建置者|本次|這次|都|均|皆|全部)*已經?(?:全部|全數|都|確認|逐一|一併)*(?:[於在][^，。；,;\n]{1,30}?)?(?:"
+                        r"(?:補[上齊正足好]?|修[正復好改]?|改[正好為成]?|更正|加上|新增|寫明|重寫|移除|刪除?|拿掉|說明(?=不改|原因|理由))(?![正上齊足好復改為成除]?的)(?!中|到?一半|(?:一|大)?部分)"
+                        r"|(?:處理|解決|完成|更新|採納|對齊|同步|撤回|澄清|排除)(?:完成|完畢|完|好)?(?![^\W_了為在於並])))"
+                        r"|(?<![^\W_])(?:同意不改|不[需用]要?再?[修改]|理由(?:成立|合理)|解決|修正|補齊|通過|(?:現在|兩者)?都?(?:一致|相符)|(?<!not )(?:fixed|resolved|done))(?![^\W_了])", re.I)
+_UNDONE = r"(?:解決|處理|完成|實作|採納|移除|對齊|同步|更新|補(?!充)|修(?!改[到動])|改(?![到動變])|做)(?!其他|別的|範圍|多餘|額外|任何)"
+UNSETTLED_RE = re.compile(r"(?:仍然?|還是?|尚|依然|依舊|至今)(?:未|沒|無法|缺|差|不[符對行一])|仍然?有|(?:未|沒有?|無法|待)(?:完全|全部|真正|能|被)?" + _UNDONE
+                          + r"|已經?\w{0,2}(?:一部分|大部分|部分|一半)|下(?:次|一?版|一?輪)再|(?:但|不過|可是|只是)[^，。；,;\n]*(?:不符|不一致|不對|沒|未|缺|漏|錯)|\b(?:not (?:yet )?(?:fixed|resolved|done)|unresolved|unfixed)\b", re.I)
 NOTHING_RE = re.compile(r"\W*(?:無|沒有|none)\W*", re.I)  # the whole answer, so "無，但第 3 項還沒看" is not nothing
 VENDORS = {"Anthropic": r"claude|anthropic|(?<![a-z])(?:opus|sonnet|haiku)(?![a-z])", "OpenAI": r"gpt|openai|codex", "Google": r"gemini|google"}
 WRITE_PERMISSIONS = ("admin", "write")  # as GitHub reports them; maintain counts as write
@@ -1361,9 +1369,25 @@ def _verdicts(text: str) -> list[str]:
     return values
 
 
+def _unsettled(said: str) -> bool:
+    """Whether the text says that something is not dealt with yet. What was so before ("原本沒有處理，已補齊") and "沒有還沒處理的" do not count."""
+    return bool(UNSETTLED_RE.search(re.sub(r"(?:原本|原先|之前|先前|當時|(?:沒有|無)(?:任何|其他)*(?=[仍還尚未]))[^，。；,;\n]*", "", said)))
+
+
+def _open_points(text: str) -> list[str]:
+    """Lines about a point of the review ("不符 1", "第一輪漏了（…）", "第 2 條") that say it is not dealt with yet. The words in brackets only name the point."""
+    point = re.compile(r"[^:：|\n]{0,12}?(?:漏了|多了|不符|[漏多]\s*\d|missing|extra|mismatch)(.*)|[\W_]*第\s*[\d一二三四五六七八九十]+\s*[條項點]\s*[:：|](.*)", re.I)
+    lines = (re.sub(r"[（(][^）)]*[）)](?=[\s*_]*[:：|])", "", QUOTED_RE.sub("", line)) for line in text.splitlines())
+    return [m.group(0).strip() for m in map(point.match, lines) if m and (_unsettled(m.group(1) or "") or UNSETTLED_RE.match((m.group(2) or "").strip("*_` \t")))]
+
+
 def _review_list(text: str, label: str) -> list[str]:
-    """What the review writes under one of its three lists, for every place it does: on the line itself, or in the lines that belong to it."""
-    head = lambda name: re.compile(r"[\W\d_]*(?:[一二三四五六七八九十]、\s*)?(?:" + name + r")[\s*_]*(?:[（(][^）)]*[）)][\s*_]*)?(?:[:：|](.*))?", re.I)
+    """What the review writes under one of its three lists, for every place it does: on the line itself, or in the lines that belong to it.
+
+    A point of an earlier round that is settled now ("漏了（…）：已補齊", "不符 1：已修正") is not on the list of this round.
+    """
+    number = r"(?:\s*(?:第\s*[1-9]\d?\s*[條項點]|[1-9]\d?))?"
+    head = lambda name: re.compile(r"[\W\d_]*(?:[一二三四五六七八九十]、\s*)?(?:" + name + r")" + number + r"[\s*_]*(?:[（(][^）)]*[）)][\s*_]*)?(?:[:：|](.*))?", re.I)
     own, any_list = head(label), head("|".join(rx for _, rx in REVIEW_LISTS))
     lines, found = text.splitlines(), []
     for i, line in enumerate(lines):
@@ -1382,6 +1406,8 @@ def _review_list(text: str, label: str) -> list[str]:
                 break
             if re.search(r"\w", nxt):
                 said.append(nxt.strip())
+        if said and all(map(SETTLED_RE.search, said[:1] if value else said)) and not _unsettled("\n".join(said)):
+            continue
         found.append("\n".join(said))
     return [value for value in found if value]
 
@@ -1504,7 +1530,9 @@ def check_pr_review(pr_body: str, pr_reviews: str) -> tuple[list[str], dict[str,
         if absent:
             problems.append(("漏了、多了、不符", f"最新一則審查沒有逐條列出：{'、'.join(absent)}。「漏了：」「多了：」「不符：」三項各自獨立一行，沒有問題就寫「無」"))
         if passed and unsolved:
-            problems.append(("漏了、多了、不符", f"最新一則審查還列著問題（{'、'.join(unsolved)}），不算通過。逐條處理後重新審查，三項都只寫「無」才算通過，補充說明另起一段"))
+            problems.append(("漏了、多了、不符", f"最新一則審查還列著問題（{'、'.join(unsolved)}），不算通過。逐條處理後重新審查，三項都只寫「無」才算通過，補充說明另起一段。回顧上一輪的項目時，冒號後先寫處理結果，例如「漏了（原本的問題）：已補齊」"))
+        elif passed and (still := _open_points(text)):
+            problems.append(("漏了、多了、不符", f"最新一則審查寫著還沒處理的項目（{'、'.join(still[:3])}），不算通過。處理後重新審查"))
         if not reviewers:
             problems.append(("獨立盲審者", f"最新一則審查沒有寫明獨立盲審者（{NAME_HINT}）"))
     findings = [_finding(f"GATE-C-NO-BLIND-REVIEW: {problem}", item) for item, problem in problems]

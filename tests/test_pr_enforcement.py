@@ -301,6 +301,38 @@ class TestRequirePrReview(PrCase):
         for line in ("上一輪漏了的項目都已補上。", "漏了的測試已補，見紀錄第 12 筆", "- 不符合規格的欄位名稱已改回", "> 漏了：第 3 項", "上一輪寫「漏了：第 3 項」，已補上"):
             self.assertEqual(self.found(BODY, review(VERDICT + "\n" + line + "\n")), set(), line)
 
+    def test_a_real_second_round_that_goes_through_the_first_round_passes(self):
+        text = (ROOT / "tests/fixtures/second_round_review.md").read_text(encoding="utf-8")
+        self.assertEqual(self.gate_c(BODY, review(text)), [])
+        for was, now in (("漏了：無", "漏了：第 3 項沒做"), ("怎麼續借）：已補齊", "怎麼續借）：未解決"), ("與無衝突）：已修正", "與無衝突）：仍未處理")):
+            self.assertIn(was, text)
+            self.assertEqual(self.found(BODY, review(text.replace(was, now))), {self.NO_REVIEW}, now)
+
+    RECAP = VERDICT + "\n第一輪各條的複核：\n"
+
+    def test_a_settled_point_of_the_earlier_round_is_not_a_problem_of_this_round(self):
+        for line in ("- 漏了（沒有說明怎麼續借）：已補齊，公告寫明 7 天", "- 不符 1（登記簿標成沿用）：已修正，改為如實標示", "- 漏 1：已解決", "- 漏了：已補上測試，見紀錄第 12 筆", "- **多了 2**：已移除。",
+                     "- 不符 1：登記簿標錯，已修正", "- 漏了（沒有處理退款）：\n  - 已補齊", "- 漏了（續借）：已補齊\n  - 見 docs/specs/loan.md", "### 不符 1\n\n已修正，兩份檔案一致", "| 不符 1 | 登記簿標成沿用 | 已修正 |",
+                     "- 漏 2：已修正，沒有改到其他檔案", "- 不符 2：原本沒有處理，已補齊", "- 不符 3：已說明不改的原因，同意", "- 不符 1、2：都已修正", "- Missing 1: fixed", "- 第 1 條：已解決",
+                     "- 第一輪漏了（沒有處理退款）：已補齊", "- 漏了（續借）：已修正，沒有仍未處理的項目", "- 建議 1（字級）：未處理，不影響這次交付",
+                     "- 漏了（續借）：建置者已補上原本缺的說明，沒有做範圍外的修改", "- 漏了（續借）：已於規格補齊，無其他未處理事項", "- 第 2 條：客人還沒付款時的畫面已修正"):
+            self.assertEqual(self.gate_c(BODY, review(self.RECAP + line + "\n")), [], line)
+
+    def test_an_unsettled_point_of_the_earlier_round_blocks_a_pass(self):
+        for line in ("- 漏了（續借）：未解決", "- 漏了（續借）：仍未處理", "- 不符 1（登記簿）：沒有修", "- 不符 1（登記簿）：還沒修正", "- 漏 1：未解決", "- 多 1：尚未移除", "- 不符 1 仍未解決", "- 第一輪漏了（續借）：仍未處理",
+                     "- 不符 1、2：仍未處理", "- 第 1 條：未解決", "- 不符 1（登記簿）：已修正，但第 4 步仍未處理", "- 不符 1（登記簿）：已修正，但畫面和規格不一致", "- 漏了（續借）：已補齊\n  - 公告沒有補",
+                     "- 不符 1（登記簿）：已修正一部分", "- 不符 1：第 3 項仍未處理，已修正第 4 項", "- 漏了（續借）：已改為下一版再做", "| 不符 1 | 登記簿標成沿用 | 未解決 |", "- Missing 1: not fixed", "- 漏了（續借）：\n  - 第 1 點：已補齊\n  - 第 2 點：畫面少一步"):
+            found = self.gate_c(BODY, review(self.RECAP + line + "\n"))
+            self.assertEqual(ids(found), {self.NO_REVIEW}, line)
+            self.assertEqual(len(found), 1, line)
+
+    def test_a_new_problem_after_the_three_lists_still_blocks(self):
+        for line in ("漏了：第 3 項還是沒做", "- 漏了：跨幣別訂單", "- 漏了：已處理訂單的通知", "- 漏了：已修正的檔案要重跑", "- 不符 1：規格寫三步，畫面是四步"):
+            for text in (VERDICT + "\n其他說明\n\n" + line, self.RECAP + line):
+                self.assertEqual(self.found(BODY, review(text + "\n")), {self.NO_REVIEW}, text)
+        found = self.gate_c(BODY, review(self.PASSED + "漏了（續借）：已補齊\n多了：無\n不符：無\n"))
+        self.assertIn("沒有逐條列出：漏了。", found[0], "going through the earlier round does not replace the list of this round")
+
     def test_an_account_without_write_access_does_not_count(self):
         for permission in ("read", "none"):
             found = self.gate_c(BODY, review(permission=permission))
