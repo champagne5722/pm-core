@@ -78,7 +78,8 @@ IMPACT = """### 系統現況衝擊表
 """
 
 HEAD_SHA, OLD_SHA = "a" * 40, "b" * 40
-VERDICT = "獨立盲審者：model-beta-2\n審查結論：通過\n"
+NO_PROBLEMS = "漏了：無\n多了：無\n不符：無\n"
+VERDICT = "獨立盲審者：model-beta-2\n審查結論：通過\n" + NO_PROBLEMS
 
 
 def review(body=VERDICT, commit=HEAD_SHA, permission="write", state="COMMENTED", at="2026-12-20T10:00:00Z") -> dict:

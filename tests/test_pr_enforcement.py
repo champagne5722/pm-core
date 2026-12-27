@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from helpers import CHAIN, CLOSING, NUMBERS, OLD_SHA, ROOT, VERDICT, ids, init_repo, review, reviews_json, run_gate, spec_text
+from helpers import CHAIN, CLOSING, NO_PROBLEMS, NUMBERS, OLD_SHA, ROOT, VERDICT, ids, init_repo, review, reviews_json, run_gate, spec_text
 
 import pm_gate
 
@@ -162,8 +162,9 @@ class TestRequirePrReview(PrCase):
         for permission in ("write", "admin"):
             self.assertEqual(self.found(BODY, review(permission=permission)), set())
         self.assertEqual(self.found(BODY, review(state="APPROVED")), set())
-        for body in ("看過購物車與結帳頁。\n\n- **獨立盲審者：** model-beta-2\n- **審查結論：** 通過。\n", "| 獨立盲審者 | model-beta-2 |\n| 審查結論 | 通過 |\n",
-                     "Reviewed by: model-beta-2\r\nReview verdict: passed\r\n"):
+        for body in ("看過購物車與結帳頁。\n\n- **獨立盲審者：** model-beta-2\n- **審查結論：** 通過。\n- **漏了：** 無。\n- **多了：** 無\n- **不符：** 無\n",
+                     "| 獨立盲審者 | model-beta-2 |\n| 審查結論 | 通過 |\n| 漏了 | 無 |\n| 多了 | 無 |\n| 不符 | 無 |\n",
+                     "Reviewed by: model-beta-2\r\nReview verdict: passed\r\nMissing: none\r\nExtra: none\r\nMismatch: none\r\n"):
             self.assertEqual(self.found(BODY, review(body)), set(), body)
 
     def test_a_review_of_an_older_commit_does_not_count(self):
@@ -173,7 +174,7 @@ class TestRequirePrReview(PrCase):
         self.assertEqual(self.found(BODY, review(commit=OLD_SHA), review(at="2026-12-20T11:00:00Z")), set())
 
     def test_a_verdict_that_is_not_a_plain_pass_does_not_count(self):
-        name = "獨立盲審者：model-beta-2\n"
+        name = NO_PROBLEMS + "獨立盲審者：model-beta-2\n"
         for verdict in ("", "審查結論：", "審查結論：不通過", "審查結論：要修改", "審查結論：未通過", "審查結論：修好後通過", "審查結論：通過或不通過", "通過", "審查結論：通過\n審查結論：不通過",
                         "> 審查結論：通過", "<!-- 審查結論：通過 -->", "上次的審查結論：通過", "都修好的話，審查結論：通過", "審查結論\n：通過"):
             self.assertEqual(self.found(BODY, review(name + verdict)), {self.NO_REVIEW}, verdict)
@@ -185,7 +186,7 @@ class TestRequirePrReview(PrCase):
                       "整體來看，審查結論：不通過", "| 最終審查結論 | 不通過 |", "**審查結論**\n不通過", "審查結論：\n不通過", "## 三、審查結論：不通過"):
             for body in (VERDICT + other + "\n", other + "\n\n" + VERDICT):
                 self.assertEqual(self.found(BODY, review(body)), {self.NO_REVIEW}, body)
-        for body in ("## 審查結論\n\n" + VERDICT, "## 審查結論\n\n審查結論：通過\n獨立盲審者：model-beta-2\n", VERDICT + "\n## 最終審查結論\n\n**通過**\n",
+        for body in ("## 審查結論\n\n" + VERDICT, "## 審查結論\n\n" + NO_PROBLEMS + "審查結論：通過\n獨立盲審者：model-beta-2\n", "## 審查結論\n\n審查結論：通過\n獨立盲審者：model-beta-2\n" + NO_PROBLEMS, VERDICT + "\n## 最終審查結論\n\n**通過**\n",
                      VERDICT + "審查結論（第二輪）：通過\n", VERDICT + "\n看過結帳頁，不通過的項目都已修好。\n"):
             self.assertEqual(self.found(BODY, review(body)), set(), body)
 
@@ -194,7 +195,7 @@ class TestRequirePrReview(PrCase):
                      "還有問題時要寫「審查結論：不通過」，這次沒有。", "範本寫著 `審查結論：不通過`，這次不適用", "## 審查結論的說明\n\n逐項看過結帳頁"):
             for body in (VERDICT + "\n" + line + "\n", line + "\n\n" + VERDICT):
                 self.assertEqual(self.found(BODY, review(body)), set(), body)
-            self.assertEqual(self.found(BODY, review("獨立盲審者：model-beta-2\n" + line + "\n")), {self.NO_REVIEW}, "a mention is not a pass either")
+            self.assertEqual(self.found(BODY, review(NO_PROBLEMS + "獨立盲審者：model-beta-2\n" + line + "\n")), {self.NO_REVIEW}, "a mention is not a pass either")
             self.assertEqual(self.found(BODY, review(VERDICT + line + "\n最終審查結論：不通過\n")), {self.NO_REVIEW}, "the real verdict still counts")
 
     def test_a_quoted_line_does_not_name_the_builder(self):
@@ -222,7 +223,7 @@ class TestRequirePrReview(PrCase):
 
     def test_an_example_in_a_code_block_is_not_the_verdict(self):
         example = "獨立盲審者：model-beta-2\n審查結論：通過\n"
-        name = "獨立盲審者：model-beta-2\n\n"
+        name = NO_PROBLEMS + "獨立盲審者：model-beta-2\n\n"
         for block in ("```\n" + example + "```\n", "~~~text\n" + example + "~~~\n", "````\n```\n" + example + "```\n````\n", "> ```\n> 審查結論：通過\n> ```\n",
                       "```\n" + example, "    審查結論：通過\n", "\t審查結論：通過\n", "- 範例：\n  ```\n  審查結論：通過\n  ```\n"):
             self.assertEqual(self.found(BODY, review(name + "還沒看完，格式如下：\n\n" + block)), {self.NO_REVIEW}, block)
@@ -231,7 +232,7 @@ class TestRequirePrReview(PrCase):
         self.assertEqual(self.found(BODY, review(bad + "\n" + VERDICT.replace("通過", "不通過"))), {self.NO_REVIEW})
 
     def test_an_html_example_is_not_the_verdict(self):
-        name, example = "獨立盲審者：model-beta-2\n\n", "獨立盲審者：model-beta-2\n審查結論：通過\n"
+        name, example = NO_PROBLEMS + "獨立盲審者：model-beta-2\n\n", "獨立盲審者：model-beta-2\n審查結論：通過\n"
         for block in ("<pre>\n" + example + "</pre>\n", "<PRE lang='text'>\n" + example + "</PRE>\n", "<pre><code>\n" + example + "</code></pre>\n",
                       "<code>\n" + example + "</code>\n", "範例：<pre>\n\n" + example + "</pre>\n", "<pre>\n```\n" + example + "</pre>\n", "<pre>\n" + example):
             self.assertEqual(self.found(BODY, review(name + block)), {self.NO_REVIEW}, block)
@@ -246,15 +247,45 @@ class TestRequirePrReview(PrCase):
 
     def test_a_sentence_about_the_review_is_not_a_name(self):
         for line in ("獨立審查：看過首頁與結帳頁", "獨立盲審：看過首頁與結帳頁", "本次獨立審查：逐項看過"):
-            self.assertEqual(self.found(BODY, review(line + "\n審查結論：通過\n")), {self.NO_REVIEW}, line)
+            self.assertEqual(self.found(BODY, review(line + "\n審查結論：通過\n" + NO_PROBLEMS)), {self.NO_REVIEW}, line)
             self.assertEqual(self.found(BODY, review(line + "\n" + VERDICT)), set(), line)
 
     def test_listed_problems_block_until_a_new_version_is_reviewed_as_a_pass(self):
-        problems = VERDICT.replace("通過", "不通過") + "漏了：跨幣別訂單沒有處理\n多了：多做一個匯出按鈕\n不符：規格寫三步，畫面是四步\n"
+        problems = "獨立盲審者：model-beta-2\n審查結論：不通過\n漏了：跨幣別訂單沒有處理\n多了：多做一個匯出按鈕\n不符：規格寫三步，畫面是四步\n"
         first = review(problems, commit=OLD_SHA)
         self.assertEqual(self.found(BODY, review(problems)), {self.NO_REVIEW}, "listed on the current version")
         self.assertEqual(self.found(BODY, first), {self.NO_REVIEW}, "fixed, but nobody looked at the new version")
-        self.assertEqual(self.found(BODY, first, review(VERDICT + "漏了：無\n多了：無\n不符：無\n", at="2026-12-21T10:00:00Z")), set())
+        self.assertEqual(self.found(BODY, first, review(at="2026-12-21T10:00:00Z")), set())
+
+    PASSED = "獨立盲審者：model-beta-2\n審查結論：通過\n"
+
+    def test_the_three_lists_must_all_be_there(self):
+        for left_out, body in (("漏了", "多了：無\n不符：無\n"), ("多了", "漏了：無\n不符：無\n"), ("不符", "漏了：無\n多了：無\n"), ("不符", "漏了：無\n多了：無\n不符：\n"),
+                               ("漏了", "漏了：\n多了：無\n不符：無\n"), ("漏了、多了、不符", "逐條看過，沒有漏了或多了的，也沒有不符的地方\n"), ("漏了、多了、不符", "> 漏了：無\n> 多了：無\n> 不符：無\n")):
+            for text in (self.PASSED + body, body + "\n" + self.PASSED):
+                found = self.gate_c(BODY, review(text))
+                self.assertEqual(ids(found), {self.NO_REVIEW}, text)
+                self.assertIn(f"沒有逐條列出：{left_out}。", found[0])
+        found = self.gate_c(BODY, review(self.PASSED.replace("通過", "不通過")))
+        self.assertEqual(len(found), 2, "a refusal says what is wrong as well")
+
+    def test_a_pass_that_still_lists_a_problem_is_not_a_pass(self):
+        for name in ("漏了", "多了", "不符"):
+            for problem in ("：第 3 項驗收條件沒實作", "：\n- 第 3 項驗收條件沒實作", "：無\n  - 其實還有一項沒實作", "：\n\n1. 第 3 項沒實作", "：無，但第 3 項還沒看", "（該列的）：第 3 項", " | 第 3 項"):
+                text = self.PASSED + NO_PROBLEMS.replace(f"{name}：無", name + problem)
+                found = self.gate_c(BODY, review(text))
+                self.assertEqual(ids(found), {self.NO_REVIEW}, text)
+                self.assertIn(f"還列著問題（{name}）", found[0])
+            self.assertEqual(self.found(BODY, review(VERDICT + f"\n## 第二輪補充\n\n{name}：第 5 項\n")), {self.NO_REVIEW}, "one more list further down")
+            self.assertEqual(self.found(BODY, review(self.PASSED + f"\n### {name}\n\n- 第 3 項沒實作\n\n" + NO_PROBLEMS)), {self.NO_REVIEW}, "a heading")
+
+    def test_other_ways_to_write_that_there_is_no_problem(self):
+        for lists in ("漏了：\n- 無\n\n多了：\n- 無\n\n不符：\n- 無\n\n看過結帳頁。\n", "### 漏了\n\n無\n\n### 多了\n無\n### 不符\n- 無。\n\n逐項看過結帳頁。\n", "1. **漏了**：無\n2. **多了**：無\n3. **不符**：無\n- 範圍：結帳頁\n",
+                      "漏了（該做而沒做的）：無\n多了：沒有\n不符：None\n看過 12 筆訂單\n", "漏了：\n無\n多了：\n無\n不符：\n無\n"):
+            for text in (self.PASSED + lists, lists + self.PASSED):
+                self.assertEqual(self.found(BODY, review(text)), set(), text)
+        for line in ("上一輪漏了的項目都已補上。", "漏了的測試已補，見紀錄第 12 筆", "- 不符合規格的欄位名稱已改回", "> 漏了：第 3 項", "上一輪寫「漏了：第 3 項」，已補上"):
+            self.assertEqual(self.found(BODY, review(VERDICT + "\n" + line + "\n")), set(), line)
 
     def test_an_account_without_write_access_does_not_count(self):
         for permission in ("read", "none"):
@@ -270,9 +301,9 @@ class TestRequirePrReview(PrCase):
 
     def test_builder_and_reviewer_must_both_be_named_and_differ(self):
         for name in ("model-alpha-1", "Model Alpha 1", "**MODEL_ALPHA_1**", "model-alpha-1（第二次對話）", "model-beta-2\n獨立盲審者：model-alpha-1"):
-            self.assertEqual(self.found(BODY, review(f"獨立盲審者：{name}\n審查結論：通過\n")), {self.SELF}, name)
+            self.assertEqual(self.found(BODY, review(f"獨立盲審者：{name}\n審查結論：通過\n" + NO_PROBLEMS)), {self.SELF}, name)
         for line in ("", "獨立盲審者：", "獨立盲審者：待定", "獨立盲審者：N/A", "Reviewer notes: check the cart page"):
-            self.assertEqual(self.found(BODY, review(line + "\n審查結論：通過\n")), {self.NO_REVIEW}, line)
+            self.assertEqual(self.found(BODY, review(line + "\n審查結論：通過\n" + NO_PROBLEMS)), {self.NO_REVIEW}, line)
         for builder in ("", "- 建置者：\n", "- 建置者：待補\n"):
             body = BODY.replace("- 建置者：model-alpha-1\n", builder)
             self.assertEqual(self.found(body, review("建置者：model-alpha-1\n" + VERDICT)), {self.NO_REVIEW}, "the builder is named in the description only")
@@ -281,10 +312,10 @@ class TestRequirePrReview(PrCase):
         in_brackets = BODY.replace("model-alpha-1", "模型甲（1.0）")
         for body, reviewer, want in ((BODY, "（model-beta-2）", self.NO_REVIEW), (in_brackets, "模型甲（2.0）", self.SELF),
                                      (BODY.replace("model-alpha-1", "（model-alpha-1）"), "model-beta-2", self.NO_REVIEW)):
-            found = self.gate_c(body, review(f"獨立盲審者：{reviewer}\n審查結論：通過\n"))
+            found = self.gate_c(body, review(f"獨立盲審者：{reviewer}\n審查結論：通過\n" + NO_PROBLEMS))
             self.assertEqual(ids(found), {want}, reviewer)
             self.assertIn("不要放在括號裡", found[0])
-        self.assertEqual(self.found(BODY.replace("model-alpha-1", "模型甲 1.0"), review("獨立盲審者：模型甲 2.0\n審查結論：通過\n")), set())
+        self.assertEqual(self.found(BODY.replace("model-alpha-1", "模型甲 1.0"), review("獨立盲審者：模型甲 2.0\n審查結論：通過\n" + NO_PROBLEMS)), set())
 
     def test_unfilled_pr_template_proves_nothing(self):
         want = {self.NO_REVIEW, "GATE-C-NO-EVIDENCE", "GATE-C-NO-GAP-STATEMENT", "GATE-C-CLOSING-INCOMPLETE"}

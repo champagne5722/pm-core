@@ -129,6 +129,7 @@ L_EXTERNAL = r"外部基準|外部對標|外部背景|外部知識|external benc
 L_BUILDER = r"建置者|製作者|執行者|產出者|builder|built[- ]by|author[- ]model"
 L_REVIEWER = r"盲審者|審查者|reviewer|reviewed[- ]by"  # the person; "獨立審查：看過首頁" describes the review
 L_VERDICT = r"(?:獨立)?審查結論|review verdict"
+REVIEW_LISTS = (("漏了", r"漏了|missing"), ("多了", r"多了|extra"), ("不符", r"不符|mismatch(?:es)?"))
 L_EVIDENCE = r"證據|佐證|驗證結果|evidence|verification"
 L_PROOF = r"證據|佐證|evidence"  # the column itself; "驗證結果：通過" next to it is a result, not evidence
 L_CLAIM = r"聲明|\bclaims?\b"
@@ -184,6 +185,7 @@ PR_NAME = "PR 說明"
 APPROVAL_HINT = "只寫核准人與日期，含有「不、未、沒、無、免」這類否定字、駁回或待定都不算核准"
 NAME_HINT = "寫人名或模型名稱與版本，不要放在括號裡，括號內的字不算名稱"
 PASS_RE = re.compile(r"通過|pass(?:ed)?|approved?", re.I)  # the whole verdict, so "不通過" or "修好後通過" is not a pass
+NOTHING_RE = re.compile(r"\W*(?:無|沒有|none)\W*", re.I)  # the whole answer, so "無，但第 3 項還沒看" is not nothing
 WRITE_PERMISSIONS = ("admin", "write")  # as GitHub reports them; maintain counts as write
 # A new PR has no review yet, and neither has a new push, so these results are expected. The weekly audit does not count them as a catch.
 REVIEW_OUTDATED = "GATE-C-NO-BLIND-REVIEW: 審查的是舊版本，請對目前版本重新審查"
@@ -1074,7 +1076,7 @@ def _verdicts(text: str) -> list[str]:
     said, title = re.compile(label + r"[:：|](.*)$", re.I), re.compile(r"(?:#{1,6}\s.*?|[\W\d_]*)" + label + r"[\W_]*", re.I)
     unquoted = (re.sub(r"「[^」]*」|『[^』]*』|“[^”]*”|\"[^\"]*\"|`[^`]*`", lambda m: "" if re.search(L_VERDICT, m.group(0), re.I) else m.group(0), line)
                 for line in text.splitlines())
-    lines = [line for line in unquoted if re.search(r"\w", line) and (re.search(L_VERDICT, line, re.I) or not _pr_identities(line, L_REVIEWER))]
+    lines = [line for line in unquoted if re.search(r"\w", line) and (re.search(L_VERDICT, line, re.I) or not (_pr_identities(line, L_REVIEWER) or _declared(line, "|".join(rx for _, rx in REVIEW_LISTS))))]
     values = []
     for line, following in zip(lines, lines[1:] + [""]):
         m = said.search(line)
@@ -1084,6 +1086,29 @@ def _verdicts(text: str) -> list[str]:
         elif (m or title.fullmatch(line.strip())) and not said.search(following):
             values.append(following.strip("*_`|:：-+ \t。"))
     return values
+
+
+def _review_list(text: str, label: str) -> list[str]:
+    """What the review writes under one of its three lists, for every place it does: on the line itself, or in the lines that belong to it."""
+    head = lambda name: re.compile(r"[\W\d_]*(?:[一二三四五六七八九十]、\s*)?(?:" + name + r")[\s*_]*(?:[（(][^）)]*[）)][\s*_]*)?(?:[:：|](.*))?", re.I)
+    own, any_list = head(label), head("|".join(rx for _, rx in REVIEW_LISTS))
+    lines, found = text.splitlines(), []
+    for i, line in enumerate(lines):
+        m = own.fullmatch(line)
+        if not m:
+            continue
+        value = (m.group(1) or "").strip("*_`| \t")
+        said, indent = [value] if value else [], len(line) - len(line.lstrip())
+        for nxt in lines[i + 1:]:
+            if not nxt.strip() and not said:
+                continue
+            nested = len(nxt) - len(nxt.lstrip()) > indent
+            if not nxt.strip() or HEADING_RE.match(nxt) or any_list.fullmatch(nxt) or _declared(nxt, f"{L_VERDICT}|[^:：|]{{0,8}}(?:{L_REVIEWER})") or (value and not nested):
+                break
+            if re.search(r"\w", nxt):
+                said.append(nxt.strip())
+        found.append("\n".join(said))
+    return [value for value in found if value]
 
 
 def _pr_identities(text: str, label: str) -> list[str]:
@@ -1150,7 +1175,8 @@ def check_pr_review(pr_body: str, pr_reviews: str) -> tuple[list[str], dict[str,
     """The one definition of an independent review, plus who built and who reviewed.
 
     It is the latest formal PR review by an account that can write to the repo. It must be about the current commit,
-    say that it passed, and name another model than the builder, who is named in the PR description.
+    list what is missing, extra and mismatched, say that it passed with nothing on those three lists,
+    and name another model than the builder, who is named in the PR description.
     pr_reviews is JSON: {"head_sha", "reviews": [{"body", "state", "commit_id", "submitted_at", "permission"}]}.
     """
     data = json.loads(pr_reviews or "{}")
@@ -1172,6 +1198,13 @@ def check_pr_review(pr_body: str, pr_reviews: str) -> tuple[list[str], dict[str,
     else:
         if latest["state"] == "CHANGES_REQUESTED" or not passed:
             problems.append("最新一則審查的結論不是通過。通過時，審查內文要有獨立的一行「審查結論：通過」，其他寫成「審查結論：」的行與「審查結論」標題的下一行也只能寫通過")
+        lists = {name: _review_list(text, label) for name, label in REVIEW_LISTS}
+        absent = [name for name, said in lists.items() if not said]
+        unsolved = [name for name, said in lists.items() if not all(map(NOTHING_RE.fullmatch, said))]
+        if absent:
+            problems.append(f"最新一則審查沒有逐條列出：{'、'.join(absent)}。「漏了：」「多了：」「不符：」三項各自獨立一行，沒有問題就寫「無」")
+        if passed and unsolved:
+            problems.append(f"最新一則審查還列著問題（{'、'.join(unsolved)}），不算通過。逐條處理後重新審查，三項都只寫「無」才算通過，補充說明另起一段")
         if not reviewers:
             problems.append(f"最新一則審查沒有寫明獨立盲審者（{NAME_HINT}）")
     findings = [f"GATE-C-NO-BLIND-REVIEW: {problem}" for problem in problems]
