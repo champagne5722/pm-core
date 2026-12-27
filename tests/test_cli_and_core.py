@@ -386,7 +386,7 @@ class TestZeroLockInAndZeroLeak(unittest.TestCase):
 
     def test_scripts_are_stdlib_only(self):
         stdlib = {"__future__", "argparse", "collections", "datetime", "fnmatch", "hashlib", "html", "io", "json", "os", "pathlib", "re",
-                  "subprocess", "sys", "typing", "urllib", "zipfile", "zlib"} | {p.stem for p in BIN.glob("*.py")}
+                  "subprocess", "sys", "typing", "urllib", "zipfile", "unicodedata", "zlib"} | {p.stem for p in BIN.glob("*.py")}
         for script in sorted(BIN.glob("*.py")):
             mods = set(re.findall(r"^(?:from|import)\s+([a-zA-Z_]+)", script.read_text(encoding="utf-8"), re.M))
             self.assertLessEqual(mods, stdlib, script.name)

@@ -320,8 +320,22 @@ class TestRequirePrReview(PrCase):
             self.assertIn(f"同一家（{vendor}）", result[0])
             self.assertIn("同一家的模型互審不算", result[0])
         for builder, reviewer in (("Claude Opus 5", "Gemini 3 Pro"), ("GPT-5 Codex", "Claude Sonnet 5"), ("Claude Opus 5", "王小明"), ("王小明", "陳大文"), ("模型甲 1.0", "模型甲 2.0"),
-                                  ("Claude Opus 5", "octopus-1"), ("Claude Opus 5（Gemini 協助查資料）", "Gemini 3 Pro")):
+                                  ("Claude Opus 5", "octopus-1"), ("Claude Opus 5（Gemini 協助查資料）", "Gemini 3 Pro"), ("Claude Opus 5", "Gemini 3 Pro（由 Claude Code 代為送出）"),
+                                  ("Claude Opus 5", "獨立審查子代理（Gemini 3 Pro）"), ("主代理（Claude Opus 5）", "Gemini 3 Pro")):
             self.assertEqual(found(builder, reviewer), [], (builder, reviewer))
+
+    def test_a_vendor_that_is_only_named_inside_brackets_counts(self):
+        for builder, reviewer in (("Claude Opus 5", "獨立審查子代理（Claude Sonnet 5）"), ("Claude Opus 5", "子代理 (Sonnet 5)"), ("主代理（Claude Opus 5）", "Claude Sonnet 5"),
+                                  ("主代理（Claude Opus 5）", "審查子代理（Claude Haiku 5）")):
+            result = self.gate_c(BODY.replace("model-alpha-1", builder), review(VERDICT.replace("model-beta-2", reviewer)))
+            self.assertEqual(ids(result), {self.SELF}, (builder, reviewer))
+            self.assertIn("同一家（Anthropic）", result[0])
+
+    def test_full_width_letters_are_the_same_name(self):
+        for builder, reviewer in (("Claude Opus 5", "Ｃｌａｕｄｅ Ｓｏｎｎｅｔ 5"), ("model-alpha-1", "ｍｏｄｅｌ－ａｌｐｈａ－１")):
+            self.assertEqual(self.found(BODY.replace("model-alpha-1", builder), review(VERDICT.replace("model-beta-2", reviewer))), {self.SELF}, reviewer)
+        self.assertEqual(self.found(BODY.replace("model-alpha-1", "Claude Opus 5"), review(VERDICT.replace("model-beta-2", "Ｇｅｍｉｎｉ 3"))), set())
+
 
     def test_a_name_inside_brackets_is_blocked_with_the_way_to_fix_it(self):
         in_brackets = BODY.replace("model-alpha-1", "模型甲（1.0）")

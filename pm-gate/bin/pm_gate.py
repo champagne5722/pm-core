@@ -38,6 +38,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 import urllib.parse
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -1058,7 +1059,7 @@ def _visible_text(path: Path, raw: str) -> str:
 
 
 def _norm(identity: str) -> str:
-    return re.sub(r"[\W_]+", "", identity.lower())
+    return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", identity).lower())
 
 
 def _no_evidence(cell: str) -> bool:
@@ -1295,7 +1296,14 @@ def _pr_identities(text: str, label: str) -> list[str]:
 
 def vendors_of(name: str) -> set[str]:
     """The AI vendors a written name belongs to. Empty for a person or a name nobody listed; it is never guessed."""
+    name = unicodedata.normalize("NFKC", name)  # full-width letters are the same letters
     return {vendor for vendor, rx in VENDORS.items() if re.search(rx, name, re.I)}
+
+
+def _named_vendors(text: str, label: str) -> set[str]:
+    """The vendors declared under a label. Words in brackets are remarks, unless the vendor is named only there, as in '審查子代理（Claude Sonnet 5）'."""
+    values = _declared(text, r"[^:：|\n]{0,20}?(?:" + label + ")")
+    return {v for value in values for v in vendors_of(re.sub(r"[（(][^）)]*[）)]", "", value)) or vendors_of(value)}
 
 
 def _drop_empty_fields(text: str) -> str:
@@ -1378,7 +1386,8 @@ def check_pr_review(pr_body: str, pr_reviews: str) -> tuple[list[str], dict[str,
     counted = sorted((r for r in submitted if r["permission"] in WRITE_PERMISSIONS), key=lambda r: r["submitted_at"])
     latest = counted[-1] if counted else None
     text = _drop_code(_drop_quotes(_drop_comments(latest["body"]))) if latest else ""  # a quoted verdict or an example is not this verdict
-    builders, reviewers = _pr_identities(_drop_quotes(_drop_comments(pr_body)), L_BUILDER), _pr_identities(text, L_REVIEWER)
+    described = _drop_quotes(_drop_comments(pr_body))
+    builders, reviewers = _pr_identities(described, L_BUILDER), _pr_identities(text, L_REVIEWER)
     passed = any(map(PASS_RE.fullmatch, _declared(text, L_VERDICT))) and all(map(PASS_RE.fullmatch, _verdicts(text)))
 
     problems = [] if builders else [("建置者", f"PR 說明沒有寫明建置者（{NAME_HINT}）")]
@@ -1403,7 +1412,8 @@ def check_pr_review(pr_body: str, pr_reviews: str) -> tuple[list[str], dict[str,
     findings = [_finding(f"GATE-C-NO-BLIND-REVIEW: {problem}", item) for item, problem in problems]
     if set(map(_norm, reviewers)) & set(map(_norm, builders)):
         findings.append(_finding(f"GATE-C-SELF-REVIEW: 盲審者與建置者相同，自己審自己不算獨立盲審。兩者其實不同時，{NAME_HINT}", "同一個名稱"))
-    elif shared := {v for name in reviewers for v in vendors_of(name)} & {v for name in builders for v in vendors_of(name)}:
+    elif shared := _named_vendors(text, L_REVIEWER) & _named_vendors(described, L_BUILDER):
+
         findings.append(_finding(f"GATE-C-SELF-REVIEW: 盲審者與建置者是同一家（{'、'.join(sorted(shared))}）的模型。同一家的模型互審不算獨立盲審，請改由另一家的模型或另一個人審查", "同一家廠商"))
     return findings, {"builder": (builders or [""])[0], "reviewer": (reviewers or [""])[0]}
 
