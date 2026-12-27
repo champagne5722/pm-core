@@ -131,7 +131,10 @@ MD_LINK_RE = re.compile(r"""\[[^\]]*\]\(([^)#\s]+)(?:#[^)]*?)?(?:\s+(?:"[^"]*"|'
 URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
 # A number with a unit, or a threshold. An ordinal ("第 1 個") or a label ("P1 項目") is not a quantity.
-METRIC_RE = re.compile(r"(?<!第)(?<!第 )(?<![\dA-Za-z.])\d+(?:\.\d+)?\s*(?:[%％]|毫?秒|ms|分|小時|天|週|元|倍|次|件|項|筆|人|個|題|頁|張|步|回合|百分點|[千萬億名位家份條]|成(?!功|為|立|果)|USD|TWD|\$)"
+METRIC_RE = re.compile(r"(?<!第)(?<!第 )(?<![\dA-Za-z.])\d+(?:\.\d+)?\s*(?:[%％]|毫?秒|ms|分|小時|天|週|元|倍|次|件|項|筆|人|個|題|頁|張|步|回合|百分點|[千萬億名位家份條]|成(?!功|為|立|果)|USD|TWD|\$|台幣|公[斤里尺分克升噸]|[KMGT]B(?![a-z])"
+                       r"|封(?![閉面鎖])|通(?![過知用路道訊行])|則(?![不會是要為無有])|組(?![合織長件成])|台(?![灣北中南東詞階])|字(?![段型母元典])|行(?![動銷程業為政事])|場(?![景地域合])"
+                       r"|單(?![號位元一獨])|款(?![式項])|[箱盒輛趟隻杯桶塊欄種]|戶(?![外名])|票(?![選券])|班(?![級表])|篇(?!幅)|批(?![准次判量])|列(?![表出印入])|格(?![式局])|輪(?![班流])|間(?![隔接斷])|本(?![次身地來文])|包(?![含括裝])|星(?!期))"
+                       r"|(?<![午上晨間天日晚早])(?<![午上晨間天日晚早] )(?<![第\d.])(?<!第 )\d+(?:\.\d+)?\s*點(?=以[上下內]|\W|$)(?!\s*\d)"
                        r"|(?<![月\d.])(?<!月 )\d+\s*日(?!前|起)|(?:<=|>=|[<>≤≥＜＞])\s*\d", re.I)
 PLACEHOLDER_RE = re.compile(r"^\W*(?:無|沒有|none|n/?a|tbd|todo|待定|待補|待確認|尚未決定|pending)?\W*$", re.I)
 # Text that starts by saying that it is not filled in yet. "待補貨訂單 0 件" and "尚未付款的訂單" are content, and so is a quoted 「待確認」.
@@ -250,8 +253,15 @@ UNDECIDED_RE = re.compile(r"(?:還沒|尚未)(?:決定|想|討論)|再說(?!明)
                           rf"|{_LATER}[^，,。；;]{{0,30}}?{_HOW}|{_HOW}[^，,。；;]{{0,30}}{_LATER}"
                           rf"|\A(?![\s\S]*{_SEEN})[\s\S]*?(?:{_LATER}|[看視依](?:情況|狀況)|再看(?:看|著辦|\W|\Z))", re.I)
 # What happens to a module, in the words people use, with nothing before it that leaves the answer open.
-IMPACT_STATE_RE = re.compile(r"(?:(?!可能|也許|或許|[視看依]情況|不一定|不確定|不知道|不清楚|未知|未定|尚未|還沒|是否|會不會|要不要|(?<![期等招接對看])待(?!辦|遇)).)*?"
-                             r"(?:沿用|維持|不變|照舊|保留|共用|(?:不|不受|不會|無|沒有)影響|不動|改|調整|新增|移除|刪除|擴充|重寫|取代|更新|變更|reused?|changed?|unaffected)", re.I)
+# "待付款" and "是否出貨" name a status or a rule; "待改" and "是否要改" leave it open.
+_CHANGED = (r"(?:沿用|維持|不變|照舊|保留|共用|(?:不|不受|不會|無|沒有)影響|不動|[修更]?改|調整|新增|移除|刪除|擴充|重寫|取代|更新|變更|reused?|changed?|unaffected)")
+_TO_DECIDE = r"(?:評估|決定|確認|確定|討論|釐清|盤點|研究|定案|想)"
+_STATUS_NAME = r"(?!」?\w{0,3}(?:單|款|貨|客戶|會員|案件|名單|清單|狀態))"
+_IMPACT_OPEN = (r"(?:可能|也許|或許|[視看依]情況|不一定|不確定|不知道|不清楚|未知|未定"
+                rf"|待(?:改|定|議|補|查|驗證|{_TO_DECIDE}){_STATUS_NAME}|(?:尚未|還沒有?){_TO_DECIDE}{_STATUS_NAME}|(?:尚未|還沒有?)(?:定|改)"
+                rf"|(?:是否|會不會|要不要)(?:需要?|要|會|能|可以?|應該?|受)*(?:{_CHANGED}|影響)|{_TO_DECIDE}(?:之)?後才?再(?:{_CHANGED}|{_TO_DECIDE})|{_TO_DECIDE}中|再{_TO_DECIDE}"
+                rf"|(?<!\w)(?:之後|日後|以後|晚點)(?:會|才)?再)")
+IMPACT_STATE_RE = re.compile(rf"(?:(?!{_IMPACT_OPEN}).)*?{_CHANGED}", re.I)
 # The choices copied from the template instead of one answer.
 IMPACT_CHOICES_RE = re.compile(r"(?:沿用|要改|不影響|reused?|changed?|unaffected)\s*[/／、或]\s*(?:沿用|要改|不影響|reused?|changed?|unaffected)", re.I)
 NO_SYSTEM_RE = re.compile(r"^[ \t>|*\-+]*(?:[^:：|\n]{0,16}?(?:" + L_IMPACT + r")[^:：|\n]{0,16}[:：|])?[ \t*]*(?:不碰系統|no system change)[ \t*]*[:：，,|（(][ \t*]*(?:原因|理由)?[ \t:：*]*(.*)$", re.I | re.M)
@@ -283,7 +293,8 @@ REVIEW_OUTDATED = "GATE-C-NO-BLIND-REVIEW: 審查的是舊版本，請對目前�
 WAITING_FOR_REVIEW = "GATE-C-NO-BLIND-REVIEW: 沒有獨立盲審。請由另一家的模型或另一個人用 PR 的「送出審查」寫明獨立盲審者與審查結論"
 PR_WORKFLOW, REVIEW_WORKFLOW, HANDOFF_WORKFLOW = (f".github/workflows/{name}.yml" for name in ("pm-gate", "pm-gate-review", "pm-handoff-gate"))
 GATE_SETTINGS = ("project.yaml", PR_WORKFLOW, REVIEW_WORKFLOW, HANDOFF_WORKFLOW)  # a PR that changes these changes its own checks
-ENTRY_FILES = {"agents.md", "claude.md", "gemini.md"}  # agents act on these, so they are not just text
+# Agents and tools act on these text files, so they are not just wording: entry files, settings, and everything in a hidden folder.
+NOT_WORDING_RE = re.compile(r"(?:.*/)?(?:\..*|(?:agents|claude|gemini)(?:\.[^/]+)?\.md|(?:[^/]*[-_.])?(?:requirements|constraints)(?:[-_.][^/]*)?\.txt|requirements/[^/]+\.txt|cmakelists\.txt)", re.I)
 LOCK_SUFFIX = ".p3lock.json"
 ERROR_LOG_DEFAULT = "docs/error-log.md"
 ERROR_LOG_COLUMNS = (("日期", "日期"), ("類別", "類別"), ("觸發條件", "觸發"), ("根本原因", "原因"), ("補了什麼檢查", "檢查"))  # (name, word in the header)
@@ -1379,9 +1390,9 @@ def small_fix(pr_body: str, changed: set[str] | None, gates: dict[str, Any]) -> 
 
 def small_fix_review(changed: set[str], repo: Path, fork_point: str) -> str:
     """Why a small fix still needs an independent review. Empty when it only edits .md and .txt files that were there before and still are."""
-    other = sorted(p for p in changed if Path(p).suffix.lower() not in (".md", ".txt") or Path(p).name.lower() in ENTRY_FILES)
+    other = sorted(p for p in changed if Path(p).suffix.lower() not in (".md", ".txt") or NOT_WORDING_RE.fullmatch(p))
     if other:
-        return f"改到說明文字（.md、.txt）以外的檔案或入口檔（{'、'.join(other)}）"
+        return f"改到說明文字以外的檔案、設定或入口檔（{'、'.join(other)}）"
     if not fork_point:
         return "沒有提供 --base，無法確認是否新增或刪除檔案"
     # M is an edit in place. Added, deleted and renamed files, and a file that became a link, are not.

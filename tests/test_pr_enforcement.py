@@ -472,6 +472,23 @@ class TestSmallFix(PrCase):
             self.assertEqual(self.found(self.CARD, ["docs/before.md", "docs/after.md"])[0], {"GATE-C-NO-BLIND-REVIEW"}, "a rename is a deleted and an added file")
             self.commit()
 
+    def test_settings_and_agent_instructions_are_not_wording(self):
+        settings = ("requirements.txt", "app/requirements-dev.txt", "dev-requirements.txt", "requirements/base.txt", "constraints.txt", "src/CMakeLists.txt", ".claude/agents/a.md", "app/.cursor/rules.md",
+                    ".github/copilot-instructions.md", "CLAUDE.local.md", "AGENTS.override.md", "app/gemini.x.md", ".hidden.txt")
+        wording = ("docs/requirements.md", "docs/user-requirements-notes.md", "docs/claude-guide.md", "docs/about.agents.md", "docs/constraints-explained.md", "notes.txt")
+        for name in settings + wording:
+            self.write(name, "舊\n")
+        self.sha = self.commit()
+        for name in settings + wording:
+            self.write(name, "新\n")
+        for name in settings:
+            found, out = self.found(self.CARD, ["notes.txt", name])
+            self.assertEqual(found, {"GATE-C-NO-BLIND-REVIEW"}, name)
+            self.assertIn(name, out["small_fix"]["review"])
+        self.assertEqual(self.found("- 建置者：model-alpha-1\n" + self.CARD, ["requirements.txt"], reviews=[review()])[0], set())
+        for name in wording:
+            self.assertEqual(self.found(self.CARD, [name])[0], set(), name)
+
     def test_without_the_base_nobody_knows_whether_a_file_is_new(self):
         found, out = self.found(self.CARD, base=False)
         self.assertEqual(found, {"GATE-C-NO-BLIND-REVIEW"})

@@ -70,6 +70,11 @@ class TestP1SuccessDefinition(Gate1Case):
     def test_everyday_units_and_signs_are_metrics(self):
         for success in ("每週重複詢問從 12 次降到 3 次", "36 項中的 36 項通過", "滿意度達 4.5 分", "漏件 0 件", "結帳從 5 步減為 3 步", "完成率 ≥ 92", "錯誤 ≤ 3", "少於 2 人反映"):
             self.assertEqual(self.gate(success=success), set(), success)
+        for success in ("每週客訴信從 30 封降到 10 封", "客服電話每月從 20 通降到 5 通", "首頁說明縮短到 80 字", "每週誤發通知降到 2 則以下", "同時服務 3 組客人", "每天組裝 40 台", "設定檔少於 50 行", "NPS 提高 5 點", "每月 12 場說明會", "每天出貨 30 箱",
+                        "每月新增 8 戶", "首頁小於 500 KB", "客單價提高 200 塊", "運費降到 60 台幣"):
+            self.assertEqual(self.gate(success=success), set(), success)
+        for success in ("每天 3 點寄出報表", "下午 3 點前寄出", "每天下午 3 點。", "版本 3 通過測試", "第 2 封信寄出", "第 3 則公告", "改用 v2 台灣版", "2026 行動計畫", "完成 2 組合包", "支援 iOS 17 通知", "完成 A4 格式"):
+            self.assertEqual(self.gate(success=success), {"GATE-A-NO-METRIC"}, success)
         for success in ("第 1 個步驟", "完成第 12 項", "做完 P1 項目", "2026 年完成"):
             self.assertEqual(self.gate(success=success), {"GATE-A-NO-METRIC"}, success)
 
@@ -357,6 +362,12 @@ class TestSystemImpact(Gate1Case):
         for state in ("需要修改折扣邏輯", "預計沿用現有邏輯", "會改折扣欄位", "新增一個欄位", "只調整文案", "維持不變", "不受影響", "沒有影響", "要改（可能多一個欄位）", "修改、新增欄位", "will be changed"):
             self.assertEqual(self.gate(impact=IMPACT.replace("要改", state)), set(), state)
         for state in ("可能要改", "視情況修改", "還不確定要不要改", "尚未評估是否沿用", "待改", "不一定沿用", "影響不大", "需要討論", "待補", "無", "沿用、要改、不影響", "沿用或要改"):
+            self.blocked(IMPACT.replace("要改", state), "結帳頁")
+
+    def test_the_name_of_a_status_is_not_an_open_answer(self):
+        for state in ("待付款訂單沿用現有流程", "是否出貨的判斷沿用現有邏輯", "待出貨、待補貨清單沿用", "「待確認」訂單沿用現有流程", "尚未付款的訂單維持不變", "會不會逾期的判斷不變", "評估後沿用現有流程", "討論後決定沿用", "付款後再更新庫存的流程沿用"):
+            self.assertEqual(self.gate(impact=IMPACT.replace("要改", state)), set(), state)
+        for state in ("評估後再改", "再決定怎麼改", "討論後才決定是否修改", "討論中，可能不改", "再討論要不要調整", "之後再改", "是否沿用", "是否需要修改", "會不會影響付款", "待討論是否沿用", "待評估後修改", "待定，先沿用", "尚未決定沿用哪個流程", "還沒決定要不要改"):
             self.blocked(IMPACT.replace("要改", state), "結帳頁")
 
     def test_a_sentence_about_conflicts_does_not_fill_the_column(self):
