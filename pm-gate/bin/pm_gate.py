@@ -186,10 +186,11 @@ APPROVAL_HINT = "只寫核准人與日期，含有「不、未、沒、無、免
 NAME_HINT = "寫人名或模型名稱與版本，不要放在括號裡，括號內的字不算名稱"
 PASS_RE = re.compile(r"通過|pass(?:ed)?|approved?", re.I)  # the whole verdict, so "不通過" or "修好後通過" is not a pass
 NOTHING_RE = re.compile(r"\W*(?:無|沒有|none)\W*", re.I)  # the whole answer, so "無，但第 3 項還沒看" is not nothing
+VENDORS = {"Anthropic": r"claude|anthropic|(?<![a-z])(?:opus|sonnet|haiku)(?![a-z])", "OpenAI": r"gpt|openai|codex", "Google": r"gemini|google"}
 WRITE_PERMISSIONS = ("admin", "write")  # as GitHub reports them; maintain counts as write
 # A new PR has no review yet, and neither has a new push, so these results are expected. The weekly audit does not count them as a catch.
 REVIEW_OUTDATED = "GATE-C-NO-BLIND-REVIEW: 審查的是舊版本，請對目前版本重新審查"
-WAITING_FOR_REVIEW = "GATE-C-NO-BLIND-REVIEW: 沒有獨立盲審。請由另一個模型用 PR 的「送出審查」寫明獨立盲審者與審查結論"
+WAITING_FOR_REVIEW = "GATE-C-NO-BLIND-REVIEW: 沒有獨立盲審。請由另一家的模型或另一個人用 PR 的「送出審查」寫明獨立盲審者與審查結論"
 PR_WORKFLOW, REVIEW_WORKFLOW, HANDOFF_WORKFLOW = (f".github/workflows/{name}.yml" for name in ("pm-gate", "pm-gate-review", "pm-handoff-gate"))
 GATE_SETTINGS = ("project.yaml", PR_WORKFLOW, REVIEW_WORKFLOW, HANDOFF_WORKFLOW)  # a PR that changes these changes its own checks
 LOCK_SUFFIX = ".p3lock.json"
@@ -1118,6 +1119,11 @@ def _pr_identities(text: str, label: str) -> list[str]:
     return [n for n in names if _norm(n) and not PLACEHOLDER_RE.match(n) and not NOT_APPROVED_RE.search(n) and not VERDICT_RE.match(_norm(n))]
 
 
+def vendors_of(name: str) -> set[str]:
+    """The AI vendors a written name belongs to. Empty for a person or a name nobody listed; it is never guessed."""
+    return {vendor for vendor, rx in VENDORS.items() if re.search(rx, name, re.I)}
+
+
 def _drop_empty_fields(text: str) -> str:
     """Remove unfilled template parts (empty headings, labels and tables), so a blank template proves nothing."""
     kept: list[str] = []  # built bottom-up, so kept[-1] is the line that follows
@@ -1176,7 +1182,7 @@ def check_pr_review(pr_body: str, pr_reviews: str) -> tuple[list[str], dict[str,
 
     It is the latest formal PR review by an account that can write to the repo. It must be about the current commit,
     list what is missing, extra and mismatched, say that it passed with nothing on those three lists,
-    and name another model than the builder, who is named in the PR description.
+    and name another reviewer than the builder, who is named in the PR description. Two models of one vendor are not independent.
     pr_reviews is JSON: {"head_sha", "reviews": [{"body", "state", "commit_id", "submitted_at", "permission"}]}.
     """
     data = json.loads(pr_reviews or "{}")
@@ -1210,6 +1216,8 @@ def check_pr_review(pr_body: str, pr_reviews: str) -> tuple[list[str], dict[str,
     findings = [f"GATE-C-NO-BLIND-REVIEW: {problem}" for problem in problems]
     if set(map(_norm, reviewers)) & set(map(_norm, builders)):
         findings.append(f"GATE-C-SELF-REVIEW: 盲審者與建置者相同，自己審自己不算獨立盲審。兩者其實不同時，{NAME_HINT}")
+    elif shared := {v for name in reviewers for v in vendors_of(name)} & {v for name in builders for v in vendors_of(name)}:
+        findings.append(f"GATE-C-SELF-REVIEW: 盲審者與建置者是同一家（{'、'.join(sorted(shared))}）的模型。同一家的模型互審不算獨立盲審，請改由另一家的模型或另一個人審查")
     return findings, {"builder": (builders or [""])[0], "reviewer": (reviewers or [""])[0]}
 
 

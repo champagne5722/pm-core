@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from fetch_gate_logs import DEFAULT_DAYS, FetchError, fetch
+from pm_gate import vendors_of
 
 CATEGORIES = ("P1", "P2", "P3-internal", "P3-external", "report", "other")
 LOW_RISK_TIERS = ("feasibility", "usability-routine")
@@ -46,7 +47,6 @@ HARDEN_MIN_REPEATS = 2
 CLOSING_NUMBERS = {"confusion_count": "看不懂次數", "user_caught_count": "親自抓漏次數",
                    "intervention_rounds": "介入回合數", "unclear_points": "沒講清楚的卡點數",
                    "traced_items": "對回目標句的設計條目數", "design_items": "設計條目總數"}
-VENDORS = {"Anthropic": r"claude|anthropic|\b(?:opus|sonnet|haiku)\b", "OpenAI": r"gpt|openai|codex", "Google": r"gemini|google"}
 
 
 def parse_ts(value: Any) -> dt.datetime | None:
@@ -80,10 +80,10 @@ def other_vendor(builder: str, reviewer: str) -> str:
         return "沒有審查者"
     if builder and re.sub(r"[\W_]+", "", builder.lower()) == re.sub(r"[\W_]+", "", reviewer.lower()):
         return "否"
-    a, b = ([v for v, rx in VENDORS.items() if re.search(rx, name, re.I)] for name in (builder, reviewer))
-    if len(a) != 1 or len(b) != 1:
-        return "無法判斷"
-    return "否" if a == b else "是"
+    a, b = vendors_of(builder), vendors_of(reviewer)
+    if a & b:
+        return "否"
+    return "是" if len(a) == len(b) == 1 else "無法判斷"
 
 
 def load_records(text: str) -> tuple[list[dict], int]:

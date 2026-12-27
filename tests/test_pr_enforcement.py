@@ -308,6 +308,18 @@ class TestRequirePrReview(PrCase):
             body = BODY.replace("- 建置者：model-alpha-1\n", builder)
             self.assertEqual(self.found(body, review("建置者：model-alpha-1\n" + VERDICT)), {self.NO_REVIEW}, "the builder is named in the description only")
 
+    def test_two_models_of_one_vendor_are_the_same_reviewer(self):
+        found = lambda builder, reviewer: self.gate_c(BODY.replace("model-alpha-1", builder), review(VERDICT.replace("model-beta-2", reviewer)))
+        for builder, reviewer, vendor in (("Claude Opus 4.6", "Claude Sonnet 4.6", "Anthropic"), ("claude-opus-5", "Haiku5", "Anthropic"), ("GPT-5", "OpenAI Codex", "OpenAI"),
+                                          ("Gemini 3 Pro", "Google Gemini 2.5", "Google"), ("Claude Opus 5 與 GPT-5", "Claude Sonnet 5", "Anthropic")):
+            result = found(builder, reviewer)
+            self.assertEqual(ids(result), {self.SELF}, (builder, reviewer))
+            self.assertIn(f"同一家（{vendor}）", result[0])
+            self.assertIn("同一家的模型互審不算", result[0])
+        for builder, reviewer in (("Claude Opus 5", "Gemini 3 Pro"), ("GPT-5 Codex", "Claude Sonnet 5"), ("Claude Opus 5", "王小明"), ("王小明", "陳大文"), ("模型甲 1.0", "模型甲 2.0"),
+                                  ("Claude Opus 5", "octopus-1"), ("Claude Opus 5（Gemini 協助查資料）", "Gemini 3 Pro")):
+            self.assertEqual(found(builder, reviewer), [], (builder, reviewer))
+
     def test_a_name_inside_brackets_is_blocked_with_the_way_to_fix_it(self):
         in_brackets = BODY.replace("model-alpha-1", "模型甲（1.0）")
         for body, reviewer, want in ((BODY, "（model-beta-2）", self.NO_REVIEW), (in_brackets, "模型甲（2.0）", self.SELF),

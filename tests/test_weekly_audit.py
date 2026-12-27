@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from helpers import run_cli
+from helpers import ROOT, run_cli
 
 import weekly_audit as wa
 
@@ -161,11 +161,14 @@ class TestModelSplitAndWeeklyNumbers(unittest.TestCase):
             ("Claude Opus 5", "Gemini 3 Pro", "是"), ("GPT-5 Codex", "claude-sonnet", "是"),
             ("Claude Opus 5", "Claude Sonnet 5", "否"), ("model-x", "Model X", "否"),
             ("Claude Opus 5", "", "沒有審查者"), ("Claude Opus 5", "產品負責人", "無法判斷"), ("", "Gemini", "無法判斷"),
-            ("Claude 與 Gemini", "GPT", "無法判斷"),
+            ("Claude 與 Gemini", "GPT", "無法判斷"), ("Claude 與 Gemini", "Gemini", "否"),
         ):
             row = run_audit([delivery(1, "a.md", builder=builder, reviewer=reviewer)])["model_split"][0]
             self.assertEqual(row["other_vendor"], verdict, (builder, reviewer))
 
+    def test_the_vendor_table_is_written_once(self):
+        written = [p.name for p in (ROOT / "pm-gate/bin").glob("*.py") if "sonnet" in p.read_text(encoding="utf-8").lower()]
+        self.assertEqual(written, ["pm_gate.py"])
 
     def test_traced_design_items_are_added_up(self):
         week = run_audit([delivery(1, "a.md", traced_items=11, design_items=12), delivery(1, "b.md", traced_items=3, design_items=3), delivery(1, "c.md")])["weekly_numbers"]
