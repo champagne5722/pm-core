@@ -180,6 +180,18 @@ class TestFetchGateLogs(unittest.TestCase):
         self.assertEqual([(c["catches"], c["false_positives"]) for c in rep["checks"]], [(1, 1)])
         self.assertEqual(rep["repos"], [{"repo": REPO, "records": 1, "problem": ""}])
 
+    def test_records_from_before_the_window_are_read_too(self):
+        now = dt.datetime.now(dt.timezone.utc)
+        def old(days):
+            return (now - dt.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rec = lambda days: json.dumps({"ts": old(days), "check_id": "GATE-A-NO-METRIC", "result": "pass"})
+        for days, proposed in ((44, True), (50, False)):  # the 40-day window needs a record from before it
+            self.rows = []
+            self.artifact("pm-gate-events-1-1", [rec(days)], days_ago=days)
+            self.artifact("pm-gate-events-2-1", [rec(1)])
+            rep = json.loads(self.audit("--repos", REPO, "--window-days", "40", "--json").stdout)
+            self.assertEqual([p["check_id"] for p in rep["pruning_candidates"]], ["GATE-A-NO-METRIC"] if proposed else [], days)
+
     def test_one_command_fails_when_nothing_is_readable(self):
         p = self.audit("--repos", "acme-org/private")
         self.assertEqual(p.returncode, 2)

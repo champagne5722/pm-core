@@ -174,7 +174,7 @@ class TestEventLog(CliCase):
         with mock.patch.dict(os.environ, {"GITHUB_REF": "refs/pull/7/merge"}):
             run_gate("--repo", self.repo, "--gate", "3", "--pr-body", body, "--pr-reviews", reviews, "--log-jsonl", log)
         row = next(r for r in map(json.loads, log.read_text(encoding="utf-8").splitlines()) if r.get("event") == "delivery")
-        self.assertEqual((row["delivery"], row["builder"], row["reviewer"]), ("refs/pull/7/merge", "Model Alpha 1", "model-beta-2"))
+        self.assertEqual((row["delivery"], row["change"], row["builder"], row["reviewer"]), ("refs/pull/7/merge", "refs/pull/7/merge", "Model Alpha 1", "model-beta-2"))
         self.assertEqual((row["confusion_count"], row["intervention_rounds"]), (1, None), "a missing number is null, never zero")
 
     def test_a_delivery_record_says_whether_the_whole_check_passed(self):
@@ -189,6 +189,15 @@ class TestEventLog(CliCase):
         self.assertEqual(passed(), ([True], 1))
         self.write("docs/error-log.md", "| 日期 | 類別 |\n| --- | --- |\n| 2026-12-20 |  |\n")
         self.assertEqual(passed(), ([False], 0), "a later gate blocked the same change")
+
+    def test_two_prs_that_update_one_delivery_file_are_two_deliveries(self):
+        self.write("project.yaml", "project: demo\ngates:\n  delivery_globs:\n    - deliveries/*.md\n")
+        self.write("deliveries/release.md", GOOD_DELIVERY)
+        log = self.repo / "out" / "gate.jsonl"
+        for ref in ("refs/pull/7/merge", "refs/pull/7/merge", "refs/pull/8/merge"):
+            with mock.patch.dict(os.environ, {"GITHUB_REF": ref}):
+                self.assertEqual(run_gate("--repo", self.repo, "--gate", "3", "--log-jsonl", log)[0], 0)
+        self.assertEqual(json.loads(run_cli("weekly_audit.py", "--input", log, "--json").stdout)["weekly_numbers"]["deliveries"], 2)
 
     def test_a_shared_id_says_which_of_its_checks_caught_something(self):
         log = self.repo / "out" / "gate.jsonl"

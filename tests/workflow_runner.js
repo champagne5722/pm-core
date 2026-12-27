@@ -33,6 +33,11 @@ if (input.mode === 'expression') {
           if (state.moments?.length) state.runs = state.moments.shift();
           return data({ workflow_runs: state.runs.filter(r => r.event === args.event && r.head_sha === args.head_sha && r.path.endsWith('/' + args.workflow_id)) });
         },
+        getWorkflowRun: async ({ run_id }) => {
+          need('actions');
+          if (state.moments?.length) state.runs = state.moments.shift();
+          return data(state.runs.find(r => r.id === run_id));
+        },
         listWorkflowRunArtifacts: async ({ run_id }) => { need('actions'); return data({ artifacts: state.artifacts?.[run_id] ?? [] }); },
         downloadArtifact: async ({ artifact_id }) => {
           need('actions');
@@ -42,6 +47,7 @@ if (input.mode === 'expression') {
         reRunWorkflow: async ({ run_id }) => {
           need('actions: write');
           if (state.rerun_error) fail(403, state.rerun_error);
+          if (state.overtaken) { state.moments = state.overtaken; delete state.overtaken; fail(403, 'This workflow is already running'); }
           if (state.runs.find(r => r.id === run_id).status !== 'completed') fail(403, 'This workflow is already running');
           (state.reruns ??= []).push(run_id);
         },

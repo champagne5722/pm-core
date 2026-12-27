@@ -5,17 +5,18 @@ Reads JSONL records written by `pm_gate.py --log-jsonl` plus hand-appended recor
 checks earn their keep. One JSON object per line:
 
   ts           ISO 8601 time (required)
-  result       catch | waiting | pass | false_positive | error; waiting = a new PR or a new push that nobody has reviewed yet, not a catch
+  result       catch | waiting | pass | false_positive; waiting = a new PR or a new push that nobody has reviewed yet, not a catch
   change       the PR the record belongs to; a check that catches the same PR again is one catch
-  check_id     id of the automated check (absent on errors nobody checks yet)
+  check_id     id of the automated check
   items        which of the checks that share one id it was about, as {"止損線": "catch", "不做範圍": "pass"}; same values as result
   category     P1 | P2 | P3-internal | P3-external | report | other (derived from check_id when absent)
   risk_tier    feasibility | usability-routine | usability-new-flow | value | viability-irreversible
   escalated    true when a decision-maker was interrupted
-  error_class  short name of the mistake, used to spot repeats that still have no check
 
-Delivery records ("event": "delivery") also carry passed, builder, reviewer and the closing numbers. Only a change whose newest record passed is counted. A PR that passed as a small fix,
-without a spec, leaves an "event": "small_fix" record with the same key.
+Mistakes are not recorded here: they belong in the error log of the project, which gate 4 checks.
+
+Delivery records ("event": "delivery") also carry passed, builder, reviewer and the closing numbers. A PR that is a small fix, without a spec, leaves an "event": "small_fix" record
+instead. Only the newest check of each PR is counted, and only when it passed.
 
 Usage:
   weekly_audit.py --repos OWNER/NAME [OWNER/NAME ...] [--input manual.jsonl]   fetch the CI logs, then one page for all
@@ -42,9 +43,8 @@ CATEGORIES = ("P1", "P2", "P3-internal", "P3-external", "report", "other")
 LOW_RISK_TIERS = ("feasibility", "usability-routine")
 RISK_TIERS = LOW_RISK_TIERS + ("usability-new-flow", "value", "viability-irreversible")
 UNTIERED = "未分級"
+SPARE_DAYS = 7  # a check is only judged when it already ran before the window, so read a little further back
 PRUNE_ADVICE = "建議檢討移除或合併"
-HARDEN_ADVICE = "建議升級為硬閘門"
-HARDEN_MIN_REPEATS = 2
 CLOSING_NUMBERS = {"confusion_count": "看不懂次數", "user_caught_count": "親自抓漏次數",
                    "intervention_rounds": "介入回合數", "unclear_points": "沒講清楚的卡點數",
                    "traced_items": "對回目標句的設計條目數", "design_items": "設計條目總數"}
@@ -139,7 +139,6 @@ def audit(records: list[dict], now: dt.datetime, window_days: int = 28, skipped:
     distribution = Counter({c: 0 for c in CATEGORIES})
     per_check: dict[str, dict[str, Counter]] = {}  # check id -> item -> results; the item is empty for the id as a whole
     attention = Counter({t: 0 for t in RISK_TIERS + (UNTIERED,)})
-    unchecked_errors: Counter = Counter()
     billed_specs: set = set()
     caught: set = set()
     for r in window:
@@ -154,18 +153,14 @@ def audit(records: list[dict], now: dt.datetime, window_days: int = 28, skipped:
                 caught.add(key)
             if cid and outcome in ("catch", "waiting", "pass", "false_positive") and not repeated:
                 per_check.setdefault(cid, {}).setdefault(item, Counter())[outcome] += weight
-        if repeated:
-            continue
-        if result in ("catch", "error"):
+        if result == "catch" and not repeated:
             distribution[category_of(r)] += weight
         spec_key = (r.get("repo"), r.get("project"), r["spec"]) if r.get("spec") else None
-        if r.get("escalated") is True and spec_key not in billed_specs:
+        if r.get("escalated") is True and (spec_key not in billed_specs if spec_key else not repeated):
             if spec_key:
-                billed_specs.add(spec_key)  # repeated gate runs on one spec are one interruption
+                billed_specs.add(spec_key)  # repeated gate runs on one spec are one interruption; two specs in one PR are two
             tier = r.get("risk_tier")
             attention[tier if tier in RISK_TIERS else UNTIERED] += 1
-        if result == "error" and not cid and r.get("error_class"):
-            unchecked_errors[str(r["error_class"])] += weight
 
     checks: list[dict[str, Any]] = []
     pruning: list[dict[str, Any]] = []
@@ -180,22 +175,18 @@ def audit(records: list[dict], now: dt.datetime, window_days: int = 28, skipped:
         else:  # the id earns its keep; maybe not every check that shares it
             pruning += [{"check_id": cid, "item": row["item"], "reason": why, "advice": PRUNE_ADVICE} for row in items if (why := _prune_reason(row, window_days))]
 
-    latest: dict[tuple, dict] = {}  # one PR is checked many times; only its newest record counts
-    for r in window:
-        if r.get("event") in ("delivery", "small_fix"):
-            key = (r.get("repo"), r.get("project"), r.get("delivery"))
-            if key not in latest or r["_ts"] >= latest[key]["_ts"]:
-                latest[key] = r
+    newest: dict[tuple, dt.datetime] = {}  # one PR is checked many times; only its newest check counts, which may have written several files
+    latest: dict[tuple, dict] = {}
+    for r in sorted((r for r in window if r.get("event") in ("delivery", "small_fix")), key=lambda r: r["_ts"], reverse=True):
+        pr = (r.get("repo"), r.get("project"), r.get("change") or r.get("delivery"))
+        if r["_ts"] == newest.setdefault(pr, r["_ts"]):
+            latest[(pr, r.get("delivery"))] = r
     latest = {key: r for key, r in latest.items() if r.get("passed") is True}  # still blocked, or waiting for a review, is not delivered
     split = Counter((str(r.get("builder") or ""), str(r.get("reviewer") or "")) for r in latest.values() if r["event"] == "delivery")
     recent = [r for r in latest.values() if r["_ts"] >= now - dt.timedelta(days=7)]
     this_week = [r for r in recent if r["event"] == "delivery"]
     numbers = {k: [r[k] for r in this_week if type(r.get(k)) is int] for k in CLOSING_NUMBERS}
 
-    hardening = [
-        {"error_class": name, "count": n, "advice": HARDEN_ADVICE}
-        for name, n in sorted(unchecked_errors.items(), key=lambda kv: (-kv[1], kv[0])) if n >= HARDEN_MIN_REPEATS
-    ]
     low_over = {t: attention[t] for t in LOW_RISK_TIERS if attention[t]}
     return {
         "window": {"days": window_days, "start": start.isoformat(), "end": now.isoformat(),
@@ -208,7 +199,6 @@ def audit(records: list[dict], now: dt.datetime, window_days: int = 28, skipped:
         "weekly_numbers": {"deliveries": len(this_week), "small_fixes": len(recent) - len(this_week), "totals": {k: sum(v) for k, v in numbers.items()},
                            "unfilled": {k: len(this_week) - len(v) for k, v in numbers.items()}},
         "pruning_candidates": pruning,
-        "hardening_candidates": hardening,
     }
 
 
@@ -273,18 +263,13 @@ def render_md(rep: dict[str, Any]) -> str:
         lines += _table(["檢查", "原因", "建議"], [[p["check_id"] + (f"（{_cell(p['item'])}）" if p.get("item") else ""), p["reason"], p["advice"]] for p in rep["pruning_candidates"]])
     else:
         lines.append("沒有修剪候選。")
-    lines += ["", "## 7. 升級為硬閘門的候選", ""]
-    if rep["hardening_candidates"]:
-        lines += _table(["錯誤類別", "發生次數", "建議"], [[h["error_class"], h["count"], h["advice"]] for h in rep["hardening_candidates"]])
-    else:
-        lines.append("沒有重複發生且尚未自動檢查的錯誤。")
     return "\n".join(lines) + "\n"
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Weekly anti-rot health audit")
     ap.add_argument("--repos", nargs="+", default=[], metavar="OWNER/NAME", help="Fetch the CI logs of these repos first")
-    ap.add_argument("--input", default="", help="JSONL file of gate and error records; with --repos, extra hand-written records")
+    ap.add_argument("--input", default="", help="JSONL file of gate records; with --repos, extra hand-written records")
     ap.add_argument("--window-days", type=int, default=28)
     ap.add_argument("--format", choices=["md", "json"], default="md")
     ap.add_argument("--json", action="store_true", help="Same as --format json")
@@ -306,7 +291,7 @@ def main(argv: list[str] | None = None) -> int:
     for repo in dict.fromkeys(args.repos):
         found, bad, problem = [], 0, ""
         try:
-            found, bad = load_records("\n".join(fetch(repo, max(DEFAULT_DAYS, args.window_days))[0]))
+            found, bad = load_records("\n".join(fetch(repo, max(DEFAULT_DAYS, args.window_days + SPARE_DAYS))[0]))
         except FetchError as exc:
             problem = " ".join(str(exc).split())
         records += [{**r, "repo": repo} for r in found]

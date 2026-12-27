@@ -196,6 +196,22 @@ class TestReviewUnlocksTheMerge(PullRequestCase):
         self.assertEqual(self.review_event(), "success")
         self.assertTrue(self.mergeable())
 
+    def test_a_rerun_lost_to_another_reviewer_waits_and_tries_again(self):
+        self.pull_request_event()
+        done = self.state["runs"][0]
+        for status in ("queued", "in_progress"):
+            self.state["overtaken"] = [[{**done, "status": status}], [{**done, "status": "in_progress"}], [done]]
+            self.assertEqual(self.review_event(), "success", self.jobs[-1].log)
+            self.assertTrue(self.mergeable())
+        row = self.records()
+        self.assertEqual((row["waiting"], row["passes"]), (1, 2), "the records of one attempt are kept once")
+
+    def test_a_refused_rerun_does_not_copy_the_records(self):
+        self.pull_request_event()
+        self.state["rerun_error"] = "Resource not accessible by integration"
+        self.assertEqual(self.review_event(), "failure")
+        self.assertEqual(self.records()["waiting"], 1, "the first artifact is still there")
+
     def test_only_the_newest_run_of_this_commit_is_rerun(self):
         self.pull_request_event()
         self.pull_request_event()
@@ -276,7 +292,7 @@ class TestHandoffBehaviour(WorkflowCase):
     BOARD = "狀態：待評估 2026-12-20 18:30\n目標與三個 P：P1 完成率 >= 92%；P2 三步內結帳；P3 docs/a.md\n已定案決定：無\n下一步：補規格\n"
 
     def run_job(self, event="issues", comments=(), actor="someone", body=BOARD, created_at="2026-12-20T01:00:00Z", **issue):
-        self.state = {"issue": {"body": body, "created_at": created_at}, "comments": [{"id": i, "user": {"login": who}, "body": "x", "created_at": at} for i, (who, at) in enumerate(comments, 1)]}
+        self.state = {"issue": {"body": body, "created_at": created_at}, "comments": [{"id": i, "user": {"login": who}, "body": text[0] if text else "x", "created_at": at} for i, (who, at, *text) in enumerate(comments, 1)]}
         return Job(HANDOFF, self.base / "runner", self.origin, self.state, event, {"issue": {"number": 3, **issue}}, actor).run()
 
     def test_utc_comments_are_compared_with_the_local_board_to_the_minute(self):
@@ -285,7 +301,14 @@ class TestHandoffBehaviour(WorkflowCase):
         self.assertEqual(self.run_job(comments=[("owner", "2026-12-20T10:31:00Z")]), "failure")
         self.assertIn("2026-12-20 18:31", self.state["comments"][-1]["body"])
         self.assertEqual(self.run_job(comments=[("owner", "2026-12-20T10:31:00Z"), ("owner", "2026-12-19T01:00:00Z")]), "failure", "the newest one counts")
-        self.assertEqual(self.run_job(comments=[(BOT, "2026-12-21T10:31:00Z")]), "success", "its own comment is not news")
+        self.assertEqual(self.run_job(comments=[("owner", "2026-12-19T16:05:00Z")], body=self.BOARD.replace("2026-12-20 18:30", "2026-12-20 00:04")), "failure")
+        self.assertIn("狀態：待評估 2026-12-20 00:05\n", self.state["comments"][-1]["body"], "midnight is 00, never 24")
+
+    def test_only_its_own_result_comment_is_not_news(self):
+        result, late = "<!-- pm-handoff-gate -->\n## 交接白板檢查：未通過\n", "2026-12-21T10:31:00Z"
+        self.assertEqual(self.run_job(comments=[(BOT, late, result)]), "success")
+        for who, text in (("owner", result), ("owner", f"結論改了\n\n{result}"), ("agent[bot]", result), (BOT, "每日彙整：需求改了"), (BOT, f"> {result}")):
+            self.assertEqual(self.run_job(comments=[(who, late, text)]), "failure", (who, text))
 
     def test_issues_opened_before_the_start_date_get_no_comment(self):
         config = (self.origin / "project.yaml").read_text(encoding="utf-8")

@@ -43,11 +43,12 @@ jobs:
                   core.warning(`前一次的檢查紀錄沒有保留：${e.message}`);
                 }
                 try {
-                  await github.rest.actions.reRunWorkflow({ ...context.repo, run_id: run.id });
+                  return void await github.rest.actions.reRunWorkflow({ ...context.repo, run_id: run.id });
                 } catch (e) { // forks get a read-only credential; GitHub allows 50 reruns within 30 days
-                  core.setFailed(`無法重跑合併前檢查：${e.message}。${manual}`);
-                }
-                return;
+                  for (const f of fs.readdirSync('/tmp/pm-earlier')) fs.rmSync(`/tmp/pm-earlier/${f}`); // nothing was replaced, so keep no second copy
+                  const { data: now } = await github.rest.actions.getWorkflowRun({ ...context.repo, run_id: run.id });
+                  if (now.status === 'completed') return core.setFailed(`無法重跑合併前檢查：${e.message}。${manual}`);
+                } // another reviewer was first: that rerun may have read the reviews too early, so wait for it and rerun again
               }
               await new Promise(done => setTimeout(done, 5000));
             }

@@ -218,7 +218,7 @@ class TestMinutePrecision(HandoffCase):
 
     def test_workflows_send_minutes_and_issue_template_asks_for_them(self):
         text = (ROOT / "starter-template/.github/workflows/pm-handoff-gate.yml").read_text(encoding="utf-8")
-        for needle in ("'en-CA'", "'en-GB'", "hour: '2-digit', minute: '2-digit', hour12: false", "BOARD_TIMEZONE: Asia/Taipei",
+        for needle in ("'en-CA'", "'en-GB'", "hour: '2-digit', minute: '2-digit', hourCycle: 'h23'", "BOARD_TIMEZONE: Asia/Taipei",
                        "`${day(new Date(latest))} ${clock(new Date(latest))}`", "core.setOutput('latest_comment_date', stamp)"):
             self.assertIn(needle, text)
         self.assertIn("狀態：待評估 YYYY-MM-DD HH:MM\n", (ROOT / "starter-template/.github/ISSUE_TEMPLATE/work-item.md").read_text(encoding="utf-8"))

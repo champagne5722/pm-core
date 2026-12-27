@@ -1852,7 +1852,7 @@ def _log_events(log_path: str, project: Any, gate: str, findings: list[str], ext
         if cid in CHECK_ITEMS:
             rec["items"] = {item: "catch" if (cid, item) in caught_items else missed for item in CHECK_ITEMS[cid]}
         records.append(rec)
-    records += [{"ts": ts, "project": project, "gate": gate, **e} for e in extra]
+    records += [{"ts": ts, "project": project, "gate": gate, **change, **e} for e in extra]
     path = Path(log_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as fh:

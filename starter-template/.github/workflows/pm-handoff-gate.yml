@@ -35,11 +35,11 @@ jobs:
             const { data: issue } = await github.rest.issues.get(target);
             const comments = await github.paginate(github.rest.issues.listComments, { ...target, per_page: 100 });
             const latest = comments
-              .filter(c => c.user?.login !== 'github-actions[bot]' && !(c.body || '').includes('<!-- pm-handoff-gate -->'))
+              .filter(c => !(c.user?.login === 'github-actions[bot]' && (c.body || '').startsWith('<!-- pm-handoff-gate -->'))) // only its own result
               .map(c => c.created_at).sort().pop();
             const timeZone = process.env.BOARD_TIMEZONE;
             const day = d => new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
-            const clock = d => new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hour12: false }).format(d);
+            const clock = d => new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(d);
             const stamp = latest ? `${day(new Date(latest))} ${clock(new Date(latest))}`.trim() : ''; // YYYY-MM-DD HH:MM
             fs.writeFileSync('/tmp/issue.md', issue.body || '');
             core.setOutput('latest_comment_date', stamp);
