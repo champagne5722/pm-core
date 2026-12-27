@@ -493,11 +493,26 @@ def _drop_comments(text: str) -> str:
     return re.sub(r"<!--[\s\S]*?-->", lambda m: "\n" * m.group(0).count("\n"), text)
 
 
+def _drop_quotes(text: str) -> str:
+    """Text without the lines quoted from somebody else, also as a list item. "- >= 92%" and "- > 92%" are numbers, not quotes. Line numbers stay the same."""
+    return re.sub(r"(?m)^[ \t]*(?:>|(?:(?:[-*+]|\d+[.)])[ \t]+)+>(?!=|[ \t]*\d[^:：\n]*$)).*$", "", text)
+
+
+def _own_words(text: str) -> str:
+    """What the author of a PR description or a review says there, without comments, quotes and code blocks. Every rule about those two texts reads this."""
+    return _drop_code(_drop_quotes(_drop_comments(text)))
+
+
 def _drop_code(text: str) -> str:
-    """Text without code blocks: fenced ones, <pre> and <code>, and lines indented by four spaces or a tab after a blank line."""
-    kept, fence, tag, indented, previous = [], "", "", False, ""
+    """Text without code blocks: fenced ones, <pre> and <code>, and lines indented by four spaces or a tab after a blank line.
+
+    Inside a list item the four spaces count from its text, and <code> within one line is the same as `code`. Dropped lines stay as blank ones.
+    """
+    kept, fence, tag, indented, previous, item = [], "", "", False, "", 0  # item: where the text of the current list item starts
     lines = text.splitlines()
     for i, line in enumerate(lines):
+        if not fence and not tag:
+            line = re.sub(r"(`+)[^`]+\1|<code\b[^>]*>([^<`]+)</code>", lambda c: f"`{c.group(2)}`" if c.group(2) else c.group(0), line, flags=re.I)
         if not fence and not tag:  # a tag that is only mentioned in `code` opens nothing, nor does a <code> that is never closed
             m = re.search(r"<(pre|code)\b", re.sub(r"(`+)[^`]+\1", lambda c: " " * len(c.group(0)), line), re.I)
             if m and (m.group(1).lower() == "pre" or re.search("</code>", "\n".join([line[m.end():], *lines[i + 1:]]), re.I)):
@@ -507,19 +522,27 @@ def _drop_code(text: str) -> str:
         if tag:
             _, closed, line = re.search(rf"^(.*?)(</{tag}>|$)(.*)$", line, re.I).groups()
             if not closed:
+                kept.append("")
                 continue
             tag = ""
         m = re.match(r"\s*(?:[-*+]\s+)?(`{3,}(?!.*`)|~{3,})(.*)$", line)
         if fence:
             if m and m.group(1).startswith(fence) and not m.group(2).strip():
                 fence = ""
+            kept.append("")
             continue
         if m:
             fence = m.group(1)
+            kept.append("")
             continue
-        indented = bool(re.match(r"(?: {4}|\t)", line)) and (indented or not previous.strip())
-        if not indented:
-            kept.append(line)
+        wide = line.expandtabs(4)
+        indent = len(wide) - len(wide.lstrip())
+        if line.strip() and (not previous.strip() or HEADING_RE.match(line)):
+            item = min(item, indent)  # text further to the left ends the list item
+        indented = indent >= item + 4 and (indented or not previous.strip())
+        bullet = None if indented else re.match(r"\s*(?:[-*+]|\d+[.)])\s+(?=\S)", wide)
+        item = bullet.end() if bullet else item
+        kept.append("" if indented else line)
         previous = line
     return "\n".join(kept)
 
@@ -867,7 +890,7 @@ def _approved(text: str) -> bool:
 def check_settings_change(changed: set[str], pr_body: str) -> list[str]:
     """The PR is checked with its own version of these files, so changing them always needs an approval in the PR text."""
     touched = [path for path in GATE_SETTINGS if path in changed]
-    if not touched or _approved(_drop_empty_fields(_drop_comments(pr_body))):
+    if not touched or _approved(_drop_empty_fields(pr_body)):
         return []
     return [_finding(f"GATE-A-P2-NO-DECISION-APPROVAL: 本次變更改到把關設定（{'、'.join(touched)}），PR 說明必須寫「決策者核准：核准人，日期」，例如「決策者核准：王小明，2026-12-20」。{APPROVAL_HINT}", "改把關設定的核准")]
 
@@ -1278,11 +1301,6 @@ def _declared(text: str, label: str) -> list[str]:
     return [m.group(1).strip("*_`| \t。") for m in map(rx.match, text.splitlines()) if m]
 
 
-def _drop_quotes(text: str) -> str:
-    """Text without the lines quoted from somebody else."""
-    return re.sub(r"(?m)^\s*>.*$", "", text)
-
-
 def _verdicts(text: str) -> list[str]:
     """Every verdict in the review: what follows "審查結論" and a colon, or the line below it when that is empty or the words are a heading.
 
@@ -1391,7 +1409,7 @@ def small_fix(pr_body: str, changed: set[str] | None, gates: dict[str, Any]) -> 
 
     Nobody can tell from the text whether a change is really small, so the files it touches decide. Deleted files count too.
     """
-    text = _drop_empty_fields(_drop_comments(pr_body))
+    text = _drop_empty_fields(pr_body)
     sizes = [re.sub(r"[（(][^）)]*[）)]", "", v).strip("*_`| \t。") for v in _declared(text, L_SIZE)]
     if not sizes or not all(map(SMALL_RE.fullmatch, sizes)):
         return None
@@ -1429,9 +1447,8 @@ def check_pr_review(pr_body: str, pr_reviews: str) -> tuple[list[str], dict[str,
     submitted = [r for r in data.get("reviews", []) if r["state"] in ("CHANGES_REQUESTED", "DISMISSED") or (r["body"].strip() and r["state"] != "PENDING")]
     counted = sorted((r for r in submitted if r["permission"] in WRITE_PERMISSIONS), key=lambda r: r["submitted_at"])
     latest = counted[-1] if counted else None
-    text = _drop_code(_drop_quotes(_drop_comments(latest["body"]))) if latest else ""  # a quoted verdict or an example is not this verdict
-    described = _drop_quotes(_drop_comments(pr_body))
-    builders, reviewers = _pr_identities(described, L_BUILDER), _pr_identities(text, L_REVIEWER)
+    text = _own_words(latest["body"]) if latest else ""  # a quoted verdict or an example is not this verdict
+    builders, reviewers = _pr_identities(pr_body, L_BUILDER), _pr_identities(text, L_REVIEWER)
     passed = any(map(PASS_RE.fullmatch, _declared(text, L_VERDICT))) and all(map(PASS_RE.fullmatch, _verdicts(text)))
 
     problems = [] if builders else [("建置者", f"PR 說明沒有寫明建置者（{NAME_HINT}）")]
@@ -1456,7 +1473,7 @@ def check_pr_review(pr_body: str, pr_reviews: str) -> tuple[list[str], dict[str,
     findings = [_finding(f"GATE-C-NO-BLIND-REVIEW: {problem}", item) for item, problem in problems]
     if set(map(_norm, reviewers)) & set(map(_norm, builders)):
         findings.append(_finding(f"GATE-C-SELF-REVIEW: 盲審者與建置者相同，自己審自己不算獨立盲審。兩者其實不同時，{NAME_HINT}", "同一個名稱"))
-    elif shared := _named_vendors(text, L_REVIEWER) & _named_vendors(described, L_BUILDER):
+    elif shared := _named_vendors(text, L_REVIEWER) & _named_vendors(pr_body, L_BUILDER):
         findings.append(_finding(f"GATE-C-SELF-REVIEW: 盲審者與建置者是同一家（{'、'.join(sorted(shared))}）的模型。同一家的模型互審不算獨立盲審，請改由另一家的模型或另一個人審查", "同一家廠商"))
     return findings, {"builder": (builders or [""])[0], "reviewer": (reviewers or [""])[0]}
 
@@ -1864,7 +1881,7 @@ def main(argv: list[str] | None = None) -> int:
     gates = _gates(cfg)
     project = cfg.get("project")
     changed = _changed_paths(_read(Path(args.diff_files))) if args.diff_files else None
-    pr_body = _read(Path(args.pr_body)) if args.pr_body else ""
+    pr_body = _own_words(_read(Path(args.pr_body))) if args.pr_body else ""
 
     out: dict[str, Any] = {"project": project, "gate": gate}
     log: list[tuple[str, list[str], list[dict[str, Any]]]] = []  # (gate, findings, spec and delivery records)
@@ -1890,14 +1907,13 @@ def main(argv: list[str] | None = None) -> int:
         spec_files = [] if specs and args.refresh_lock else [p for p in _glob_files(repo, gates.get("spec_globs"), changed) if p.resolve() not in named]
         require_spec = gates.get("require_pr_spec") is True and bool(args.pr_body) and not specs and not spec_files and not is_small
         if require_spec:
-            spec_files = specs_mentioned(_drop_comments(pr_body), _glob_files(repo, gates.get("spec_globs")), repo)
+            spec_files = specs_mentioned(pr_body, _glob_files(repo, gates.get("spec_globs")), repo)
         specs += [(p, _lock_of(p)) for p in spec_files]
         results = [analyze_spec(p, repo, lock_path=lk, refresh_lock=args.refresh_lock, ssot_dirs=ssot_dirs) for p, lk in specs]
         missing_spec: list[str] = []
         if require_spec and not results:
-            text = _drop_comments(pr_body)
-            if field(text, L_SUCCESS) is not None or field(text, L_GOAL) is not None:
-                results = [analyze_spec_text(text, PR_NAME, repo, repo, inside_only=True, ssot_dirs=ssot_dirs)]
+            if field(pr_body, L_SUCCESS) is not None or field(pr_body, L_GOAL) is not None:
+                results = [analyze_spec_text(pr_body, PR_NAME, repo, repo, inside_only=True, ssot_dirs=ssot_dirs)]
             else:
                 missing_spec = ["GATE-A-MISSING-SPEC: 本次變更缺少符合三個 P 的規格文件（請在設定的規格資料夾新增規格，或在變更說明中連結既有規格檔）"]
         stale = stale_specs([p for p in _glob_files(repo, gates.get("spec_globs")) if p not in spec_files and p.resolve() not in named], repo, changed) if changed else []
@@ -1931,7 +1947,7 @@ def main(argv: list[str] | None = None) -> int:
             gate_c += found
             records += [{"delivery": p.relative_to(repo).as_posix(), **people, **numbers}] if p in deliveries else []
         if review_pr and not deliveries:  # the description stands in for the delivery file
-            text = _drop_empty_fields(_drop_comments(pr_body))
+            text = _drop_empty_fields(pr_body)
             found, numbers = _closing(PR_NAME, text)
             gate_c += ([] if pm_reports else _proof_findings(PR_NAME, text)) + found
             records.append({"delivery": _pr_key(), **people, **numbers})

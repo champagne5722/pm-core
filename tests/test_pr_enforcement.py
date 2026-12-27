@@ -616,6 +616,80 @@ class TestGateSettingsNeedApproval(PrCase):
         self.assertIn(f'"check_id": "{self.ID}", "category": "P2", "result": "catch"', log.read_text(encoding="utf-8"))
 
 
+class TestQuotesAndExamplesInTheDescription(PrCase):
+    """What the PR description quotes or shows in a code block is not said by its author, for every rule that reads the description."""
+    APPROVAL = "決策者核准：王小明，2026-12-20"
+    CARD = "變更大小：小修\n做了什麼：改正首頁兩個錯字\n怎麼確認：開啟首頁，逐字比對公司簡介\n"
+
+    @staticmethod
+    def shown(text):
+        """The same lines, in each form that a reader sees as a quote or an example."""
+        lines = text.strip("\n").splitlines()
+        return ("".join(f"> {l}\n" for l in lines), "".join(f"- > {l}\n" for l in lines), "```\n" + "\n".join(lines) + "\n```\n", "~~~markdown\n" + "\n".join(lines) + "\n~~~\n",
+                "".join(f"    {l}\n" for l in lines), "<pre>\n" + "\n".join(lines) + "\n</pre>\n")
+
+    def test_an_approval_that_is_only_quoted_or_shown_is_no_approval(self):
+        found = lambda body: ids(self.gate("1", ["project.yaml"], body)[1]["gate_a"])
+        for example in self.shown(self.APPROVAL):
+            body = "調整 project.yaml 的把關設定，核准紀錄待補。\n\n" + example
+            self.assertEqual(found(body), {"GATE-A-P2-NO-DECISION-APPROVAL"}, body)
+            self.assertEqual(found(body + "\n" + self.APPROVAL + "\n"), set(), "the author's own line counts")
+
+    def test_a_small_fix_that_is_only_quoted_or_shown_is_no_small_fix(self):
+        self.config("require_pr_spec", "require_pr_review")
+        self.write("docs/workflow.md", "舊\n")
+        git = ["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-qm", "x"], check=True)
+        self.write("docs/workflow.md", "新\n")
+
+        def found(body):
+            code, out = self.gate("all", ["docs/workflow.md"], body, [], "--base", "HEAD")
+            self.assertEqual(code, 0 if out["ok"] else 1)
+            return ids(out["gate_a"] + out["gate_c"])
+        for example in self.shown(self.CARD):
+            body = "更新流程說明文件，小修格式範例如下：\n\n" + example
+            self.assertLessEqual({"GATE-A-MISSING-SPEC", "GATE-C-NO-BLIND-REVIEW"}, found(body), body)
+            self.assertEqual(found(self.CARD + "\n範例：\n\n" + example.replace("小修", "一般")), set(), "an example does not undo the author's own card")
+
+    def test_a_builder_that_is_only_shown_is_not_the_builder(self):
+        self.config("require_pr_review")
+        found = lambda body: ids(self.gate("3", ["src/app.py"], body, [review()])[1]["gate_c"])
+        for example in self.shown("建置者：model-beta-2"):
+            self.assertEqual(found("本次附上範本範例：\n\n" + example + "\n" + BODY), set(), example)
+            self.assertEqual(found("本次附上範本範例：\n\n" + example + "\n" + BODY.replace("- 建置者：model-alpha-1\n", "")), {"GATE-C-NO-BLIND-REVIEW"}, example)
+
+    def test_evidence_and_closing_notes_that_are_only_shown_prove_nothing(self):
+        self.config("require_pr_review")
+        found = lambda body: ids(self.gate("3", ["src/app.py"], body, [review()])[1]["gate_c"])
+        for example in self.shown(EVIDENCE + "- 缺口：無\n" + CLOSING):
+            self.assertEqual(found("- 建置者：model-alpha-1\n\n範例：\n\n" + example), {"GATE-C-NO-EVIDENCE", "GATE-C-NO-GAP-STATEMENT", "GATE-C-CLOSING-INCOMPLETE"}, example)
+
+    def test_a_spec_that_is_only_shown_is_no_spec(self):
+        self.config("require_pr_spec")
+        found = lambda body: ids(self.gate("1", ["src/app.py"], body)[1]["gate_a"])
+        for example in self.shown(spec_text()):
+            self.assertEqual(found("規格範例：\n\n" + example), {"GATE-A-MISSING-SPEC"}, example[:20])
+
+    def test_ordinary_ways_to_write_are_not_taken_for_quotes_or_code(self):
+        self.config("require_pr_review")
+        found = lambda body: ids(self.gate("3", ["src/app.py"], body, [review()])[1]["gate_c"])
+        for old, new in (("測試紀錄第 12 筆", "<code>python3 -m unittest</code>"), ("測試紀錄第 12 筆", "`python3 -m unittest`"),
+                         (CHAIN, "- 商業回推鏈：\n\n    - 營收來自回訪客戶，所以先減步驟\n"), (CHAIN, "1. 商業回推鏈：\n\n    營收來自回訪客戶，所以先減步驟\n"),
+                         ("- 缺口：無\n", "- 缺口：\n\n    - 跨幣別還沒測\n"), ("## 建置\n", "```\nRan 12 tests\nOK\n```\n\n## 建置\n")):
+            self.assertIn(old, BODY)
+            self.assertEqual(found(BODY.replace(old, new)), set(), new)
+        self.config("require_pr_spec")
+        for success in ("\n  - >= 92% 的結帳完成率", "\n  - > 92% 的結帳完成率"):
+            self.assertEqual(ids(self.gate("1", ["src/app.py"], spec_text(success=success))[1]["gate_a"]), set(), success)
+
+    def test_the_line_number_is_the_one_in_the_description(self):
+        self.config("require_pr_spec")
+        body = "```\n範例\n```\n\n\n> 引用\n\n" + spec_text(basis="[術語表](GLOSSARY.md)，待查證")
+        line = next(i for i, l in enumerate(body.splitlines(), 1) if "待查證" in l)
+        self.assertIn(f"第 {line} 行", " ".join(self.gate("1", ["src/app.py"], body)[1]["gate_a"]))
+
+
 class TestSummary(PrCase):
     def summary(self, *args):
         path = self.base / "out" / "summary.md"
