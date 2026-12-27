@@ -48,11 +48,12 @@ class TestP1SuccessDefinition(Gate1Case):
         for stub in STUBS:
             for field, want in (("success", "GATE-A-NO-METRIC"), ("guardrail", "GATE-A-P1-NO-GUARDRAIL"), ("boundary", "GATE-A-P1-NO-BOUNDARY"), ("stop", "GATE-A-P1-NO-BOUNDARY"), ("verify", "GATE-A-NO-METRIC")):
                 self.assertEqual(self.gate(**{field: stub}), {want}, (field, stub))
-        for stub in ("待補", "TBD，之後再寫", "TODO", "尚未", "尚未整理", "還沒想到", "之後再補"):
+        for stub in ("待補", "TBD，之後再寫", "TODO", "尚未", "尚未整理", "還沒想到", "之後再補", "之後補上", "稍後補", "晚點補"):
             self.assertEqual(self.gate(unknowns=stub), {"GATE-A-P3-NO-UNKNOWNS"}, stub)
 
     def test_words_that_only_look_like_a_placeholder_pass(self):
-        for text in ("尚未付款的訂單比例 < 3%", "待補貨訂單 0 件", "尚未完成付款的訂單 < 3%", "之後再購率 >= 30%", "「待確認」狀態的訂單 < 5 件", "待補償金額 < 100 元", "尚未定價的商品 0 件", "客訴率 < 1%，之後再看退款率"):
+        for text in ("尚未付款的訂單比例 < 3%", "待補貨訂單 0 件", "尚未完成付款的訂單 < 3%", "之後再購率 >= 30%", "「待確認」狀態的訂單 < 5 件", "待補償金額 < 100 元", "尚未定價的商品 0 件", "客訴率 < 1%，之後再看退款率",
+                     "之後補貨的訂單 < 3%", "之後補貨訂單 0 件", "稍後補繳的款項 < 2%", "之後補寄件數 < 5 件", "之後補上的欄位 0 個", "之後完成付款的訂單 < 3%"):
             for field in ("success", "guardrail", "boundary", "stop"):
                 self.assertEqual(self.gate(**{field: text}), set(), (field, text))
         self.assertEqual(self.gate(boundary="之後再做的匯出功能"), set())

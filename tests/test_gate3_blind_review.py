@@ -136,7 +136,7 @@ class TestEveryClaimNeedsItsOwnEvidence(Gate3Case):
 
     def test_the_gap_statement_must_say_something(self):
         table = "\n## 證據對照\n\n| 完成聲明 | 證據 |\n| --- | --- |\n| 折扣正確套用 | 28 筆比對 |\n"
-        for gap in ("待補", "待補，之後再寫", "TBD", "TODO", "尚未", "尚未整理", "之後再補", ""):
+        for gap in ("待補", "待補，之後再寫", "TBD", "TODO", "尚未", "尚未整理", "之後再補", "之後補上", "晚點補", ""):
             for form in (f"\n- 缺口：{gap}\n", f"\n缺口說明：{gap}\n", f"\n## 缺口\n\n{gap}\n", f"\n| 缺口 | {gap} |\n", f"\n- 缺口：\n  - {gap}\n"):
                 self.assertEqual(ids(self.found(table + form)), {"GATE-C-NO-GAP-STATEMENT"}, form)
         self.assertEqual(ids(self.found(self.table("| 步驟減為 3 步 | 測試紀錄第 12 筆 | 待補 |\n"))), {"GATE-C-NO-GAP-STATEMENT"})

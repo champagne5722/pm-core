@@ -139,9 +139,13 @@ _LEAD, _END = r"^(?:[^\w「『“\"`]|_)*(?:目前|現階段|暫時?)?", r"(?!\w
 _NOT_YET = r"(?:尚未|還沒有?)"
 _DECIDE, _WRITE = r"(?:決定|確定|定案|想[到好過]?|討論)", r"(?:整理|填寫?|寫|補[充上齊]?(?![貨繳款件票])|規劃|安排|評估|[蒐收]集|釐清|找到?|提供)"
 _CHECK, _NO_NOUN = r"(?:執行|測試?|驗證?|確認|查證?|完成|量測?|取得)", r"(?![^，,。；;\n]*的)"
+# "之後補上", with or without "再" and an object. "之後補貨的訂單" and "之後補測 3 筆" are content.
+_AFTER = r"(?:之後|稍後|日後|以後|晚[點些]|改天|容後|下[次週周])"
+_FOR_LATER = (_AFTER + r"(?:會|要|再|另外?|統一|一併)*(?:補[充上齊](?!\s*\d)" + _NO_NOUN
+              + rf"|(?:補[寫交件]?|填寫?|附上?|補?{_CHECK}|{_DECIDE}|{_WRITE})(?:資料|內容|說明|證據|佐證|紀錄|數[字據])*(?=\s*(?:[^\w\s]|$)))")
 _STUB = (r"(?:待補(?:[充上件齊寫完]|資料|內容|說明|證據|紀錄|數[字據])*|待填寫?|待寫|tb[ad]|todo)(?:" + _END + r"|(?=下[次週周]|之後|稍後|由|請))"
-         r"|(?:之後|稍後|日後|以後|晚點|下[次週周])再(?:補|寫|說|想|決定|定|討論|填|看|確認|整理|談|評估|研究|議|(?![購訪買回次度])\w{0,2}(?!\w))"
-         r"|" + _NOT_YET + f"(?:{_DECIDE}|{_WRITE})?{_END}")
+         r"|" + _AFTER + r"再(?:補|寫|說|想|決定|定|討論|填|看|確認|整理|談|評估|研究|議|(?![購訪買回次度])\w{0,2}(?!\w))"
+         rf"|{_FOR_LATER}|{_NOT_YET}(?:{_DECIDE}|{_WRITE})?{_END}")
 _UNDECIDED = (rf"待(?:定|確認|決定|討論|整理){_END}|pending(?=\s*(?:[^\w\s]|$))|{_NOT_YET}(?:{_DECIDE}|{_WRITE}{_NO_NOUN}|{_CHECK}{_END}"
               r"|[^，,。；;的\n]{0,8}(?:要不要|是否|哪|什麼|怎麼|如何))")
 OPEN_STUB_RE = re.compile(f"{_LEAD}(?:{_STUB})", re.I)  # where open questions belong, "尚未決定折扣上限" is an answer
@@ -259,7 +263,7 @@ GAP_ITEM_RE = re.compile(r"[\s>*_+\-]*[^:：|\n]{0,8}?(?:" + GAP_RE.pattern + r"
 CLAIM_RE = re.compile(r"全部完成|全部通過|全數通過|都沒問題|一切正常|沒有問題|all good|all done|all passed|\bLGTM\b|100\s*%\s*完成", re.I)
 YES_RE = re.compile(r"^\W*(?:是(?!否)|(?:yes|true|y)\b)", re.I)
 # The whole evidence cell. "原本未驗證的 3 筆已補測" says something, "尚未驗證" does not.
-NO_EVIDENCE_RE = re.compile(r"\W*(?:(?:目前|暫時?|尚|還|仍)*(?:無|沒有?|未|待|[稍之日]後)(?:經|有|再|會)?(?:補[充上件齊]?|驗證?|測試?|實測|執行|查證?|確認|定|提供|附上?|完成)*(?:證據|佐證|資料|紀錄)*"
+NO_EVIDENCE_RE = re.compile(r"\W*(?:(?:目前|暫時?|尚|還|仍)*(?:無|沒有?|未|待)(?:經|有)?(?:補[充上件齊]?|驗證?|測試?|實測|執行|查證?|確認|定|提供|附上?|完成)*(?:證據|佐證|資料|紀錄)*"
                             r"|(?:進行|處理|測試|驗證|執行)中|none|n/?a|tb[ad]|todo|pending|in progress|(?:un|not )(?:yet )?(?:verified|tested)|略)?\W*", re.I)
 KIND_RE = re.compile(r"(?:類型|種類|類別|狀態|\b(?:type|kind|status))\W*$", re.I)  # a column that sorts the claims, not one that proves them
 VERDICT_RE = re.compile(r"^(?:已?通過|已?完成|是|否|yes|no|ok|pass(?:ed)?|approved?|lgtm|done)$", re.I)
