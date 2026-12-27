@@ -1,4 +1,5 @@
 """init_project.py: new projects, adding the gates to an existing project, and the self-check."""
+import datetime as dt
 import json
 import os
 import re
@@ -530,6 +531,24 @@ class TestExistingProject(CoreCase):
         self.write("project.yaml", "project: old\ngates:\n  error_log: notes/mistakes.md\n")
         self.run_core("--project", "my-app", "--existing")
         self.assertNotIn("docs/error-log.md", self.tracked())
+
+    def test_old_issues_are_left_alone_from_the_day_the_project_is_connected(self):
+        def since():
+            return pm_gate.parse_simple_yaml((self.target / "project.yaml").read_text(encoding="utf-8"))["gates"].get("handoff_since")
+        days = {dt.date.today().isoformat()}
+        self.run_core("--project", "my-app", "--existing")
+        days.add(dt.date.today().isoformat())
+        self.assertIn(since(), days)
+        self.write("project.yaml", (self.target / "project.yaml").read_text(encoding="utf-8").replace(since(), "2026-01-02"))
+        proc = self.run_core("--project", "my-app", "--existing")
+        self.assertIn("跳過（內容相同）：project.yaml", proc.stdout, "a second run keeps the first date")
+        self.assertEqual(since(), "2026-01-02")
+        self.write("project.yaml", "project: old\n")
+        self.assertIn("handoff_since", self.run_core("--project", "my-app", "--existing").stdout.split("這個專案還要自己改的地方", 1)[1])
+        (self.target / "project.yaml").unlink()
+        shutil.rmtree(self.target)
+        self.assertEqual(self.run_core("--project", "my-app").returncode, 0)
+        self.assertIsNone(since(), "a new project has no old issues")
 
     def test_templates_in_other_accepted_places_count_as_existing(self):
         self.write("docs/pull_request_template.md", "既有範本\n")

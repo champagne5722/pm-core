@@ -372,6 +372,7 @@ GATES_KEYS = {
     "pm_report_globs": list,
     "local_path_ignore_globs": list,
     "error_log": str,  # default ERROR_LOG_DEFAULT
+    "handoff_since": str,  # YYYY-MM-DD; needs --issue-created. Issues opened before this day keep their old form
     "require_pr_spec": bool,  # default false; needs --pr-body
     "require_pr_review": bool,  # default false; needs --pr-body
 }
@@ -403,6 +404,9 @@ def check_config_schema(yaml_text: str) -> list[str]:
         ignore_globs = cfg["gates"].get("local_path_ignore_globs")
         if isinstance(ignore_globs, list) and not all(isinstance(g, str) for g in ignore_globs):
             findings.append("CFG-BAD-TYPE: gates.local_path_ignore_globs 的每一項都應為 str")
+        since = cfg["gates"].get("handoff_since")
+        if isinstance(since, str) and not _day(since):
+            findings.append(f"CFG-BAD-TYPE: gates.handoff_since 應為 YYYY-MM-DD 的日期，實際是 {since!r}")
     return findings
 
 
@@ -1542,6 +1546,18 @@ def parse_stamp(text: str, whole: bool = False) -> Stamp | None:
         return None
 
 
+def _day(text: Any) -> dt.date | None:
+    """The date when the text is exactly YYYY-MM-DD."""
+    stamp = parse_stamp(text, whole=True) if isinstance(text, str) else None
+    return stamp.date if stamp and len(text.strip()) == 10 else None
+
+
+def opened_before_start(created: str, since: Any) -> bool:
+    """True for an issue opened before gates.handoff_since. When either date is missing or unreadable, the issue is checked."""
+    opened, start = _day(created), _day(since)
+    return bool(opened and start and opened < start)
+
+
 def check_handoff(path: Path, latest_comment_date: str = "") -> list[str]:
     """Four-line handoff whiteboard at the top of a ticket or handoff note. Reads text only, never labels.
 
@@ -1703,7 +1719,7 @@ def render_gate_summary(out: dict[str, Any], repo: Path) -> str:
 def _finish(args: argparse.Namespace, out: dict[str, Any], repo: Path, ok: bool) -> int:
     """Print the JSON result, write the optional summary, and return the exit code."""
     out["ok"] = ok
-    if args.summary_md:
+    if args.summary_md and "handoff_skipped" not in out:  # no file, so the workflow leaves no comment on the old issue
         if out.get("gate") == "handoff" and "handoff" in out:
             text = render_handoff_summary(out["handoff"], repo, args.latest_comment_date)
         else:
@@ -1762,6 +1778,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--refresh-lock", action="store_true", help="Re-attest P1 and P2, then rewrite the lockfile")
     ap.add_argument("--handoff", default="", help="Handoff note or exported ticket text; checks its top 4-line whiteboard")
     ap.add_argument("--latest-comment-date", default="", help="YYYY-MM-DD HH:MM (or YYYY-MM-DD) of the newest comment, already in the whiteboard's timezone; a value with Z or an offset fails")
+    ap.add_argument("--issue-created", default="", help="YYYY-MM-DD on which the issue was opened, in the whiteboard's timezone; with gates.handoff_since, older issues are skipped")
     ap.add_argument("--diff-files", default="", help="File with one changed repo path per line; limits spec, delivery and report globs to these files")
     ap.add_argument("--base", default="", help="Commit or branch this change will be merged into; with --diff-files, Gate 4 compares the error log with it")
     ap.add_argument("--pr-body", default="", help="PR description text file, used by gates.require_pr_spec, gates.require_pr_review, small fixes and approvals of gate settings")
@@ -1884,7 +1901,9 @@ def main(argv: list[str] | None = None) -> int:
         out["ci_findings"] = ci_findings
         ok = ok and not ci_findings
 
-    if args.handoff or gate == "handoff":
+    if gate == "handoff" and args.handoff and opened_before_start(args.issue_created, gates.get("handoff_since")):
+        out["handoff"], out["handoff_skipped"] = [], f"議題在 {args.issue_created} 開立，早於起算日期 {gates['handoff_since']}，不檢查"
+    elif args.handoff or gate == "handoff":
         handoff = check_handoff(Path(args.handoff), args.latest_comment_date) if args.handoff else [_finding("HANDOFF-INCOMPLETE: --gate handoff 需要搭配 --handoff <檔案>", *CHECK_ITEMS["HANDOFF-INCOMPLETE"])]
         out["handoff"] = handoff
         ok = ok and not handoff

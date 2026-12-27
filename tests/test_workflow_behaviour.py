@@ -275,8 +275,8 @@ class TestPrCheckBehaviour(PullRequestCase):
 class TestHandoffBehaviour(WorkflowCase):
     BOARD = "狀態：待評估 2026-12-20 18:30\n目標與三個 P：P1 完成率 >= 92%；P2 三步內結帳；P3 docs/a.md\n已定案決定：無\n下一步：補規格\n"
 
-    def run_job(self, event="issues", comments=(), actor="someone", body=BOARD, **issue):
-        self.state = {"issue": {"body": body}, "comments": [{"id": i, "user": {"login": who}, "body": "x", "created_at": at} for i, (who, at) in enumerate(comments, 1)]}
+    def run_job(self, event="issues", comments=(), actor="someone", body=BOARD, created_at="2026-12-20T01:00:00Z", **issue):
+        self.state = {"issue": {"body": body, "created_at": created_at}, "comments": [{"id": i, "user": {"login": who}, "body": "x", "created_at": at} for i, (who, at) in enumerate(comments, 1)]}
         return Job(HANDOFF, self.base / "runner", self.origin, self.state, event, {"issue": {"number": 3, **issue}}, actor).run()
 
     def test_utc_comments_are_compared_with_the_local_board_to_the_minute(self):
@@ -286,6 +286,19 @@ class TestHandoffBehaviour(WorkflowCase):
         self.assertIn("2026-12-20 18:31", self.state["comments"][-1]["body"])
         self.assertEqual(self.run_job(comments=[("owner", "2026-12-20T10:31:00Z"), ("owner", "2026-12-19T01:00:00Z")]), "failure", "the newest one counts")
         self.assertEqual(self.run_job(comments=[(BOT, "2026-12-21T10:31:00Z")]), "success", "its own comment is not news")
+
+    def test_issues_opened_before_the_start_date_get_no_comment(self):
+        config = (self.origin / "project.yaml").read_text(encoding="utf-8")
+        self.write("project.yaml", config + "\n  handoff_since: 2026-12-20\n")
+        self.commit()
+        # 15:59 UTC on the 19th is still the 19th in Taipei; one minute later is the start date.
+        self.assertEqual(self.run_job("issue_comment", body="沒有白板", created_at="2026-12-19T15:59:00Z"), "success")
+        self.assertEqual(self.state["comments"], [])
+        self.assertEqual(self.run_job("issue_comment", body="沒有白板", created_at="2026-12-19T16:00:00Z"), "failure")
+        self.assertEqual(len(self.state["comments"]), 1)
+        self.write("project.yaml", config)
+        self.commit()
+        self.assertEqual(self.run_job("issue_comment", body="沒有白板", created_at="2020-01-01T00:00:00Z"), "failure", "no start date: every issue counts")
 
     def test_pr_comments_and_its_own_events_do_not_start_it(self):
         self.assertEqual(self.run_job("issue_comment", pull_request={"url": "x"}), "skipped")

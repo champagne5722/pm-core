@@ -219,6 +219,28 @@ class TestMinutePrecision(HandoffCase):
 
 
 class TestHandoffCli(HandoffCase):
+    def test_only_issues_from_the_start_date_on_are_checked(self):
+        repo = self.path.parent
+        config, log, summary = repo / "project.yaml", repo / "log.jsonl", repo / "summary.md"
+        self.path.write_text("沒有白板\n", encoding="utf-8")
+
+        def gate(since, *extra):
+            config.write_text("project: demo\n" + (f"gates:\n  handoff_since: {since}\n" if since else ""), encoding="utf-8")
+            return run_gate("--repo", repo, "--gate", "handoff", "--handoff", self.path, "--log-jsonl", log, "--summary-md", summary, *extra)
+
+        code, out = gate("2026-12-20", "--issue-created", "2026-12-19")
+        self.assertEqual((code, out["handoff"]), (0, []))
+        self.assertIn("2026-12-20", out["handoff_skipped"])
+        self.assertFalse(log.exists() or summary.exists(), "neither a comment nor a record")
+        for since, extra in (("2026-12-20", ("--issue-created", "2026-12-20")), ("2026-12-20", ()), ("", ("--issue-created", "2020-01-01")),
+                             ("2026-12-20", ("--issue-created", "19 Dec"))):
+            self.assertEqual(gate(since, *extra)[0], 1, (since, extra))
+
+    def test_a_start_date_that_is_not_a_date_is_a_config_mistake(self):
+        for value, ok in (("2026-12-20", True), ('"2026-12-20"', True), ("2026-13-45", False), ("昨天", False), ("20261220", False), ("2026-12-20 10:00", False)):
+            found = pm_gate.check_config_schema(f"project: demo\ngates:\n  handoff_since: {value}\n")
+            self.assertEqual(ids(found), set() if ok else {"CFG-BAD-TYPE"}, value)
+
     def test_cli_pass_fail_and_stale(self):
         self.path.write_text(board(), encoding="utf-8")
         repo = self.path.parent

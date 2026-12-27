@@ -56,6 +56,7 @@ python3 pm-gate/bin/pm_gate.py --repo . --config project.yaml --gate all --log-j
 | `--spec` | 閘門 1 要檢查的規格檔，可重複。另外也會檢查 `gates.spec_globs` 比對到的檔案，同一個檔案只檢查一次 |
 | `--lock` `--refresh-lock` | 三角失效鎖定檔。有引用依據文件的規格一定要有。依據文件變動後閘門 1 會失敗，重新確認 P1 與 P2 後用 `--refresh-lock` 更新。搭配 `--spec` 時只更新指定的規格。省略 `--lock` 時用規格旁的 `<規格檔名>.p3lock.json` |
 | `--handoff` `--latest-comment-date` | 選用。檢查交接白板與是否過期，見下方「交接白板」 |
+| `--issue-created` | 選用。議題開立的日期 `YYYY-MM-DD`。搭配 `--gate handoff` 與 `gates.handoff_since` 使用，早於起算日期的議題不檢查 |
 | `--diff-files` | 選用。文字檔，每行一個本次變更的檔案路徑（從專案根目錄起算）。`spec_globs`、`delivery_globs`、`pm_report_globs` 只檢查清單內的檔案。沒有列入也沒有被 PR 連結的舊檔，只在依據文件或鎖定檔變動時比對鎖定檔 |
 | `--base` | 選用。這次變更要合併進去的版本，通常是主線。搭配 `--diff-files` 使用，閘門 4 用它分辨錯誤紀錄的哪幾列是這次新增的，小修用它確認沒有新增或刪除檔案。省略時，小修一律要獨立盲審，有改到的錯誤紀錄檔整份當成這次新增 |
 | `--pr-body` | 選用。PR 說明的文字檔。搭配 `require_pr_spec` 與 `require_pr_review` 使用。小修的宣告與改到把關設定的決策者核准也從這裡讀 |
@@ -212,6 +213,8 @@ python3 pm-gate/bin/pm_gate.py --repo . --gate handoff --handoff ticket.md --lat
 
 `--latest-comment-date` 也接受 `YYYY-MM-DDTHH:MM` 的寫法。GitHub 的 UTC 時間要先換算成白板所用的時區；結尾帶 `Z` 或時區偏移時，檢查以 `HANDOFF-STALE` 不通過。
 
+接上流程之前就有的舊議題不用補白板：在 `project.yaml` 設 `gates.handoff_since: YYYY-MM-DD`，早於這一天開立的議題，編輯或新增留言時都不檢查、不留言，也不寫檢查紀錄。`--existing` 建立 `project.yaml` 時自動填當天日期；專案原本就有 `project.yaml` 時要自己加。當天與之後開立的議題照常檢查。沒有設定時，全部議題都檢查。
+
 檢查沒通過時，結果留言附上可以直接貼用的四行。時間填最新留言的時間；沒有留言時留給填寫的人，因為執行主機的時區可能和專案不同。
 
 最新留言比白板新時，以 `HANDOFF-STALE` 失敗：代理必須先依最新留言更新白板，並向決策者確認後才能繼續。不加 `--gate handoff` 而只加 `--handoff` 時，白板檢查會跟著其他閘門一起執行。
@@ -238,6 +241,7 @@ gates:
   require_pr_spec: true       # 選用，預設 false
   require_pr_review: true     # 選用，預設 false
   error_log: docs/error-log.md  # 選用，錯誤紀錄檔的位置，這是預設值
+  handoff_since: 2026-12-20   # 選用，交接白板的起算日期，早於這一天開立的議題不檢查
   local_path_ignore_globs:    # 選用，不掃描本機路徑的檔案
     - vendor/*
 ```
@@ -543,7 +547,7 @@ python3 pm-gate/bin/init_project.py --target ../old-app --check
 | 項目 | 通過的條件 |
 | --- | --- |
 | 設定檔 | `project.yaml` 格式正確、`require_pr_spec` 與 `require_pr_review` 都是 `true`、`spec_globs` 有設定，而且錯誤紀錄檔存在 |
-| PR 檢查流程檔、交接白板流程檔 | 檔案存在、釘選 40 碼提交雜湊，而且釘選版本的 `pm_gate.py` 和執行自我檢查的這份 pm-core 相同。流程檔也要傳入 PR 說明、正式審查、變更清單、主線版本，以及精確到分鐘的留言時間。PR 檢查不可由審查事件觸發，也不可略過草稿，而且要用 `branches` 限定主線 |
+| PR 檢查流程檔、交接白板流程檔 | 檔案存在、釘選 40 碼提交雜湊，而且釘選版本的 `pm_gate.py` 和執行自我檢查的這份 pm-core 相同。流程檔也要傳入 PR 說明、正式審查、變更清單、主線版本、精確到分鐘的留言時間，以及議題開立日期。PR 檢查不可由審查事件觸發，也不可略過草稿，而且要用 `branches` 限定主線 |
 | 審查後重跑流程檔 | 檔案存在，而且會在送出審查後重跑 PR 檢查 |
 | 入口檔 | `AGENTS.md` 有標題「每個變更要交什麼」，而且這一段連到規則正本 `docs/workflow.md`。這一段只列各類產出放在哪裡，不重抄規則；有沒有重抄由審查者判斷 |
 | 主線必過檢查 | GitHub 主線的分支保護或規則集把 `pm-gate` 設為必要檢查。只用分支保護時，要對管理者也生效。PR 檢查流程檔的 `branches` 也要列出這個主線 |
@@ -558,7 +562,7 @@ PR 檢查與交接白板把本專案以釘選的提交雜湊簽出到 `_pm_playb
 | --- | --- | --- |
 | PR 檢查 | PR 開啟、編輯說明、推送、重新開啟、由草稿轉正式、改變要合併到的分支。只檢查合併到主線的 PR，草稿也照常檢查 | `<!-- pm-gate-summary -->` |
 | 審查後重跑 | 有寫入權限的帳號送出、修改或撤銷審查，而且 PR 要合併到主線。它等目前版本的 PR 檢查結束，再重跑同一次檢查 | 沒有留言 |
-| 交接白板 | Issue 開啟或編輯，以及新增留言。PR 的留言不執行 | `<!-- pm-handoff-gate -->` |
+| 交接白板 | Issue 開啟或編輯，以及新增留言。PR 的留言不執行，早於 `gates.handoff_since` 開立的 Issue 不檢查 | `<!-- pm-handoff-gate -->` |
 
 每個 PR 與 Issue 只有一則結果留言，重跑時更新同一則。檢查失敗時，流程也會失敗。
 
@@ -594,6 +598,7 @@ v4.2 之後的一般升級，把 PR 檢查與交接白板流程檔的 `ref` 換�
 | 之後的 PR 仍會連結的舊規格 | 先補齊「閘門 1 認得的欄位」，包含止損線、驗收時點與系統現況衝擊表 | PR 連結到這份規格時，以缺少的欄位擋下，例如 `GATE-A-P3-NO-UNKNOWNS` |
 | 沒有鎖定檔的規格 | 確認 P1 與 P2 後，用 `--refresh-lock` 產生 `<規格檔名>.p3lock.json` 並提交 | PR 改到或連結這份規格，或改到它引用的依據文件時，以 `GATE-A-TRIANGLE-INVALIDATED` 擋下 |
 | `project.yaml` 的 `ssot_dirs` | 列出放知識正本的資料夾 | 規格沒有連到這些資料夾裡的檔案時，以 `GATE-A-P3-NO-INTERNAL-BASIS` 擋下。沒有設定時，專案內的檔案都可以當依據 |
+| `project.yaml` 的 `gates.handoff_since` | 填升級當天的日期 `YYYY-MM-DD` | 舊議題有新留言或被編輯時也會檢查交接白板，並留下未通過的留言 |
 | `project.yaml` 的 `skills` 設定 | 刪除整段 `skills` | PR 檢查以 `CFG-REMOVED-SKILLS` 失敗 |
 | `.github/PULL_REQUEST_TEMPLATE.md`，以及專案自己的規格、交付與報告範本 | 補上「閘門 1 認得的欄位」與「閘門 3 認得的欄位」新增的欄位，可照 `starter-template/` 的範本。PR 範本另外加上「變更大小」與短驗收卡 | 新的規格、交付或報告缺少欄位，檢查不通過。沒有修改、也沒有被 PR 連結的舊檔，不檢查這些欄位 |
 

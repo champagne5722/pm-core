@@ -15,6 +15,7 @@ Exit codes: 0 done (or a clean dry run, or every result passed), 1 conflicts, a 
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import re
 import subprocess
@@ -34,7 +35,7 @@ ENTRY, ENTRY_SECTION = "AGENTS.md", r"每個變更要交(?:出)?什麼"
 EXISTING_FILES = (ENTRY, "project.yaml", PR_WORKFLOW, REVIEW_WORKFLOW, HANDOFF_WORKFLOW, ISSUE_TEMPLATE, PR_TEMPLATE, pm_gate.ERROR_LOG_DEFAULT)
 # Without these the workflow still runs, but a gate silently has nothing to check.
 WORKFLOW_NEEDS = {PR_WORKFLOW: ("branches:", "--diff-files", "--base", "--pr-body", "--pr-reviews"), REVIEW_WORKFLOW: ("pull_request_review:", "actions: write", "reRunWorkflow"),
-                  HANDOFF_WORKFLOW: ("minute: '2-digit'", "--latest-comment-date")}
+                  HANDOFF_WORKFLOW: ("minute: '2-digit'", "--latest-comment-date", "--issue-created")}
 # An older PR workflow reported a second check from the review event, and let drafts pass as skipped.
 WORKFLOW_OUTDATED = {PR_WORKFLOW: ("pull_request_review:", "pull_request.draft")}
 RULES = "docs/workflow.md"  # the only copy of the rules; the entry file links to it and lists where this project keeps its files
@@ -118,6 +119,9 @@ def plan(target: Path, project: str, ref: str = "", force: bool = False, existin
             continue
         content = render(rel, src.read_text(encoding="utf-8"), project, ref, _main_branch(target)).encode("utf-8")
         dest = target / rel
+        since = _gates(target).get("handoff_since")
+        if existing and rel == "project.yaml" and (since or not _taken(rel, target)):  # issues that are already there stay as they are
+            content = content.rstrip(b"\n") + f"\n  handoff_since: {since or dt.date.today().isoformat()}\n".encode("utf-8")
         if existing and rel == ENTRY:
             action, content = _entry(target, content.decode("utf-8"))
         elif existing and _taken(rel, target):
@@ -318,6 +322,8 @@ def remaining_changes(target: Path, items: list[tuple[str, str, bytes]]) -> list
             if action == KEEP and rel not in (ENTRY, PR_WORKFLOW, REVIEW_WORKFLOW, HANDOFF_WORKFLOW)]
     if any(action == CREATE and rel == "project.yaml" for action, rel, _ in items):
         todo.append("project.yaml：把 spec_globs、delivery_globs、pm_report_globs 改成專案實際放規格、交付與報告的位置")
+    if _taken("project.yaml", target) and not _gates(target).get("handoff_since"):
+        todo.append("project.yaml：在 gates 加上 handoff_since: YYYY-MM-DD（今天的日期），否則舊議題有新留言時也會被檢查交接白板")
     if any(action in (CREATE, EXTEND) and rel == ENTRY for action, rel, _ in items):
         todo.append("AGENTS.md：把「每個變更要交什麼」表格裡的位置改成專案實際的位置")
     todo += [f"{item}：{problem}。下一步：{step}" for item, problem, step in self_check(target) if problem]
