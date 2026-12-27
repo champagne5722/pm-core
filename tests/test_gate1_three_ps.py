@@ -424,10 +424,12 @@ class TestEscalationSections(Gate1Case):
     def test_the_prototype_must_be_a_url_or_an_existing_file(self):
         (self.repo / "prototype").mkdir()
         (self.repo / "prototype/checkout.html").write_text("<p>x</p>", encoding="utf-8")
+        for name in ("project.yaml", "app.py", "notes.txt", "prototype/checkout.fig"):
+            (self.repo / name).write_text("x\n", encoding="utf-8")
         url = "https://example.com/prototype/checkout"
-        for good in ("prototype/checkout.html", "[結帳雛形](prototype/checkout.html)", "`prototype/checkout.html`，從購物車開始點"):
+        for good in ("prototype/checkout.html", "[結帳雛形](prototype/checkout.html)", "`prototype/checkout.html`，從購物車開始點", "prototype/checkout.fig"):
             self.new_flow(NEW_FLOW_SECTION.replace(url, good))
-        for bad in ("", "待補", "已經做好了", "prototype/nope.html", "GLOSSARY.md", "../outside.html"):
+        for bad in ("", "待補", "已經做好了", "prototype/nope.html", "GLOSSARY.md", "../outside.html", "project.yaml", "[設定](project.yaml)", "app.py", "notes.txt"):
             self.new_flow(NEW_FLOW_SECTION.replace(url, bad), "可點擊雛形")
 
     def test_at_least_one_case_was_walked_and_has_a_result(self):
@@ -521,6 +523,19 @@ class TestEscalationSections(Gate1Case):
         self.only(re.sub("- 同業乙.*\n", "", EXTERNAL_ONLY) + rest, self.EXT, "只有 1 個")
         for bad in ("（來源：待補）", "（來源：）", ""):
             self.only(EXTERNAL_ONLY.replace("（來源：2026 產業調查報告第 12 頁）", bad) + rest, self.EXT, "只有 1 個")
+
+    def test_one_practice_with_two_sources_is_still_one(self):
+        rest = "\n- 換賽道替代方案：改成每月自動出貨的訂閱制\n" + PREMORTEM_SECTION + TOP_THREE_SECTION
+        a, b = "https://example.com/a", "https://example.com/b"
+        table = "| 外部做法 | 怎麼做 | 來源 |\n| --- | --- | --- |\n"
+        for one in (f"- 同業甲：免填地址，{a}、{b}\n", f"- 同業甲：免填地址\n  - 來源：{a}\n  - 來源：{b}\n", f"- 同業甲：免填地址（來源：{a}）\n  - {b}\n", f"1. 同業甲：免填地址\n   1. 來源：{a}\n   2. 參考連結：{b}\n",
+                    f"### 同業甲免填地址\n來源：{a}\n來源：{b}\n", f"- 同業甲：免填地址（來源：{a}）\n- 同業甲：免填地址（來源：{b}）\n",
+                    f"{table}| 同業甲 | 免填地址 | {a} |\n| 同業甲 | 免填地址 | {b} |\n", f"{table}| 同業甲 | 免填地址 | 產業報告 |\n|  |  | 官網說明頁 |\n"):
+            self.only("\n## 外部對標\n" + one + rest, self.EXT, "只有 1 個")
+        for two in (f"- 同業甲：免填地址\n  - 來源：{a}\n- 同業乙：一個按鈕\n  - 來源：{b}\n", f"- 同業甲：免填地址（來源：{a}）\n- 同業乙：一個按鈕（來源：{a}）\n", f"1. {a} 甲的單頁結帳\n2. {b} 乙的一鍵結帳\n",
+                    f"- [甲的單頁結帳]({a})\n- [乙的一鍵結帳]({b})\n", f"{table}| 同業 | 免填地址 | {a} |\n| 同業 | 一個按鈕 | {b} |\n", f"- 來源：{a}；做法：免填地址\n- 來源：{b}；做法：一個按鈕\n",
+                    "- 來源：甲公司官網，免填地址\n- 來源：乙公司官網，一個按鈕\n"):
+            self.assertEqual(self.found("\n## 外部對標\n" + two + rest), [], two)
 
     def test_quoted_titles_and_project_links_are_sources(self):
         rest = PREMORTEM_SECTION + TOP_THREE_SECTION

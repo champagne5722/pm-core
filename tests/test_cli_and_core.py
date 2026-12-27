@@ -89,6 +89,18 @@ class TestGateAliases(CliCase):
         self.assertEqual(run_gate("--repo", self.repo, "--gate", "a")[0], 0)
 
 
+    def test_a_named_spec_that_the_globs_also_match_is_checked_once(self):
+        self.write("project.yaml", "project: demo\ngates:\n  spec_globs:\n    - specs/*.md\n")
+        self.write("GLOSSARY.md", "# 術語表\n")
+        for name in ("a", "b"):
+            self.write(f"specs/{name}.md", spec_text(basis="[術語表](../GLOSSARY.md)", guardrail=""))
+        run_gate("--repo", self.repo, "--gate", "1", "--refresh-lock")
+        named = ["--spec", self.repo / "specs/a.md"]
+        for args in (named, named * 2, ["--spec", "specs/../specs/a.md"]):
+            out = run_gate("--repo", self.repo, "--gate", "1", *args, cwd=self.repo)[1]
+            self.assertEqual([s["spec"] for s in out["gate_a_specs"]], ["a.md", "b.md"], args)
+            self.assertEqual(len(out["gate_a"]), 2)
+
     def test_refreshing_one_spec_never_confirms_the_others(self):
         self.write("project.yaml", "project: demo\ngates:\n  spec_globs:\n    - specs/*.md\n")
         self.write("GLOSSARY.md", "# 術語表\n")

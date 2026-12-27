@@ -53,7 +53,7 @@ python3 pm-gate/bin/pm_gate.py --repo . --config project.yaml --gate all --log-j
 | `--gate all` | 預設值。執行閘門 1、2、3、4，加上設定檔與流程檔檢查 |
 | `--gate config` `--gate ci` | 只檢查 `project.yaml`，或只檢查流程檔是否釘選 40 碼提交雜湊 |
 | `--config` | `project.yaml` 的位置。省略時讀 `<repo>/project.yaml`，沒有這個檔就用預設值 |
-| `--spec` | 閘門 1 要檢查的規格檔，可重複。另外也會檢查 `gates.spec_globs` 比對到的檔案 |
+| `--spec` | 閘門 1 要檢查的規格檔，可重複。另外也會檢查 `gates.spec_globs` 比對到的檔案，同一個檔案只檢查一次 |
 | `--lock` `--refresh-lock` | 三角失效鎖定檔。依據文件變動後閘門 1 會失敗，重新確認 P1 與 P2 後用 `--refresh-lock` 更新。搭配 `--spec` 時只更新指定的規格。省略 `--lock` 時用規格旁的 `<規格檔名>.p3lock.json` |
 | `--handoff` `--latest-comment-date` | 選用。檢查交接白板與是否過期，見下方「交接白板」 |
 | `--diff-files` | 選用。文字檔，每行一個本次變更的檔案路徑（從專案根目錄起算）。`spec_globs`、`delivery_globs`、`pm_report_globs` 只檢查清單內的檔案。沒有列入也沒有被 PR 連結的舊檔，只在依據文件變動時比對鎖定檔 |
@@ -84,9 +84,9 @@ python3 pm-gate/bin/pm_gate.py --repo . --config project.yaml --gate all --log-j
 | P3 | 未知風險，至少一項。沒有時寫「無」並附原因，只寫「暫無」「尚未發現」不算 | `未知風險` `Unknowns` |
 | P3，後三類 | 事前驗屍，四個角色各有內容：`一線反對者`、`極端例外`、`現況衝突`、`商業護欄` | `事前驗屍` `Pre-mortem` |
 | P3，後三類 | 前三大未知，至少三項，每項有 `案例`、`不處理會怎樣`、`選項`、`建議` | `前三大未知` `Top three unknowns` |
-| P3 外部，後三類 | 至少兩個外部做法，每個寫在自己的一行或表格列並附來源（網址，或 `來源：` 加出處，可用《書名》或連結） | `外部對標` `外部基準` `External benchmark` |
+| P3 外部，後三類 | 至少兩個外部做法，每個寫在自己的一行或表格列並附來源（網址，或 `來源：` 加出處，可用《書名》或連結）。同一個做法附兩個來源仍算一個 | `外部對標` `外部基準` `External benchmark` |
 | P3 外部，後三類 | 一個換賽道替代方案。寫「沒有換賽道」「不需要」不算 | `換賽道替代方案` `Pivot` |
-| 只有 `usability-new-flow` | 可點擊雛形的位置：網址，或專案內存在的檔案（`.md` 不算） | `可點擊雛形` `Clickable prototype` |
+| 只有 `usability-new-flow` | 可點擊雛形的位置：網址，或專案內存在的畫面檔（`.html`、`.htm`、`.jsx`、`.tsx`、`.vue`、`.svelte`、`.fig`、`.sketch`、`.xd`）。`project.yaml`、程式與說明文件不算 | `可點擊雛形` `Clickable prototype` |
 | 只有 `usability-new-flow` | 實際案例推演，至少一筆有案例與結果 | `案例推演` `Case walkthrough` |
 
 系統現況衝擊表的每一列要有模組名稱、影響與現況衝突。影響寫明 `沿用`、`要改` 或 `不影響`，也可以寫成「需要修改折扣邏輯」「預計沿用現有邏輯」這類句子。「可能要改」「視情況」「待改」不算，三個選項照抄也不算。沒有衝突寫「無」；沒有衝突欄時，在表格下方寫一行 `與現況衝突：無`。

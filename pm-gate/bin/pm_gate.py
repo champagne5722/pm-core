@@ -217,6 +217,8 @@ UNVERIFIED_RE = re.compile(r"(?:未(?:經)?|待|還沒(?:有)?)(?:查證|確認|
 # "無" on its own is not an answer to "which risks are unknown"; what remains after this prefix is the reason.
 NO_UNKNOWNS_RE = re.compile(r"^\W*(?:目前|現階段|暫時?|尚)*(?:無|沒有|未(?=發現)|none\b|n/?a\b)(?:任何|已知|未知|的|風險|發現)*\W*(?:原因|理由|因為|reason|because)?\W*", re.I)
 SOURCE_RE = re.compile(r"https?://\w|(?:來源|出處|\bsource)[^:：\n]{0,8}[:：][\s《〈「『【\[（(\"'`*]*(?!沒有|尚未|無(?:來源|資料|出處)?(?!\w)|[未待]\w{1,2}(?!\w)|(?:none|n/?a|tbd|todo)(?!\w))\w", re.I)
+_SOURCE_LABEL = r"(?:來源|出處|\bsource)[^:：；\n]{0,8}[:：]"
+PROTOTYPE_EXTS = {".html", ".htm", ".jsx", ".tsx", ".vue", ".svelte", ".fig", ".sketch", ".xd"}  # files that hold a screen, not settings or notes
 GAP_RE = re.compile(r"缺口|未驗證|尚未驗證|未完成|未涵蓋|\bgaps?\b|unverified|not verified", re.I)
 CLAIM_RE = re.compile(r"全部完成|全部通過|全數通過|都沒問題|一切正常|沒有問題|all good|all done|all passed|\bLGTM\b|100\s*%\s*完成", re.I)
 YES_RE = re.compile(r"^\W*(?:是(?!否)|(?:yes|true|y)\b)", re.I)
@@ -699,8 +701,8 @@ def _new_flow_missing(text: str, base: Path, repo: Path) -> list[tuple[str, str]
     """(item, what is missing). A new flow is approved on something to click and at least one real case that was walked through."""
     missing = []
     place = "\n".join(_labelled(text, L_PROTOTYPE).values())
-    if not re.search(r"https?://\w", place) and not any(f.suffix.lower() != ".md" for f in _named_files(place, base, repo)):
-        missing.append(("可點擊雛形", "可點擊雛形的位置（網址，或專案內存在的檔案）"))
+    if not re.search(r"https?://\w", place) and not any(f.suffix.lower() in PROTOTYPE_EXTS for f in _named_files(place, base, repo)):
+        missing.append(("可點擊雛形", "可點擊雛形的位置（網址，或專案內存在的畫面檔，例如 .html）"))
     lines = list(_labelled(text, L_WALKTHROUGH).values())
     column = lambda header, cells, label: any(re.search(label, h, re.I) and not _blank(c) for h, c in zip(header, cells))
     walked = any(column(h, c, r"案例|\bcase\b") and column(h, c, r"結果|\bresult\b") for h, c in _table_rows(lines))
@@ -708,6 +710,25 @@ def _new_flow_missing(text: str, base: Path, repo: Path) -> list[tuple[str, str]
     if not walked and not all(any(_states(parts, i, label) for i in range(len(parts))) for label in (r"案例|\bcase\b", r"結果|\bresult\b")):
         missing.append(("實際案例推演", "實際案例推演（至少一筆走過的案例與結果）"))
     return missing
+
+
+def _practice(entry: list[str]) -> str:
+    """What an outside practice is, without where it comes from. Empty for a line that only gives another source."""
+    text = "；".join(re.sub(r"^[\s>*\-+#]*(?:\d+[.)、]\s)?", "", part) for part in entry)
+    for source in re.findall(rf"(?:^|；)\s*{_SOURCE_LABEL}([^；]+)", text, re.I):  # in a table the source is also part of the row
+        text = text.replace(source.strip(), "")
+    text = re.sub(rf"{_SOURCE_LABEL}[^；]*|(?:(?:參考|網址|連結|\blink|\burl)[^:：；\n]{{0,8}}[:：]\s*)?https?://[^\s)）；、，]+", "", text, flags=re.I)
+    return re.sub(r"[\W_]", "", text)
+
+
+def _sourced_practices(entries: list[list[str]]) -> int:
+    """How many different practices have a source. A line with only a source belongs to the practice above it."""
+    seen, current = set(), ""
+    for entry in entries:
+        current = _practice(entry) or current
+        if any(SOURCE_RE.search(part) for part in entry):
+            seen.add(current or tuple(entry))
+    return len(seen)
 
 
 def _escalation_sections(text: str, name: str, tier: str, base: Path, repo: Path) -> list[str]:
@@ -737,7 +758,7 @@ def _escalation_sections(text: str, name: str, tier: str, base: Path, repo: Path
     missing = []
     pivot = _labelled(text, L_PIVOT)
     entries = _entries(line for i, line in _labelled(text, L_EXTERNAL).items() if i not in pivot)
-    sourced = len({tuple(e) for e in entries if any(SOURCE_RE.search(part) for part in e)})
+    sourced = _sourced_practices(entries)
     if sourced < 2:
         missing.append(("外部對標", f"外部對標（附來源的外部做法只有 {sourced} 個，至少 2 個，每個寫在自己的一行並附來源）"))
     if not _filled(l for l in pivot.values() if not NO_PIVOT_RE.match(l)):
@@ -1690,7 +1711,9 @@ def main(argv: list[str] | None = None) -> int:
         lock_for = lambda p: _lock_of(p) if _lock_of(p).is_file() or args.refresh_lock else None
         specs = [(Path(s), Path(args.lock) if args.lock and len(args.spec) == 1 else lock_for(Path(s))) for s in args.spec]
         # Refreshing one named spec must not confirm the others.
-        spec_files = [] if specs and args.refresh_lock else _glob_files(repo, gates.get("spec_globs"), changed)
+        specs = list({p.resolve(): (p, lock) for p, lock in reversed(specs)}.values())[::-1]
+        named = {p.resolve() for p, _ in specs}  # checked once, even when the globs match them too
+        spec_files = [] if specs and args.refresh_lock else [p for p in _glob_files(repo, gates.get("spec_globs"), changed) if p.resolve() not in named]
         require_spec = gates.get("require_pr_spec") is True and bool(args.pr_body) and not specs and not spec_files and not is_small
         if require_spec:
             spec_files = specs_mentioned(_drop_comments(pr_body), _glob_files(repo, gates.get("spec_globs")), repo)
@@ -1703,7 +1726,7 @@ def main(argv: list[str] | None = None) -> int:
                 results = [analyze_spec_text(text, PR_NAME, repo, repo, inside_only=True)]
             else:
                 missing_spec = ["GATE-A-MISSING-SPEC: 本次變更缺少符合三個 P 的規格文件（請在設定的規格資料夾新增規格，或在變更說明中連結既有規格檔）"]
-        stale = stale_specs([p for p in _glob_files(repo, gates.get("spec_globs")) if p not in spec_files], repo, changed) if changed else []
+        stale = stale_specs([p for p in _glob_files(repo, gates.get("spec_globs")) if p not in spec_files and p.resolve() not in named], repo, changed) if changed else []
         settings = check_settings_change(changed or set(), pr_body)
         out["gate_a"] = missing_spec + [f for r in results for f in r["findings"]] + stale + settings
         out["gate_a_specs"] = [{"spec": r["spec"], "risk_tier": r["risk_tier"], "findings": len(r["findings"])} for r in results]
