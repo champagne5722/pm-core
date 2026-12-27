@@ -184,13 +184,16 @@ L_UNKNOWNS = r"(?<!三大)(?<!3大)(?<!3 大)未知(?:的)?(?:風險|清單|事�
 L_P3 = r"P3|背景知識|依據|\bbasis\b|" + L_EXTERNAL
 L_PREMORTEM = r"事前驗屍|pre-?mortem"
 L_TOP_THREE = r"[前三3]\s*大(?:的)?(?:未知|情境)|top[- ](?:three|3)"
-L_PIVOT = r"(?<![不無免])(?<!沒有)(?<!不用)(?<!不會)(?<!不必)(?<!不需)(?<!不需要)換(?:個)?賽道|\bpivot\b"
+L_PIVOT = (r"(?<![不無免未])(?<!沒有)(?<!不[用會必需想要再])(?<!不需要)(?<![不沒無未]打算)(?<![不沒無未]考慮)(?<![不沒無未]準備)(?<![不沒無未]計[畫劃])"
+           r"(?<!沒有(?:打算|考慮|準備|計[畫劃]|必要))(?<![無沒]必要)(?<!不[會想要]再)換(?:個)?賽道|\bpivot\b")
 L_PROTOTYPE = r"可點擊?(?:的)?(?:雛形|原型)|clickable prototype"
 L_WALKTHROUGH = r"案例推演|case walk-?through"
 L_CHAIN = r"商業回推鏈?|business chain"
 L_SENIOR_NOTE = r"資深\s*(?:產品經理|PM)\s*會?\s*多看(?:的?一點)?|senior PM note"
-# "沒有換賽道，沿用原方案" says that there is no alternative. "沒有網路時改用電話下單" is one.
-NO_PIVOT_RE = re.compile(r"^[\W\d]*(?:本案|本次|這次|目前|暫時?)*(?:沒有|無需?|不需要?|不用|不必|不|免)(?:替代|其他|必要|換(?:個)?賽道|\W|$)", re.I)
+# "沒有換賽道，沿用原方案" and "維持原方案" say that there is no alternative, unless the line goes on to give one. "沒有網路時改用電話下單" is one.
+NO_PIVOT_RE = re.compile(r"^[\W\d]*(?:本案|本次|這次|目前|暫時?|我們|團隊|決定|應該)*(?:"
+                         r"(?:沒有?|無|不|免|未)(?:需要?|用|必|會|打算|考慮|準備|計[畫劃]|想|要|再|有)*(?:替代|其他|必要|換(?:個)?賽道|\W|$)(?!.*(?:改[成用為採]|備案[是為：:]))"
+                         r"|(?:仍然?|還是|就|先|繼續)*(?:維持|沿用|保持|照|按)著?(?:原|現|既有|目前)[有本來行在]?的?(?:替代)?(?:方案|做法|作法|案|計[畫劃]|方向|設計|流程|樣|狀)?(?:\W|$)(?!.*(?:改[成用為採]|備案[是為：:]|另外|但|加上)))", re.I)
 PREMORTEM_ROLES = (
     ("一線反對者", r"一線(?:的)?反對|反對者|第一線|front[- ]?line|objector"),
     ("極端例外", r"極端(?:的)?(?:例外|情境|案例|狀況)|例外(?:情境|狀況)|edge[- ]case"),
@@ -254,7 +257,8 @@ IMPACT_CHOICES_RE = re.compile(r"(?:沿用|要改|不影響|reused?|changed?|una
 NO_SYSTEM_RE = re.compile(r"^[ \t>|*\-+]*(?:[^:：|\n]{0,16}?(?:" + L_IMPACT + r")[^:：|\n]{0,16}[:：|])?[ \t*]*(?:不碰系統|no system change)[ \t*]*[:：，,|（(][ \t*]*(?:原因|理由)?[ \t:：*]*(.*)$", re.I | re.M)
 UNVERIFIED_RE = re.compile(r"(?:未(?:經)?|待|還沒(?:有)?)(?:查證|確認|驗證)|unverified|to be (?:confirmed|verified)|(?<![a-z])tbd(?![a-z])", re.I)
 # "無" on its own is not an answer to "which risks are unknown"; what remains after this prefix is the reason.
-NO_UNKNOWNS_RE = re.compile(r"^\W*(?:目前|現階段|暫時?|尚)*(?:無|沒有|未(?=發現)|none\b|n/?a\b)(?:任何|已知|未知|的|風險|發現)*\W*(?:原因|理由|因為|reason|because)?\W*", re.I)
+NO_UNKNOWNS_RE = re.compile(r"^\W*(?:目前|現階段|暫時?|尚|應該|本案|本次|這次)*(?:無|沒有?|未(?=發現)|看不出|想不[到出]|none\b|n/?a\b)"
+                            r"(?:任何|已知|未知|的|風險|發現|想到|看到|有|什麼|特別|特殊|重大|明顯|顯著|嚴重|太?大|其他|其它|額外|潛在|新|需?要注意|事項|問題|疑慮)*\W*(?:原因|理由|因為|reason|because)?\W*", re.I)
 SOURCE_RE = re.compile(r"https?://\w|(?:來源|出處|\bsource)[^:：\n]{0,8}[:：][\s《〈「『【\[（(\"'`*]*(?!沒有|尚未|無(?:來源|資料|出處)?(?!\w)|[未待]\w{1,2}(?!\w)|(?:none|n/?a|tbd|todo)(?!\w))\w", re.I)
 _SOURCE_LABEL = r"(?:來源|出處|\bsource)[^:：；\n]{0,8}[:：]"
 PROTOTYPE_EXTS = {".html", ".htm", ".jsx", ".tsx", ".vue", ".svelte", ".fig", ".sketch", ".xd"}  # files that hold a screen, not settings or notes

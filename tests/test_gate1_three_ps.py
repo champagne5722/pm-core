@@ -393,6 +393,12 @@ class TestUnknowns(Gate1Case):
         for unknowns in ("暫無，因為只改錯字", "無法確定折價券能不能疊加", "尚未確認折價券能不能疊加"):
             self.assertEqual(self.gate(unknowns=unknowns), set(), unknowns)
 
+    def test_a_risk_that_is_only_called_small_is_not_a_reason(self):
+        for unknowns in ("目前沒有特別的風險", "無重大風險", "無明顯風險", "沒有其他風險", "沒什麼風險", "沒有什麼特別需要注意的風險", "目前沒有想到其他風險", "應該沒有太大的風險", "看不出有什麼風險", "無其他未知事項"):
+            self.assertEqual(self.gate(unknowns=unknowns), {self.ID}, unknowns)
+        for unknowns in ("無重大風險，因為只改錯字", "沒有特別的風險（沿用既有畫面與規則）", "沒有其他裝置的測試資料", "沒有新會員的退款紀錄", "無明顯風險，原因是只改錯字"):
+            self.assertEqual(self.gate(unknowns=unknowns), set(), unknowns)
+
     def test_an_item_or_none_with_a_reason_passes(self):
         for unknowns in ("折價券能不能疊加", "無，因為只改錯字", "無（沿用既有畫面與規則）", "none, because it only fixes a typo"):
             self.assertEqual(self.gate(unknowns=unknowns), set(), unknowns)
@@ -617,9 +623,12 @@ class TestEscalationSections(Gate1Case):
     def test_the_pivot_alternative_is_required_and_is_not_an_outside_practice(self):
         rest = PREMORTEM_SECTION + TOP_THREE_SECTION
         for bad in ("", "- 換賽道替代方案：", "- 換賽道替代方案：無", "- 替代方案：維持現狀不處理", "- 備註：本案沒有換賽道，直接沿用原方案", "- 本案沒有換賽道，直接沿用原方案", "- 換賽道替代方案：沒有換賽道，直接沿用原方案",
-                    "- 換賽道替代方案：不需要，直接沿用原方案", "- 換賽道替代方案：無替代方案可用", "- 換賽道替代方案：暫不換賽道，照原方案"):
+                    "- 換賽道替代方案：不需要，直接沿用原方案", "- 換賽道替代方案：無替代方案可用", "- 換賽道替代方案：暫不換賽道，照原方案",
+                    "- 換賽道替代方案：這次不打算換賽道", "- 換賽道替代方案：維持原方案，不換", "- 備註：本案不打算換賽道，維持原案", "- 備註：沒有必要換賽道，因為時程太趕", "- 換賽道替代方案：目前沒有考慮其他方案",
+                    "- 換賽道替代方案：我們決定沿用現有做法", "- 換賽道替代方案：不會再換賽道，因為時程太趕", "- 換賽道替代方案：仍維持原案，因為時程太趕"):
             self.only(re.sub("- 換賽道.*", bad, EXTERNAL_ONLY) + rest, self.EXT, "換賽道")
-        for good in ("- 換賽道替代方案：沒有網路時改用電話下單", "- 換賽道替代方案：無人商店自取，不經過結帳頁", "- 換賽道替代方案：不改結帳頁，改成訂閱制"):
+        for good in ("- 換賽道替代方案：沒有網路時改用電話下單", "- 換賽道替代方案：無人商店自取，不經過結帳頁", "- 換賽道替代方案：不改結帳頁，改成訂閱制", "- 換賽道替代方案：維持原有結帳頁，另外加上每月自動出貨",
+                     "- 換賽道替代方案：不考慮換付款方式，改成訂閱制", "- 換賽道替代方案：目前不打算換賽道，備案是每月自動出貨", "- 換賽道替代方案：沿用原本的會員資料做訂閱制", "- 換賽道替代方案：不需要登入的訪客結帳"):
             self.assertEqual(self.found(re.sub("- 換賽道.*", good, EXTERNAL_ONLY) + rest), [], good)
         self.only(re.sub("- 同業乙.*\n", "", EXTERNAL_ONLY).replace("訂閱制", "訂閱制（來源：https://example.com/c）") + rest, self.EXT, "只有 1 個")
 
