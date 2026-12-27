@@ -552,6 +552,17 @@ class TestSmallFix(PrCase):
         self.found(self.CARD, ["docs/specs/deleted.md"], "--log-jsonl", log)
         self.assertNotIn("small_fix", log.read_text(encoding="utf-8"))
 
+    def test_a_small_fix_that_was_reviewed_is_logged_as_reviewed(self):
+        self.write("src/home.html", "<p>新</p>\n")
+        log = self.base / "log.jsonl"
+        for reviews, result, passed in (([review()], "pass", True), ([], "waiting", False)):
+            log.unlink(missing_ok=True)
+            self.found("- 建置者：model-alpha-1\n" + self.CARD, ["src/home.html"], "--log-jsonl", log, reviews=reviews)
+            rows = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual([r["result"] for r in rows if r.get("check_id") == "GATE-C-NO-BLIND-REVIEW"], [result])
+            self.assertEqual([r["passed"] for r in rows if "delivery" in r], [passed], "still one small fix, not also a delivery")
+            self.assertEqual({r.get("event") for r in rows if "delivery" in r}, {"small_fix"})
+
     def test_the_summary_says_what_was_not_required(self):
         path = self.base / "s.md"
         self.found(self.CARD, ("docs/guide.md",), "--summary-md", path)
@@ -790,6 +801,25 @@ class TestBasisWrittenBack(PrCase):
         self.assertEqual(self.gate_a(["OTHER.md"]), [], "this PR touched neither the basis nor the lock of a.md")
         self.write("docs/specs/a.md", "# 舊規格\n\n[資料夾](../)\n")
         self.assertEqual(self.gate_a(["docs/specs/a.md.p3lock.json"]), [], "a folder is not a basis")
+
+    def test_deleting_the_basis_counts_as_changing_it(self):
+        self.write("docs/術語 表.md", "# 術語\n")
+        for basis in ("[術語表](../../GLOSSARY.md)", "[術語表](/GLOSSARY.md#結帳)", "[術語表](GLOSSARY.md)"):
+            self.write("GLOSSARY.md", "# 術語表\n")
+            self.write("docs/specs/a.md", SPEC.replace("[術語表](../../GLOSSARY.md)", basis))
+            lock(self.repo, "docs/specs/a.md")
+            (self.repo / "GLOSSARY.md").unlink()
+            found = self.gate_a(["GLOSSARY.md"])
+            self.assertEqual(ids(found), {"GATE-A-TRIANGLE-INVALIDATED"}, basis)
+            self.assertIn("a.md", found[0])
+            self.assertEqual(self.gate_a(["OTHER.md"]), [], "this PR did not delete it")
+            self.assertEqual(self.gate_a(["docs/deleted.md"]), [], "nobody cites that one")
+        self.write("docs/specs/a.md", SPEC.replace("../../GLOSSARY.md", "../%E8%A1%93%E8%AA%9E%20%E8%A1%A8.md"))
+        lock(self.repo, "docs/specs/a.md")
+        (self.repo / "docs/術語 表.md").unlink()
+        self.assertEqual(ids(self.gate_a(["docs/術語 表.md"])), {"GATE-A-TRIANGLE-INVALIDATED"}, "an encoded link")
+        self.write("docs/specs/a.md", SPEC.replace("../../GLOSSARY.md", "../../../../outside.md"))
+        self.assertEqual(self.gate_a(["outside.md"]), [], "a link that leaves the project cites nothing in it")
 
     def test_a_finished_spec_moved_out_of_the_spec_folder_is_no_longer_tied_to_its_basis(self):
         old = ["docs/specs/a.md", "docs/specs/a.md.p3lock.json"]

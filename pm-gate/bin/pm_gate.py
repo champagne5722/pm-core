@@ -709,10 +709,14 @@ def _inside(path: Path, repo: Path) -> bool:
         return False
 
 
+def _link_names(target: str) -> list[str]:
+    return [name for name in dict.fromkeys((target, urllib.parse.unquote(target), urllib.parse.unquote(target.partition("?")[0]))) if name]
+
+
 def _resolve_link(base: Path, repo: Path, target: str, inside_only: bool = False) -> Path | None:
     """The file or folder a link leads to, as written or without its percent-encoding and its ?query."""
-    for name in dict.fromkeys((target, urllib.parse.unquote(target), urllib.parse.unquote(target.partition("?")[0]))):
-        found = _existing(base, repo, name, inside_only) if name else None
+    for name in _link_names(target):
+        found = _existing(base, repo, name, inside_only)
         if found:
             return found
     return None
@@ -763,16 +767,19 @@ def _check_lock(name: str, lock_path: Path, p3_hash: str) -> list[str]:
         prev = "unreadable"
     if prev == p3_hash:
         return []
-    return [_finding(f"GATE-A-TRIANGLE-INVALIDATED: {name} 的依據文件已變動（{prev} -> {p3_hash}），P1 與 P2 必須重新確認後，再用 --refresh-lock 更新鎖定檔 {lock_path.name}", "依據已變動")]
+    return [_finding(f"GATE-A-TRIANGLE-INVALIDATED: {name} 的依據文件已變動或被刪除（{prev} -> {p3_hash}），P1 與 P2 必須重新確認後，再用 --refresh-lock 更新鎖定檔 {lock_path.name}", "依據已變動")]
 
 
 def stale_specs(specs: list[Path], repo: Path, changed: set[str]) -> list[str]:
-    """Specs that cite a changed file, or whose lock was changed or deleted. Only the lock is compared, so an old spec is not held to newer fields."""
+    """Specs that cite a changed or deleted file, or whose lock was changed or deleted. Only the lock is compared, so an old spec is not held to newer fields."""
     findings: list[str] = []
     for p in specs:
         lock = _lock_of(p)
         basis = _basis(_drop_comments(_read(p)), p.parent, repo, own=p)
         cited = {found.relative_to(repo.resolve()).as_posix() for _, found in basis if found and _inside(found, repo)}
+        # A deleted basis leads nowhere any more, so both places it may have been are compared with the changed files.
+        cited |= {os.path.relpath(place, repo).replace(os.sep, "/") for target, found in basis if not found
+                  for name in _link_names(target) for place in (p.parent / name, repo / name.lstrip("/"))} & changed
         if cited & changed or (cited and lock.relative_to(repo).as_posix() in changed):
             findings += _check_lock(p.relative_to(repo).as_posix(), lock, _basis_hash(basis))
     return findings
@@ -1968,7 +1975,7 @@ def main(argv: list[str] | None = None) -> int:
             records.append({"delivery": _pr_key(), **people, **numbers})
         out["gate_c"] = gate_c
         ok = ok and not gate_c
-        if pm_reports or deliveries or review_pr or gate_c:
+        if pm_reports or deliveries or review_pr or (small and small.get("review")) or gate_c:
             log.append(("3", gate_c, [{"event": "delivery", **r} for r in records]))
 
     if gate in ("all", "4"):
