@@ -540,13 +540,17 @@ python3 pm-gate/bin/init_project.py --target ../my-app --project my-app --requir
 | `--existing` | 接上既有專案，見下一節 |
 | `--require-check` | 同時在 GitHub 把 `pm-gate` 加進主線的必過檢查，見下方「主線的必過檢查」 |
 | `--check` | 自我檢查，見下方「自我檢查」 |
-| `--pm-core-ref` | 選用。流程檔要釘選的 pm-core 提交雜湊，必須是 40 碼小寫十六進位。省略時用範本內的版本 |
+| `--pm-core-ref` | 選用。流程檔要釘選的 pm-core 提交雜湊，必須是 40 碼小寫十六進位，而且已經推送到 GitHub。省略時用範本內的版本 |
 | `--dry-run` | 只列出將建立、跳過、覆寫或衝突的檔案，不寫檔 |
 | `--force` | 允許覆寫既有檔案。沒有加時，只要有一個衝突就不寫入任何檔案，結束碼是 1 |
 
 新專案包含 `AGENTS.md`、`project.yaml`、三份流程檔、Issue 與 PR 範本，錯誤紀錄檔，以及規格、交付、報告三個資料夾的說明。
 
-先在 GitHub 建立空的 repo，並把目標資料夾的 `origin` 指過去，再執行上面第二行。它寫入檔案、設定必過檢查，最後執行自我檢查。之後把這些檔案作為第一個提交推送，建立主線。主線已經有提交時，這些檔案要用 PR 送出。
+先在 GitHub 建立空的 repo，並把目標資料夾的 `origin` 指過去，再執行上面第二行。它寫入檔案、設定必過檢查，最後執行自我檢查，有任何一項不通過時結束碼是 1。之後把這些檔案作為第一個提交推送，建立主線。主線已經有提交時不加 `--require-check`，照下一節「接上既有專案」的順序先用 PR 送出檔案。
+
+沒有加 `--require-check` 時，自我檢查只看檔案，不查 GitHub，並提醒還沒設定必過檢查。
+
+要釘選的版本和本機 pm-core 的 `pm_gate.py` 內容不同，或在本機找不到那個版本時，不寫入任何檔案，結束碼是 1，並寫出要加的 `--pm-core-ref`。接上既有專案時也一樣。只有本機的提交已經推送到 GitHub，才會直接寫出它的編號，因為流程檔要從 GitHub 取用那個版本。
 
 ### 主線的必過檢查
 
@@ -556,6 +560,7 @@ python3 pm-gate/bin/init_project.py --target ../my-app --project my-app --requir
 - 沒有任何人可以略過，管理者也一樣。
 - 只認 GitHub Actions 產生的 `pm-gate`。有人自行送出同名的成功狀態不算。原有的設定沒有限定來源時，自我檢查不會提示。
 - 已經有對所有人生效的設定時，不再新增。
+- 設定前先向 GitHub 查主線有沒有 `.github/workflows/pm-gate.yml`。主線已經有提交卻沒有這個檔案時拒絕設定，否則其他進行中的 PR 會全部卡住。還沒有任何提交的新 repo 可以直接設定。
 - 需要 repo 的管理者權限。沒有權限、找不到 `origin`，或免費方案的私有 repo 不能設定時，指令寫出原因，結束碼是 1。檔案仍然會寫入。
 - 設定後，沒有通過檢查的提交不能直接推送到主線。還沒有流程檔的其他 PR 要先更新到包含流程檔的主線，否則會一直等待檢查。
 
@@ -563,10 +568,18 @@ python3 pm-gate/bin/init_project.py --target ../my-app --project my-app --requir
 
 ```
 python3 pm-gate/bin/init_project.py --target ../old-app --project old-app --existing --dry-run
+python3 pm-gate/bin/init_project.py --target ../old-app --project old-app --existing
 python3 pm-gate/bin/init_project.py --target ../old-app --project old-app --existing --require-check
 ```
 
-這個指令只補上缺的檔案：`AGENTS.md`、`project.yaml`、三份流程檔、議題範本、PR 範本與錯誤紀錄檔 `docs/error-log.md`。`AGENTS.md` 已存在但沒有「每個變更要交什麼」時，在檔尾補上這一段，原有內容不動。這一段只列各類產出的位置，寫法與條件都連到 `docs/workflow.md`。`project.yaml` 已設定 `gates.error_log` 時不建立錯誤紀錄檔。它不覆蓋任何既有檔案，結束時列出「這個專案還要自己改的地方」。專案沒有自己的 `project.yaml` 與同名流程檔時，執行這一次後自我檢查就會全部通過；否則照清單改完再執行自我檢查。
+照下列順序做，其他進行中的 PR 才不會卡住：
+
+1. 執行第二行補上檔案，照清單改完，用一個 PR 送出。
+2. 確認這個 PR 的 `pm-gate` 成功執行過，再合併進主線。
+3. 執行第三行，把 `pm-gate` 設為主線的必過檢查。主線還沒有流程檔時，這一步會拒絕設定。
+4. 執行自我檢查，確認全部通過。
+
+這個指令只補上缺的檔案：`AGENTS.md`、`project.yaml`、三份流程檔、議題範本、PR 範本與錯誤紀錄檔 `docs/error-log.md`。`AGENTS.md` 已存在但沒有「每個變更要交什麼」時，在檔尾補上這一段，原有內容不動。這一段只列各類產出的位置，寫法與條件都連到 `docs/workflow.md`。`project.yaml` 已設定 `gates.error_log` 時不建立錯誤紀錄檔。它不覆蓋任何既有檔案，結束時列出「這個專案還要自己改的地方」。專案沒有自己的 `project.yaml` 與同名流程檔時，補上檔案後只剩「主線必過檢查」還沒通過；否則照清單改完再執行自我檢查。
 
 新增的 `project.yaml` 強制每個 PR 都有規格與盲審。
 

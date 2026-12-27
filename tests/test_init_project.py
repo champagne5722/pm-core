@@ -10,12 +10,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from helpers import ROOT, ids, init_repo, run_cli, run_gate
+from helpers import ROOT, ids, init_repo, run_gate
 
 import pm_gate
 
 STARTER = ROOT / "starter-template"
-REF = "a" * 40
 EXPECTED = {
     "AGENTS.md", "README.md", "project.yaml", "docs/specs/README.md", "docs/deliveries/README.md", "docs/reports/README.md",
     "docs/error-log.md",
@@ -31,14 +30,105 @@ class InitCase(unittest.TestCase):
         self.base = Path(self._td.name).resolve()
         self.target = self.base / "my-app"
 
-    def init(self, *extra, project="my-app"):
-        return run_cli("init_project.py", "--target", self.target, "--project", project, *extra)
-
     def files(self):
         return {p.relative_to(self.target).as_posix() for p in self.target.rglob("*") if p.is_file()}
 
 
-class TestInitProject(InitCase):
+FAKE_GH = r'''#!%s
+import os, sys
+from pathlib import Path
+d = Path(os.environ["FAKE_GH_DIR"])
+with (d / "calls").open("a") as fh:
+    fh.write(" ".join(sys.argv[1:]) + "\\n")
+path = sys.argv[2].split("?")[0].replace("/", "_") if sys.argv[1:2] == ["api"] else "none"
+if "--method" in sys.argv:
+    path = sys.argv[sys.argv.index("--method") + 1] + "_" + path
+    (d / "sent").write_text(sys.stdin.read())
+    if (d / path).exists():
+        # GitHub now reports the new rule for the main branch.
+        import json
+        rules = d / "repos_acme-org_shop_rules_branches_main"
+        old = json.loads(rules.read_text()) if rules.exists() else []
+        rules.write_text(json.dumps(old + json.loads((d / "sent").read_text())["rules"]))
+f = d / path
+if f.exists():
+    print(f.read_text())
+    sys.exit(0)
+err = d / "error"
+sys.stderr.write(err.read_text() if err.exists() else "gh: Not Found (HTTP 404)")
+sys.exit(1)
+''' % sys.executable
+FREE_PLAN = "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)"
+# The example response in GitHub's API description, docs.github.com/rest/repos/rules#get-rules-for-a-branch
+DOC_RULES = [
+    {"type": "commit_message_pattern", "ruleset_source_type": "Repository", "ruleset_source": "monalisa/my-repo", "ruleset_id": 42,
+     "parameters": {"operator": "starts_with", "pattern": "issue"}},
+    {"type": "commit_author_email_pattern", "ruleset_source_type": "Organization", "ruleset_source": "my-org", "ruleset_id": 73,
+     "parameters": {"operator": "contains", "pattern": "github"}},
+]
+ITEMS = ("設定檔", "PR 檢查流程檔", "審查後重跑流程檔", "交接白板流程檔", "入口檔", "主線必過檢查")
+
+
+class CoreCase(InitCase):
+    """Runs the script from a committed copy of pm-core, so the version comparison has a real commit to look at."""
+
+    def setUp(self):
+        super().setUp()
+        self.core = init_repo(self.base / "core")
+        for part in ("pm-gate", "starter-template"):
+            shutil.copytree(ROOT / part, self.core / part, ignore=shutil.ignore_patterns("__pycache__"))
+        self.ref = self.commit()
+        for path in (self.core / "starter-template/.github/workflows").glob("*.yml"):  # then the commit that only pins, as this repo does it
+            path.write_text(re.sub(r"(?m)^(\s*ref: )[0-9a-f]{40}", rf"\g<1>{self.ref}", path.read_text(encoding="utf-8")), encoding="utf-8")
+        self.commit()
+        self.gh = self.base / "gh-bin"
+        self.gh.mkdir()
+        (self.gh / "gh").write_text(FAKE_GH, encoding="utf-8")
+        (self.gh / "gh").chmod(0o755)
+
+    def commit(self):
+        git = ["git", "-C", str(self.core), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-qm", "x"], check=True)
+        return subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+
+    def run_core(self, *args):
+        env = dict(os.environ, PATH=f"{self.gh}{os.pathsep}{os.environ['PATH']}", FAKE_GH_DIR=str(self.gh))
+        return subprocess.run([sys.executable, str(self.core / "pm-gate/bin/init_project.py"), "--target", str(self.target), *args],
+                              env=env, capture_output=True, text=True, check=False)
+
+    def remote(self, contexts=(), rules=(), level="everyone", merged=True):
+        """The project has a GitHub remote whose main branch requires these checks (branch protection, ruleset). merged: the PR workflow is on that branch."""
+        init_repo(self.target)
+        subprocess.run(["git", "-C", str(self.target), "remote", "add", "origin", "https://github.com/acme-org/shop.git"], check=False, capture_output=True)
+        api = {"repos_acme-org_shop": {"default_branch": "main"},
+               "repos_acme-org_shop_branches_main": {"protection": {"required_status_checks": {"enforcement_level": level, "contexts": list(contexts)}}}}
+        if rules is not None:
+            api["repos_acme-org_shop_rules_branches_main"] = [
+                *DOC_RULES, {"type": "deletion", "ruleset_source_type": "Repository", "ruleset_source": "acme-org/shop", "ruleset_id": 7},
+                {"type": "required_status_checks", "ruleset_source_type": "Repository", "ruleset_source": "acme-org/shop", "ruleset_id": 7,
+                 "parameters": {"strict_required_status_checks_policy": False, "do_not_enforce_on_create": False,
+                                "required_status_checks": [{"context": c, "integration_id": 15368} for c in rules]}}]
+        for name in ("rules_branches_main", "contents_.github_workflows_pm-gate.yml"):
+            (self.gh / f"repos_acme-org_shop_{name}").unlink(missing_ok=True)
+        if merged:
+            api["repos_acme-org_shop_contents_.github_workflows_pm-gate.yml"] = {"type": "file"}
+        for name, data in api.items():
+            (self.gh / name).write_text(json.dumps(data), encoding="utf-8")
+
+    def results(self, proc):
+        found = {}
+        for line in proc.stdout.splitlines():
+            m = re.match(r"(通過|不通過)：(" + "|".join(ITEMS) + r")", line)
+            if m:
+                found[m.group(2)] = m.group(1)
+        return found
+
+
+class TestInitProject(CoreCase):
+    def init(self, *extra, project="my-app"):
+        return self.run_core("--project", project, *extra)
+
     def test_dry_run_lists_files_and_writes_nothing(self):
         proc = self.init("--dry-run")
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -47,17 +137,49 @@ class TestInitProject(InitCase):
         self.assertFalse(self.target.exists())
 
     def test_new_project_passes_every_gate(self):
-        proc = self.init("--pm-core-ref", REF)
+        proc = self.init("--pm-core-ref", self.ref)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(self.files(), EXPECTED)
         for rel in EXPECTED:
             self.assertNotIn("__PROJECT_NAME__", (self.target / rel).read_text(encoding="utf-8"), rel)
         for name in ("pm-gate.yml", "pm-handoff-gate.yml"):
             text = (self.target / ".github/workflows" / name).read_text(encoding="utf-8")
-            self.assertEqual(re.findall(r"(?m)^\s*ref:\s*([0-9a-f]{40})\b", text), [REF])
+            self.assertEqual(re.findall(r"(?m)^\s*ref:\s*([0-9a-f]{40})\b", text), [self.ref])
             self.assertEqual(pm_gate.check_ci_workflow_safety(text), [])
         code, out = run_gate("--repo", self.target, "--gate", "all")
         self.assertEqual((code, out["ok"], out["project"]), (0, True, "my-app"), out)
+
+    def test_a_template_pinned_to_another_version_is_refused_before_anything_is_written(self):
+        with (self.core / "pm-gate/bin/pm_gate.py").open("a", encoding="utf-8") as fh:
+            fh.write("# newer rule\n")
+        new = self.commit()
+        for mode in ((), ("--existing",), ("--dry-run",)):
+            proc = self.init(*mode)
+            self.assertEqual(proc.returncode, 1, mode)
+            for needle in (self.ref, "檢查程式", "--pm-core-ref", "推送"):
+                self.assertIn(needle, proc.stdout)
+            self.assertNotIn(new, proc.stdout, "GitHub may not have this commit yet")
+            self.assertFalse(self.target.exists(), mode)
+        subprocess.run(["git", "-C", str(self.core), "update-ref", "refs/remotes/origin/main", new], check=True)
+        self.assertIn(f"--pm-core-ref {new}", self.init().stdout, "a pushed commit is named")
+        for ref, code in (("b" * 40, 1), (self.ref, 1), (new, 0)):
+            self.assertEqual(self.init("--pm-core-ref", ref).returncode, code, ref)
+        self.assertEqual(self.init().returncode, 1)
+        for name in ("pm-gate.yml", "pm-handoff-gate.yml"):
+            self.assertIn(new, (self.target / ".github/workflows" / name).read_text(encoding="utf-8"))
+        self.assertEqual(self.init("--existing").returncode, 0, "workflows that are already there are not written, so their pin is not judged here")
+
+    def test_the_result_of_the_self_check_decides_the_exit_code_of_a_new_project(self):
+        proc = self.init()
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertEqual(set(self.results(proc)), set(ITEMS) - {"主線必過檢查"})
+        self.assertIn("--require-check", proc.stdout, "what is left to do is said")
+        self.assertFalse((self.gh / "calls").exists(), "GitHub is not asked when nobody asked to require the check")
+        with (self.core / "starter-template/AGENTS.md").open("w", encoding="utf-8") as fh:
+            fh.write("# 規則\n")
+        proc = self.init("--force")
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual({k for k, v in self.results(proc).items() if v == "不通過"}, {"入口檔"})
 
     def template(self, folder):
         text = (self.target / f"docs/{folder}/README.md").read_text(encoding="utf-8")
@@ -166,91 +288,6 @@ class TestInitProject(InitCase):
         for name in ("a: b", "true", "123", "a#b", "../x", ""):
             self.assertEqual(self.init(project=name).returncode, 2, name)
         self.assertFalse(self.target.exists())
-
-
-FAKE_GH = r'''#!%s
-import os, sys
-from pathlib import Path
-d = Path(os.environ["FAKE_GH_DIR"])
-with (d / "calls").open("a") as fh:
-    fh.write(" ".join(sys.argv[1:]) + "\\n")
-path = sys.argv[2].split("?")[0].replace("/", "_") if sys.argv[1:2] == ["api"] else "none"
-if "--method" in sys.argv:
-    path = sys.argv[sys.argv.index("--method") + 1] + "_" + path
-    (d / "sent").write_text(sys.stdin.read())
-    if (d / path).exists():
-        # GitHub now reports the new rule for the main branch.
-        import json
-        rules = d / "repos_acme-org_shop_rules_branches_main"
-        old = json.loads(rules.read_text()) if rules.exists() else []
-        rules.write_text(json.dumps(old + json.loads((d / "sent").read_text())["rules"]))
-f = d / path
-if f.exists():
-    print(f.read_text())
-    sys.exit(0)
-err = d / "error"
-sys.stderr.write(err.read_text() if err.exists() else "gh: Not Found (HTTP 404)")
-sys.exit(1)
-''' % sys.executable
-FREE_PLAN = "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)"
-# The example response in GitHub's API description, docs.github.com/rest/repos/rules#get-rules-for-a-branch
-DOC_RULES = [
-    {"type": "commit_message_pattern", "ruleset_source_type": "Repository", "ruleset_source": "monalisa/my-repo", "ruleset_id": 42,
-     "parameters": {"operator": "starts_with", "pattern": "issue"}},
-    {"type": "commit_author_email_pattern", "ruleset_source_type": "Organization", "ruleset_source": "my-org", "ruleset_id": 73,
-     "parameters": {"operator": "contains", "pattern": "github"}},
-]
-ITEMS = ("設定檔", "PR 檢查流程檔", "審查後重跑流程檔", "交接白板流程檔", "入口檔", "主線必過檢查")
-
-
-class CoreCase(InitCase):
-    """Runs the script from a committed copy of pm-core, so the version comparison has a real commit to look at."""
-
-    def setUp(self):
-        super().setUp()
-        self.core = init_repo(self.base / "core")
-        for part in ("pm-gate", "starter-template"):
-            shutil.copytree(ROOT / part, self.core / part, ignore=shutil.ignore_patterns("__pycache__"))
-        self.ref = self.commit()
-        self.gh = self.base / "gh-bin"
-        self.gh.mkdir()
-        (self.gh / "gh").write_text(FAKE_GH, encoding="utf-8")
-        (self.gh / "gh").chmod(0o755)
-
-    def commit(self):
-        git = ["git", "-C", str(self.core), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
-        subprocess.run([*git, "add", "-A"], check=True)
-        subprocess.run([*git, "commit", "-qm", "x"], check=True)
-        return subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
-
-    def run_core(self, *args):
-        env = dict(os.environ, PATH=f"{self.gh}{os.pathsep}{os.environ['PATH']}", FAKE_GH_DIR=str(self.gh))
-        return subprocess.run([sys.executable, str(self.core / "pm-gate/bin/init_project.py"), "--target", str(self.target), *args],
-                              env=env, capture_output=True, text=True, check=False)
-
-    def remote(self, contexts=(), rules=(), level="everyone"):
-        """The project has a GitHub remote whose main branch requires these checks (branch protection, ruleset)."""
-        init_repo(self.target)
-        subprocess.run(["git", "-C", str(self.target), "remote", "add", "origin", "https://github.com/acme-org/shop.git"], check=False, capture_output=True)
-        api = {"repos_acme-org_shop": {"default_branch": "main"},
-               "repos_acme-org_shop_branches_main": {"protection": {"required_status_checks": {"enforcement_level": level, "contexts": list(contexts)}}}}
-        if rules is not None:
-            api["repos_acme-org_shop_rules_branches_main"] = [
-                *DOC_RULES, {"type": "deletion", "ruleset_source_type": "Repository", "ruleset_source": "acme-org/shop", "ruleset_id": 7},
-                {"type": "required_status_checks", "ruleset_source_type": "Repository", "ruleset_source": "acme-org/shop", "ruleset_id": 7,
-                 "parameters": {"strict_required_status_checks_policy": False, "do_not_enforce_on_create": False,
-                                "required_status_checks": [{"context": c, "integration_id": 15368} for c in rules]}}]
-        (self.gh / "repos_acme-org_shop_rules_branches_main").unlink(missing_ok=True)
-        for name, data in api.items():
-            (self.gh / name).write_text(json.dumps(data), encoding="utf-8")
-
-    def results(self, proc):
-        found = {}
-        for line in proc.stdout.splitlines():
-            m = re.match(r"(通過|不通過)：(" + "|".join(ITEMS) + r")", line)
-            if m:
-                found[m.group(2)] = m.group(1)
-        return found
 
 
 class TestSelfCheck(CoreCase):
@@ -472,8 +509,40 @@ class TestExistingProject(CoreCase):
         self.assertIn("已經", self.connect()[1])
         self.assertEqual(len([l for l in (self.gh / "calls").read_text().splitlines() if "--method" in l]), 1, "a second run adds nothing")
 
+    def test_the_check_is_not_required_before_the_workflow_is_on_the_main_branch(self):
+        for mode in (("--existing",), ()):
+            shutil.rmtree(self.target)
+            self.target.mkdir()
+            self.remote(["build"], merged=False)
+            self.allow_rulesets()
+            code, text = self.connect(mode=mode)
+            self.assertEqual(code, 1, text)
+            self.assertFalse((self.gh / "sent").exists(), "every other open PR would wait for a check that never starts")
+            for needle in ("沒有把 pm-gate 設為主線的必過檢查", ".github/workflows/pm-gate.yml", "合併進主線", "成功執行"):
+                self.assertIn(needle, text)
+            self.assertTrue((self.target / ".github/workflows/pm-gate.yml").is_file(), "the files are in place, ready for the PR")
+        self.assertIn("contents/.github/workflows/pm-gate.yml?ref=main", (self.gh / "calls").read_text(encoding="utf-8"), "asked on GitHub, not in the local folder")
+        self.remote(["build"])  # the PR has been merged
+        self.assertEqual(self.connect()[0], 0)
+        self.assertTrue((self.gh / "sent").exists())
+
+    def test_a_check_that_is_already_required_needs_no_question(self):
+        self.remote(["pm-gate"], merged=False)
+        code, text = self.connect()
+        self.assertEqual(code, 0, text)
+        self.assertIn("已經要求", text)
+
+    def test_an_unreadable_main_branch_is_not_taken_for_a_missing_workflow(self):
+        self.remote(["build"], merged=False)
+        self.allow_rulesets()
+        (self.gh / "error").write_text("gh: Server Error (HTTP 502)", encoding="utf-8")
+        code, text = self.connect()
+        self.assertEqual(code, 1)
+        self.assertIn("HTTP 502", text)
+        self.assertFalse((self.gh / "sent").exists())
+
     def test_a_repo_without_a_first_commit_can_be_connected(self):
-        self.remote()
+        self.remote(merged=False)
         self.allow_rulesets()
         (self.gh / "repos_acme-org_shop_branches_main").unlink()
         self.assertEqual(self.connect(mode=())[0], 0)

@@ -5,8 +5,10 @@
     init_project.py --target ../my-app --project my-app --existing     existing project, only the missing gate files
     init_project.py --target ../my-app --check                         self-check, reads only
 
---require-check, with either of the first two, also makes pm-gate a required check of the main branch on GitHub.
-New project: nothing is written when any file conflicts, unless --force is given. Identical files are skipped.
+--require-check, with either of the first two, also makes pm-gate a required check of the main branch on GitHub. Refused while
+that branch has commits but no pm-gate workflow yet: every open PR would wait for a check that never starts.
+New project: nothing is written when any file conflicts, unless --force is given. Identical files are skipped. Ends with the self-check.
+Either way nothing is written when the pinned pm-core version runs another check program than this copy.
 Existing project: never overwrites; adds the missing section to AGENTS.md, and ends with the list of changes the project
 still has to make itself.
 Self-check: six results, each failure with the next step. Uses the active gh account and never switches accounts.
@@ -145,6 +147,26 @@ def _git(folder: Path, *args: str) -> bytes | None:
     return proc.stdout if proc.returncode == 0 else None
 
 
+def _pin_problem(refs: list[str]) -> str:
+    """Same program = same version. Comparing commit hashes would fail after every change to a document."""
+    current = (CORE_DIR / CHECK_PROGRAM).read_bytes()
+    for ref in refs:
+        pinned = _git(CORE_DIR, "show", f"{ref}:{CHECK_PROGRAM}")
+        if pinned is None:
+            return f"在本機的 pm-core 找不到釘選的版本 {ref}"
+        if pinned != current:
+            return f"釘選的 {ref} 和本機檢查程式目前的版本不同"
+    return ""
+
+
+def _pin_advice() -> str:
+    """How to pin the version of this copy. Names a commit only when GitHub has it, because the workflows fetch it from there."""
+    head = (_git(CORE_DIR, "rev-parse", "HEAD") or b"").decode().strip()
+    if head and _git(CORE_DIR, "branch", "-r", "--contains", head) and not _pin_problem([head]):
+        return f"加上 --pm-core-ref {head}（本機目前的版本，已經推送到 GitHub）"
+    return "先更新本機的 pm-core；本機的檢查程式有自己的修改時，先提交並推送到 GitHub。再加上 --pm-core-ref <已推送的 40 碼提交雜湊>"
+
+
 def _check_config(target: Path) -> tuple[str, str]:
     path = target / "project.yaml"
     if not path.is_file():
@@ -177,7 +199,7 @@ def _check_workflow(target: Path, rel: str) -> tuple[str, str]:
     if not blocks:
         return f"{rel} 沒有取用 pm-core 的檢查程式", replace
     head = (_git(CORE_DIR, "rev-parse", "HEAD") or b"").decode().strip()
-    repin = f"先更新本機的 pm-core，再把 ref 改成檢查程式目前的版本 {head or '（這份 pm-core 沒有版本紀錄，請改用 git clone 取得）'}"
+    repin = f"先更新本機的 pm-core，再把 ref 改成檢查程式目前的版本（要已經推送到 GitHub） {head or '（這份 pm-core 沒有版本紀錄，請改用 git clone 取得）'}"
     problems = pm_gate.check_ci_workflow_safety(text)
     if problems:
         return "；".join(problems), repin
@@ -185,15 +207,8 @@ def _check_workflow(target: Path, rel: str) -> tuple[str, str]:
         return f"{rel} 的內容是舊版，缺少 {'、'.join(missing)}，對應的檢查不會作用", replace
     if outdated:
         return f"{rel} 的內容是舊版，含有 {'、'.join(outdated)}：審查通過後合併仍會被鎖住，或草稿會被當成通過", replace
-    # Same program = same version. Comparing commit hashes would fail after every change to a document.
-    current = (CORE_DIR / CHECK_PROGRAM).read_bytes()
-    for ref in pm_gate.workflow_refs("\n".join(blocks)):
-        pinned = _git(CORE_DIR, "show", f"{ref}:{CHECK_PROGRAM}")
-        if pinned is None:
-            return f"在本機的 pm-core 找不到 {rel} 釘選的版本 {ref}", repin
-        if pinned != current:
-            return f"{rel} 釘選的 {ref} 和檢查程式目前的版本不同", repin
-    return "", ""
+    problem = _pin_problem(pm_gate.workflow_refs("\n".join(blocks)))
+    return (f"{rel}：{problem}", repin) if problem else ("", "")
 
 
 def _check_entry(target: Path) -> tuple[str, str]:
@@ -228,8 +243,8 @@ def _lookup_problem(exc: Exception) -> tuple[str, str]:
     return "查不到：GitHub 回傳的內容無法解析", "稍後再執行一次"
 
 
-def _required_checks(repo: str) -> tuple[str, set[str], set[str]]:
-    """(main branch, checks required of everyone, checks that administrators may skip), from branch protection and rulesets."""
+def _required_checks(repo: str) -> tuple[str, bool, set[str], set[str]]:
+    """(main branch, whether it has a commit, checks required of everyone, checks that administrators may skip), from branch protection and rulesets."""
     branch = json.loads(gh_api(f"repos/{repo}"))["default_branch"]
     try:
         data = json.loads(gh_api(f"repos/{repo}/branches/{quote(branch, safe='')}"))
@@ -245,7 +260,17 @@ def _required_checks(repo: str) -> tuple[str, set[str], set[str]]:
         for rule in json.loads(gh_api(f"repos/{repo}/rules/branches/{quote(branch, safe='')}?per_page=100")):
             if rule["type"] == "required_status_checks":
                 everyone |= {c["context"] for c in rule["parameters"]["required_status_checks"]}
-    return branch, everyone, spared
+    return branch, bool(data), everyone, spared
+
+
+def _on_github(repo: str, branch: str, rel: str) -> bool:
+    try:
+        gh_api(f"repos/{repo}/contents/{rel}?ref={quote(branch, safe='')}")
+    except FetchError as exc:
+        if "HTTP 404" in str(exc):
+            return False
+        raise
+    return True
 
 
 def _check_required(target: Path) -> tuple[str, str]:
@@ -253,7 +278,7 @@ def _check_required(target: Path) -> tuple[str, str]:
     if not repo:
         return NO_REMOTE
     try:
-        branch, everyone, spared = _required_checks(repo)
+        branch, _, everyone, spared = _required_checks(repo)
     except LOOKUP_ERRORS as exc:
         return _lookup_problem(exc)
     if REQUIRED_CHECK in everyone:
@@ -263,7 +288,7 @@ def _check_required(target: Path) -> tuple[str, str]:
             return f"{PR_WORKFLOW} 的 branches 沒有列出主線 {branch}，合併到主線的 PR 會一直等不到檢查", f"把 branches 改成 [{branch}]"
         return "", ""
     return (f"主線 {branch} 的必過檢查有 {REQUIRED_CHECK}，但管理者可以略過" if REQUIRED_CHECK in spared else f"主線 {branch} 的必過檢查沒有 {REQUIRED_CHECK}",
-            f"執行接上專案的指令並加上 --require-check，或在 GitHub 把 {REQUIRED_CHECK} 設為 {branch} 的必要檢查，對管理者也生效")
+            f"先確認接上的檔案已經合併進主線，而且 {REQUIRED_CHECK} 成功執行過。再執行接上專案的指令並加上 --require-check，或在 GitHub 把 {REQUIRED_CHECK} 設為 {branch} 的必要檢查，對管理者也生效")
 
 
 def require_check(target: Path) -> tuple[str, str, str]:
@@ -275,9 +300,12 @@ def require_check(target: Path) -> tuple[str, str, str]:
     if not repo:
         return "", *NO_REMOTE
     try:
-        branch, everyone, _ = _required_checks(repo)
+        branch, started, everyone, _ = _required_checks(repo)
         if REQUIRED_CHECK in everyone:
             return f"主線 {branch} 已經要求 {REQUIRED_CHECK} 通過，沒有更動 GitHub 的設定。", "", ""
+        if started and not _on_github(repo, branch, PR_WORKFLOW):
+            return ("", f"GitHub 的主線 {branch} 還沒有 {PR_WORKFLOW}，現在設定會讓其他進行中的 PR 全部卡住",
+                    f"先用 PR 把接上的檔案合併進主線，確認 {REQUIRED_CHECK} 成功執行過，再執行同一個指令")
     except LOOKUP_ERRORS as exc:
         return "", *_lookup_problem(exc)
     try:
@@ -294,21 +322,21 @@ def require_check(target: Path) -> tuple[str, str, str]:
     return f"已在 GitHub 新增規則集，主線 {branch} 必須通過 {REQUIRED_CHECK} 才能合併，管理者也一樣。原有的必過檢查沒有更動。", "", ""
 
 
-def self_check(target: Path) -> list[tuple[str, str, str]]:
-    """(item, problem, next step). An empty problem means the item passed. Reads only."""
-    return [
+def self_check(target: Path, github: bool = True) -> list[tuple[str, str, str]]:
+    """(item, problem, next step). An empty problem means the item passed. Reads only. The last item asks GitHub."""
+    results = [
         ("設定檔", *_check_config(target)),
         ("PR 檢查流程檔", *_check_workflow(target, PR_WORKFLOW)),
         ("審查後重跑流程檔", *_check_workflow(target, REVIEW_WORKFLOW)),
         ("交接白板流程檔", *_check_workflow(target, HANDOFF_WORKFLOW)),
         ("入口檔", *_check_entry(target)),
-        ("主線必過檢查", *_check_required(target)),
     ]
+    return results + ([("主線必過檢查", *_check_required(target))] if github else [])
 
 
-def print_self_check(target: Path) -> int:
+def print_self_check(target: Path, github: bool = True) -> int:
     """Prints every result. Returns the number that failed."""
-    results = self_check(target)
+    results = self_check(target, github)
     for item, problem, step in results:
         print(f"不通過：{item}。{problem}。下一步：{step}。" if problem else f"通過：{item}")
     failed = sum(bool(problem) for _, problem, _ in results)
@@ -369,10 +397,16 @@ def main(argv: list[str] | None = None) -> int:
     if refused:
         print(f"結果：有 {len(refused)} 個檔案衝突，沒有寫入任何檔案。確認可以覆寫後加上 --force；無法寫入的位置要先手動處理。")
         return 1
+    pins = [ref for action, rel, content in items if action in (CREATE, OVERWRITE) and rel.startswith(".github/workflows/")
+            for ref in pm_gate.workflow_refs(content.decode("utf-8"))]
+    problem = _pin_problem(pins)
+    if problem:
+        print(f"結果：沒有寫入任何檔案。流程檔的版本不對：{problem}，照樣接上會讓自我檢查不通過。下一步：{_pin_advice()}。")
+        return 1
     count = sum(action in (CREATE, OVERWRITE, EXTEND) for action, _, _ in items)
     if args.dry_run:
         print(f"結果：預覽模式，沒有寫入任何檔案。正式執行會寫入 {count} 個檔案。"
-              + (f"也會在 GitHub 把 {REQUIRED_CHECK} 加進主線的必過檢查。" if args.require_check else ""))
+              + (f"也會在 GitHub 把 {REQUIRED_CHECK} 加進主線的必過檢查；主線有提交卻還沒有流程檔時不會設定。" if args.require_check else ""))
         return 0
     for action, rel, content in items:
         if action in (CREATE, OVERWRITE, EXTEND):
@@ -380,7 +414,6 @@ def main(argv: list[str] | None = None) -> int:
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(content)
     print(f"結果：已寫入 {count} 個檔案。")
-    problem = ""
     if args.require_check:
         done, problem, step = require_check(target)
         print(f"沒有把 {REQUIRED_CHECK} 設為主線的必過檢查。{problem}。下一步：{step}。" if problem else done)
@@ -388,9 +421,11 @@ def main(argv: list[str] | None = None) -> int:
         print("這個專案還要自己改的地方：")
         for change in remaining_changes(target, items):
             print(f"- {change}")
-    elif args.require_check:
-        print_self_check(target)
-    return 1 if problem else 0
+        return 1 if problem else 0
+    failed = print_self_check(target, github=args.require_check)
+    if not args.require_check:
+        print(f"還沒做：把 {REQUIRED_CHECK} 設為主線的必過檢查。檔案推送到主線後，執行接上既有專案的指令並加上 --require-check。")
+    return 1 if problem or failed else 0
 
 
 if __name__ == "__main__":
