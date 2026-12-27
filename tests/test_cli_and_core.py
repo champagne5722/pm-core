@@ -287,13 +287,15 @@ class TestCiWorkflowSafety(CliCase):
     def test_the_private_handbook_is_never_fetched(self):
         sha, name = "c" * 40, "champagne5722/pm-agent-playbook"
         for line in (f"repository: {name}", f'repository: "{name}"  # x', "repository: Champagne5722/PM-Agent-Playbook", f"with: {{ repository: {name}, ref: {sha} }}",
-                     f"- run: git clone https://github.com/{name}.git", f"- run: gh repo clone {name}", f"- run: gh api repos/{name}/contents/x"):
+                     f"- run: git clone https://github.com/{name}.git", f"- run: gh repo clone {name}", f"- run: gh api repos/{name}/contents/x",
+                     f"- run: |\n          git clone \\\n            https://github.com/{name}.git", f"- run: pip install git+https://github.com/{name}", f"- run: npm i github:{name}#main",
+                     f"- run: echo ' # ' && git -C x clone https://github.com/{name}", f"- env: {{ URL: 'https://github.com/{name}' }}", "- run: gh repo clone pm-agent-playbook"):
             for core in ("", f"  - uses: actions/checkout@v4\n    with:\n      repository: champagne5722/pm-core\n      ref: {sha}\n"):
                 wf = f"steps:\n{core}  - uses: actions/checkout@v4\n    with:\n      {line}\n      ref: {sha}\n"
                 self.assertEqual(ids(pm_gate.check_ci_workflow_safety(wf)), {"CI-CROSS-ORG-PRIVATE-REUSABLE"}, line)
                 self.write(".github/workflows/x.yml", wf)
                 self.assertEqual(ids(run_gate("--repo", self.repo, "--gate", "ci")[1]["ci_findings"]), {"CI-CROSS-ORG-PRIVATE-REUSABLE"}, line)
-        for line in (f"# repository: {name}", f"if: github.repository != '{name}'", f"repository: {name}-public"):
+        for line in (f"# repository: {name}", f"if: github.repository != '{name}'", f"repository: {name}-public", f"name: x  # 不可取用 {name}", f'name: "x"  # 不可取用 {name}', "path: my-pm-agent-playbook"):
             self.write(".github/workflows/x.yml", f"jobs:\n  a:\n    {line}\n    runs-on: ubuntu-latest\n")
             self.assertEqual(run_gate("--repo", self.repo, "--gate", "ci")[1]["ci_findings"], [], line)
 

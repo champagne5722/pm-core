@@ -201,6 +201,13 @@ class TestRequirePrReview(PrCase):
             self.assertEqual(self.found(BODY, review(NO_PROBLEMS + "獨立盲審者：model-beta-2\n" + line + "\n")), {self.NO_REVIEW}, "a mention is not a pass either")
             self.assertEqual(self.found(BODY, review(VERDICT + line + "\n最終審查結論：不通過\n")), {self.NO_REVIEW}, "the real verdict still counts")
 
+    def test_the_verdict_of_an_earlier_round_is_not_this_verdict(self):
+        for line in ("上一輪審查結論：不通過，三項都已修好", "- 上次的審查結論：不通過", "## 前一輪審查結論\n\n不通過，三項都已修好", "上一版審查結論：不通過"):
+            for body in (line + "\n\n" + VERDICT, VERDICT + "\n" + line + "\n"):
+                self.assertEqual(self.found(BODY, review(body)), set(), body)
+            self.assertEqual(self.found(BODY, review(line.replace("不通過", "通過") + "\n\n" + NO_PROBLEMS + "獨立盲審者：model-beta-2\n")), {self.NO_REVIEW}, "an earlier pass is no pass")
+            self.assertEqual(self.found(BODY, review(line + "\n\n" + VERDICT.replace("通過", "不通過"))), {self.NO_REVIEW}, line)
+
     def test_a_quoted_line_does_not_name_the_builder(self):
         for quote in ("> 建置者：model-beta-2\n\n", "> - **建置者：** model-beta-2\n\n", "  > > 建置者：model-beta-2\n\n"):
             self.assertEqual(self.found(quote + BODY, review()), set(), quote)
@@ -287,6 +294,10 @@ class TestRequirePrReview(PrCase):
                       "漏了（該做而沒做的）：無\n多了：沒有\n不符：None\n看過 12 筆訂單\n", "漏了：\n無\n多了：\n無\n不符：\n無\n"):
             for text in (self.PASSED + lists, lists + self.PASSED):
                 self.assertEqual(self.found(BODY, review(text)), set(), text)
+        for name in ("漏了", "不符"):
+            self.assertEqual(self.found(BODY, review(self.PASSED + NO_PROBLEMS.replace(f"{name}：無\n", f"{name}：無\n- 第 3 項其實還沒做\n"))), {self.NO_REVIEW}, "a list right below the line belongs to it")
+        for after in ("\n- 看過結帳頁\n", "看過結帳頁\n", "- 獨立盲審者：model-beta-2\n"):
+            self.assertEqual(self.found(BODY, review(self.PASSED + NO_PROBLEMS + after)), set(), after)
         for line in ("上一輪漏了的項目都已補上。", "漏了的測試已補，見紀錄第 12 筆", "- 不符合規格的欄位名稱已改回", "> 漏了：第 3 項", "上一輪寫「漏了：第 3 項」，已補上"):
             self.assertEqual(self.found(BODY, review(VERDICT + "\n" + line + "\n")), set(), line)
 

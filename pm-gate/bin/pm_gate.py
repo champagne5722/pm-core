@@ -265,7 +265,7 @@ IMPACT_STATE_RE = re.compile(rf"(?:(?!{_IMPACT_OPEN}).)*?{_CHANGED}", re.I)
 # The choices copied from the template instead of one answer.
 IMPACT_CHOICES_RE = re.compile(r"(?:沿用|要改|不影響|reused?|changed?|unaffected)\s*[/／、或]\s*(?:沿用|要改|不影響|reused?|changed?|unaffected)", re.I)
 NO_SYSTEM_RE = re.compile(r"^[ \t>|*\-+]*(?:[^:：|\n]{0,16}?(?:" + L_IMPACT + r")[^:：|\n]{0,16}[:：|])?[ \t*]*(?:不碰系統|no system change)[ \t*]*[:：，,|（(][ \t*]*(?:原因|理由)?[ \t:：*]*(.*)$", re.I | re.M)
-UNVERIFIED_RE = re.compile(r"(?:未(?:經)?|待|還沒(?:有)?)(?:查證|確認|驗證)|unverified|to be (?:confirmed|verified)|(?<![a-z])tbd(?![a-z])", re.I)
+UNVERIFIED_RE = re.compile(r"(?:未(?:經)?|待|還沒(?:有)?)(?:查證|確認|驗證|核實|查核)|(?<![等招接])待查(?![詢看閱收])|unverified|to be (?:confirmed|verified)|(?<![a-z])tbd(?![a-z])", re.I)
 # "無" on its own is not an answer to "which risks are unknown"; what remains after this prefix is the reason.
 NO_UNKNOWNS_RE = re.compile(r"^\W*(?:目前|現階段|暫時?|尚|應該|本案|本次|這次)*(?:無|沒有?|未(?=發現)|看不出|想不[到出]|none\b|n/?a\b)"
                             r"(?:任何|已知|未知|的|風險|發現|想到|看到|有|什麼|特別|特殊|重大|明顯|顯著|嚴重|太?大|其他|其它|額外|潛在|新|需?要注意|事項|問題|疑慮)*\W*(?:原因|理由|因為|reason|because)?\W*", re.I)
@@ -445,8 +445,10 @@ def _gates(cfg: dict[str, Any]) -> dict[str, Any]:
     return gates if isinstance(gates, dict) else {}
 
 
-# A step that uses, checks out or downloads the private handbook. A comment or a condition that only names it does not.
-PRIVATE_HANDBOOK_RE = re.compile(r"(?m)^[^#\n]*(?:\b(?:uses|repository)\s*:\s*['\"]?|\b(?:git|gh|curl|wget)\s[^#\n]*)champagne5722/pm-agent-playbook(?![\w-])", re.I)
+def names_private_handbook(text: str) -> bool:
+    """True when a workflow names the private handbook anywhere but in a comment or a condition. Every way to fetch it is refused."""
+    lines = (re.sub(r"""^((?:"[^"]*"|'[^']*'|[^"'#]|(?<=\S)#)*?)(?:^|(?<=\s))#.*$""", r"\1", line) for line in text.splitlines())
+    return any(re.search(r"(?<![\w-])pm-agent-playbook(?![\w-])", line, re.I) and not re.match(r"\s*(?:-\s+)?if\s*:", line) for line in lines)
 
 
 def workflow_refs(text: str) -> list[str]:
@@ -457,8 +459,8 @@ def workflow_refs(text: str) -> list[str]:
 def check_ci_workflow_safety(workflow_text: str, **_ignored: Any) -> list[str]:
     """Caller workflow must check out pm-core by an immutable 40-char commit SHA, and never fetch the private handbook."""
     findings: list[str] = []
-    if PRIVATE_HANDBOOK_RE.search(workflow_text):
-        findings.append("CI-CROSS-ORG-PRIVATE-REUSABLE: 流程不可以取用私有的 pm-agent-playbook，別的專案沒有權限讀取。請改為簽出公開的 pm-core")
+    if names_private_handbook(workflow_text):
+        findings.append("CI-CROSS-ORG-PRIVATE-REUSABLE: 流程不可以取用私有的 pm-agent-playbook，別的專案沒有權限讀取。請改為簽出公開的 pm-core，並刪掉提到它的行，註解與 if: 條件除外")
         if "pm-core" not in workflow_text:
             return findings
     blocks = re.split(r"(?m)^(?=\s*-\s+)", workflow_text)
@@ -1284,14 +1286,15 @@ def _drop_quotes(text: str) -> str:
 def _verdicts(text: str) -> list[str]:
     """Every verdict in the review: what follows "審查結論" and a colon, or the line below it when that is empty or the words are a heading.
 
-    A sentence that only mentions the words, or quotes how to write them, is not a verdict.
+    A sentence that only mentions the words, or quotes how to write them, is not a verdict. Neither is a line about an earlier round.
     """
     skip = r"(?:[\s*_]|</?\w+>)*"
     label = r"(?:" + L_VERDICT + r")" + skip + r"(?:[（(][^）)]*[）)]" + skip + r")?"
     said, title = re.compile(label + r"[:：|](.*)$", re.I), re.compile(r"(?:#{1,6}\s.*?|[\W\d_]*)" + label + r"[\W_]*", re.I)
     unquoted = (re.sub(r"「[^」]*」|『[^』]*』|“[^”]*”|\"[^\"]*\"|`[^`]*`", lambda m: "" if re.search(L_VERDICT, m.group(0), re.I) else m.group(0), line)
                 for line in text.splitlines())
-    lines = [line for line in unquoted if re.search(r"\w", line) and (re.search(L_VERDICT, line, re.I) or not (_pr_identities(line, L_REVIEWER) or _declared(line, "|".join(rx for _, rx in REVIEW_LISTS))))]
+    earlier = re.compile(rf"[\W\d_]*(?:上一?|前一?)[輪次版]的?(?:{L_VERDICT})(?!.*(?:{L_VERDICT}))", re.I)
+    lines = [line for line in unquoted if re.search(r"\w", line) and not earlier.match(line) and (re.search(L_VERDICT, line, re.I) or not (_pr_identities(line, L_REVIEWER) or _declared(line, "|".join(rx for _, rx in REVIEW_LISTS))))]
     values = []
     for line, following in zip(lines, lines[1:] + [""]):
         m = said.search(line)
@@ -1314,11 +1317,13 @@ def _review_list(text: str, label: str) -> list[str]:
             continue
         value = (m.group(1) or "").strip("*_`| \t")
         said, indent = [value] if value else [], len(line) - len(line.lstrip())
+        bullet = re.compile(r"\s*(?:[-*+]|\d+[.)、])\s").match
+        listed = not bullet(line)  # a list right below a plain line belongs to it
         for nxt in lines[i + 1:]:
             if not nxt.strip() and not said:
                 continue
             nested = len(nxt) - len(nxt.lstrip()) > indent
-            if not nxt.strip() or HEADING_RE.match(nxt) or any_list.fullmatch(nxt) or _declared(nxt, f"{L_VERDICT}|[^:：|]{{0,8}}(?:{L_REVIEWER})") or (value and not nested):
+            if not nxt.strip() or HEADING_RE.match(nxt) or any_list.fullmatch(nxt) or _declared(nxt, f"{L_VERDICT}|[^:：|]{{0,8}}(?:{L_REVIEWER})") or (value and not nested and not (listed and bullet(nxt))):
                 break
             if re.search(r"\w", nxt):
                 said.append(nxt.strip())
@@ -1946,7 +1951,7 @@ def main(argv: list[str] | None = None) -> int:
         wf_dir = repo / ".github" / "workflows"
         for wf in sorted(wf_dir.glob("*.y*ml")) if wf_dir.is_dir() else []:
             txt = _read(wf)
-            if "pm-core" in txt or PRIVATE_HANDBOOK_RE.search(txt):
+            if "pm-core" in txt or names_private_handbook(txt):
                 ci_findings += check_ci_workflow_safety(txt)
         out["ci_findings"] = ci_findings
         ok = ok and not ci_findings

@@ -439,13 +439,18 @@ class TestUnverifiedBasis(Gate1Case):
 
     def test_unverified_basis_is_blocked_with_its_line_and_passes_once_verified(self):
         basis = "- 內部依據：[術語表](GLOSSARY.md)"
-        for words in ("未查證", "尚未查證", "還沒查證", "未經查證", "尚未確認", "待確認", "待驗證", "未驗證", "尚未驗證", "還沒驗證", "TBD", "出處tbd"):
+        for words in ("未查證", "尚未查證", "還沒查證", "未經查證", "尚未確認", "待確認", "待驗證", "未驗證", "尚未驗證", "還沒驗證", "TBD", "出處tbd", "待查", "待核實", "待查核", "尚未核實"):
             found, lines = self.found(basis, basis + f"\n- 同業的完成率 90%（{words}）")
             self.assertEqual(ids(found), {self.ID}, words)
             number = next(i for i, l in enumerate(lines, 1) if words in l)
             self.assertIn(f"第 {number} 行", found[0])
             self.assertIn("同業的完成率", found[0])
         self.assertEqual(self.found(basis, basis + "\n- 同業的完成率 90%（來源：https://example.com/a）")[0], [])
+
+    def test_words_that_only_contain_these_are_not_a_statement(self):
+        basis = "- 內部依據：[術語表](GLOSSARY.md)"
+        for words in ("招待查詢頁", "待查詢的訂單 0 筆", "等待查看的通知"):
+            self.assertEqual(self.found(basis, basis + f"\n- 依據：{words}")[0], [], words)
 
     def test_link_titles_and_quoted_terms_are_names_not_statements(self):
         (self.repo / "a.md").write_text("# a\n", encoding="utf-8")
