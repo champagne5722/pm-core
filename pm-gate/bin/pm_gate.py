@@ -119,7 +119,8 @@ MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)#\s]+)(?:#[^)]*)?\)")
 URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
 # A number with a unit, or a threshold. An ordinal ("第 1 個") or a label ("P1 項目") is not a quantity.
-METRIC_RE = re.compile(r"(?<!第)(?<!第 )(?<![\dA-Za-z.])\d+(?:\.\d+)?\s*(?:[%％]|秒|ms|分|小時|天|週|元|倍|次|件|項|筆|人|個|題|頁|張|步|回合|USD|TWD|\$)|(?:<=|>=|[<>≤≥＜＞])\s*\d", re.I)
+METRIC_RE = re.compile(r"(?<!第)(?<!第 )(?<![\dA-Za-z.])\d+(?:\.\d+)?\s*(?:[%％]|毫?秒|ms|分|小時|天|週|元|倍|次|件|項|筆|人|個|題|頁|張|步|回合|百分點|[千萬億名位家份條]|成(?!功|為|立|果)|USD|TWD|\$)"
+                       r"|(?<![月\d.])(?<!月 )\d+\s*日(?!前|起)|(?:<=|>=|[<>≤≥＜＞])\s*\d", re.I)
 PLACEHOLDER_RE = re.compile(r"^\W*(?:無|沒有|none|n/?a|tbd|todo|待定|待補|待確認|尚未決定|pending)?\W*$", re.I)
 NOT_APPROVED_RE = re.compile(r"(尚未|未核准|待核准|待定|待確認|待補|pending|tbd|todo)", re.I)
 # An approval is a name and a date, so any word of negation in it means that nobody approved.
@@ -134,7 +135,9 @@ L_GUARDRAIL = r"反指標|護欄指標|(?<!商業)護欄|(?<!business )guardrail
 L_SCOPE = r"不做範圍|不做的事|範圍外|out[- ]of[- ]scope|non[- ]goals?"
 L_STOP = r"[停止]損|stop[- ]loss"
 L_VERIFY = r"驗收時點|驗證時點|之後(?:怎麼|如何|用什麼)?驗證|when to verify|verify later"
-L_OTHER_P1 = "|".join((L_GUARDRAIL, L_SCOPE, L_STOP, L_VERIFY, "例外", "回推"))  # their numbers are not the success metric
+# From the name of another P1 field to the end of the line: its numbers are not the success metric.
+OTHER_P1_RE = re.compile(r"(?:^|[，,；;。（(])[\s>|*\-+\d.#]*(?:(?:LABELS)|[^:：|，,；;。（(\n]{0,16}?(?:(?:LABELS|回推鏈?)[^:：|\n]{0,24}|例外(?:情境|狀況|流程)?(?:[與和及或、][^:：|\n]{0,8}|處[理置])?[*_\s]*)[:：|]).*$"
+                         .replace("LABELS", "|".join((L_GUARDRAIL, L_SCOPE, L_STOP, L_VERIFY))), re.I | re.M)
 L_GOAL = r"目標重述|重述目標|restated goal|goal restatement|problem statement"
 L_TIER = r"風險分級|風險等級|風險層級|risk[ _-]?tier"
 L_APPROVAL = r"決策者核准|決策者核可|決策者簽核|decision[- ]maker approval|approved[- ]by"
@@ -190,9 +193,18 @@ OTHER_FIELD_RE = re.compile("|".join((
     L_BUILDER, L_REVIEWER, L_VERDICT, L_EVIDENCE, L_CLAIM, L_TRACED, L_SIZE, *(label for _, _, label in CLOSING_NUMBERS), *(label for _, label in CARD_FIELDS),
     r"缺口|\bgaps?\b|備註|附註|補充|其他|負責人|日期|\b(?:notes?|remarks?|owner|date)\b")), re.I)
 SMALL_RE = re.compile(r"小修|small fix", re.I)  # the whole value, so "不是小修" does not count
-# When: a date, a period, or before / after / each time something happens.
-WHEN_RE = re.compile(r"20\d{2}[-/.]\d|\d+\s*(?:天|日|週|周|個?月|季|年|小時)|[月季年週]底|(?<!目)前|後|時(?!間)|每|\b(?:after|before|when|every|within|by)\b", re.I)
-UNDECIDED_RE = re.compile(r"(?:還沒|尚未|再)(?:決定|想|討論)|再說|待定|待補|待確認|\b(?:tbd|todo)\b", re.I)
+# When: a date, a length of time, or before / after / at an event. "前後端", "即時" and "統一日期" are not times.
+_COUNT = r"(?:\d{1,4}|[一二兩三四五六七八九十半]{1,4})\s*"
+WHEN_RE = re.compile(r"20\d{2}\s*(?:[-/.年]\s*\d)|\d{1,2}\s*月\s*\d|" + _COUNT + r"個?(?:工作)?(?:天|日(?![期誌常])|週|周|星期|禮拜|月|季|年|小時|分鐘)"
+                     r"|[月季年週周][底初中末]|[本這下次隔當首][一個]?(?:天|日(?![期誌常])|週|周|星期|月|季|年)|明[天年]|每\s*(?:隔\s*)?(?:" + _COUNT + r")?個?(?:天|日|週|周|月|季|年|次|小時|晚|早|逢|星期|禮拜)"
+                     r"|\w{2}(?:(?<![們家事人])[之以]後|(?<![前先最然往今事背隨之以落])後)(?![端台臺續者面勤方果])"
+                     r"|\w{2}(?<![目以之先從眼])前(?![端台臺後者面往提述]|\s*(?:\d|[一二三幾]))|\w{2}(?<![即及同隨臨有小當準暫平])時(?![間候段數效])"
+                     r"|\b(?:after|before|when|every|within|once)\b|\bby\s+(?:\d|the end|next|q[1-4])|\d{1,4}\s*(?:days?|weeks?|months?|hours?)\b", re.I)
+# Not decided yet: what is looked at, or how. "看完成率，再討論要不要擴大" does say how; the decision comes after it.
+_LATER = r"再(?:決定|想|討論)"
+_HOW = r"(?:怎麼|如何|什麼|何時|哪|驗)"
+UNDECIDED_RE = re.compile(r"(?:還沒|尚未)(?:決定|想|討論)|再說(?!明)|待定|待補|待確認|(?<![a-z])(?:tbd|todo)(?![a-z])"
+                          rf"|{_LATER}(?:[^，,。；;]{{0,30}}{_HOW}|\W|$)|{_HOW}[^，,。；;]{{0,30}}{_LATER}", re.I)
 IMPACT_STATE_RE = re.compile(r"[\s*_`]*(?:沿用|要改|不影響|reused?|changed?|unaffected)(?!\s*[/／、或])", re.I)
 NO_SYSTEM_RE = re.compile(r"^[ \t>|*\-+]*(?:[^:：|\n]{0,16}?(?:" + L_IMPACT + r")[^:：|\n]{0,16}[:：|])?[ \t*]*(?:不碰系統|no system change)[ \t*]*[:：，,|（(][ \t*]*(?:原因|理由)?[ \t:：*]*(.*)$", re.I | re.M)
 UNVERIFIED_RE = re.compile(r"(?:未(?:經)?|待|還沒(?:有)?)(?:查證|確認)|unverified|to be confirmed", re.I)
@@ -756,10 +768,7 @@ def analyze_spec_text(text: str, name: str, base: Path, repo: Path, lock_path: P
     text = _drop_empty_fields(original)  # an empty label must not borrow the next field as its value
 
     # P1 成功的定義
-    other_p1 = re.compile(L_OTHER_P1, re.I)
-    success = "\n".join(l for l in (field(text, L_SUCCESS) or "").splitlines() if not other_p1.search(l))
-    has_metric = bool(success and METRIC_RE.search(success))
-    if not has_metric:
+    if not METRIC_RE.search(OTHER_P1_RE.sub("", field(text, L_SUCCESS) or "")):
         findings.append(_finding(f"GATE-A-NO-METRIC: {name} 的成功定義沒有可量測的主要指標（需要數字與單位或門檻）", "成功指標"))
     if _blank(field(text, L_GUARDRAIL)):
         findings.append(f"GATE-A-P1-NO-GUARDRAIL: {name} 沒有寫反指標（護欄指標）")

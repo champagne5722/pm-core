@@ -57,6 +57,25 @@ class TestP1SuccessDefinition(Gate1Case):
         for success in ("第 1 個步驟", "完成第 12 項", "做完 P1 項目", "2026 年完成"):
             self.assertEqual(self.gate(success=success), {"GATE-A-NO-METRIC"}, success)
 
+    def test_common_chinese_units_are_metrics_and_dates_are_not(self):
+        for success in ("月營收成長 50 萬", "回應延遲降到 200 毫秒", "年營收 1.2 億", "每月多 3 千筆", "錯誤率下降 2 個百分點", "錯誤率下降 2 百分點", "新增 20 名會員", "合作店家達 30 家", "每天 15 份報表",
+                        "客訴少於 5 條", "5 位客服都能獨立完成", "處理時間縮短 3 日", "退款減少 3 成"):
+            self.assertEqual(self.gate(success=success), set(), success)
+        for success in ("12 月 20 日上線", "2026年12月20日完成", "每月 1 日寄出報表", "第 3 名就好", "20 日前完成", "請 3 成功案例分享"):
+            self.assertEqual(self.gate(success=success), {"GATE-A-NO-METRIC"}, success)
+
+    def test_a_metric_may_mention_the_name_of_another_field(self):
+        for success in ("結帳流程的例外錯誤率 <= 1%", "例外處理的成功率達 95%", "把回推時間從 30 分鐘降到 5 分鐘", "完成率 >= 92%，不低於止損線的 85%", "完成率 >= 92%；反指標：客訴率 < 1%"):
+            self.assertEqual(self.gate(success=success), set(), success)
+        for success in ("結帳更順暢；反指標：客訴率 < 1%", "結帳更順暢（護欄指標：客訴率 < 1%）", "結帳更順暢，止損線 85%", "結帳更順暢；例外處置：填錯 3 次就鎖住"):
+            self.assertEqual(self.gate(success=success), {"GATE-A-NO-METRIC"}, success)
+        section = "\n- 例外錯誤率：{}\n- 例外與填錯處置：填錯 3 次就鎖住\n- 反指標：客訴率 < 1%\n- 若 P 則 Q 回推鏈：少 2 步就多 5% 完成\n"
+        spec = make_spec(self.repo, success="", guardrail="")
+        text = spec.read_text(encoding="utf-8")
+        for value, want in (("<= 1%", set()), ("越低越好", {"GATE-A-NO-METRIC"})):
+            spec.write_text(text.replace("## P1 成功的定義\n", "## P1 成功的定義" + section.format(value)), encoding="utf-8")
+            self.assertEqual(ids(pm_gate.check_gate_a(spec, self.repo)), want, value)
+
     def test_hints_inside_html_comments_are_not_content(self):
         spec = make_spec(self.repo)
         text = spec.read_text(encoding="utf-8")
@@ -99,6 +118,14 @@ class TestP1SuccessDefinition(Gate1Case):
         for verify in ("雛形做好後，請 3 位客服實際點一遍", "2027-01-31 比對退款筆數", "每週一看客訴率，連續四週"):
             self.assertEqual(self.gate(verify=verify), set(), verify)
         self.assertEqual(self.gate(verify="", external="\n### 之後怎麼驗證\n\n上線滿 28 天後看結帳完成率\n"), set())
+
+    def test_the_time_of_verification_is_a_clear_phrase(self):
+        for verify in ("上線滿兩週統計結帳轉換率", "上線後 14 天看是否需要再討論調整", "上線滿 14 天看完成率，再討論要不要擴大", "上線滿三個月比對退款筆數", "下個月底前比對退款筆數", "每兩週看一次客訴率", "隔天比對前一日的退款筆數",
+                       "2027年1月31日比對退款筆數", "上線之後請客服實際點一遍", "第一批客戶回購後看客訴率", "客戶第一次付款時看有沒有卡住", "本季結束比對退款筆數", "After launch, read the completion rate", "read the completion rate in 2 weeks"):
+            self.assertEqual(self.gate(verify=verify), set(), verify)
+        for verify in ("請前後端工程師測試沒問題就好", "請後端工程師測試沒問題就好", "請前端工程師測試沒問題就好", "由後續團隊確認沒問題就好", "看即時數字對不對就好", "請工程師同時測試兩個畫面", "看完成率與統一日期格式對不對",
+                       "請每個人都看一遍沒問題就好", "之後再討論怎麼驗證", "上線後再決定怎麼驗證結果", "上線滿兩週後看什麼再討論", "產品上線滿 28 天後，再決定", "tested by our engineers"):
+            self.assertEqual(self.gate(verify=verify), {"GATE-A-NO-METRIC"}, verify)
 
     def test_other_p1_numbers_never_stand_in_for_the_success_metric(self):
         for line in ("- 例外與填錯處置：填錯 3 次就鎖住", "- 若 P 則 Q 回推鏈：少 2 步就多 5% 完成"):
