@@ -163,7 +163,8 @@ APPROVAL_WORDS_RE = re.compile(r"\d+\s*[年月日時分]|[\d\W_]|核准人|核�
 
 # Field labels. Matching is by label only, so any authoring tool or template can satisfy the gates.
 L_DEFINITION = r"成功的?定義|definition of success"  # also the name of the whole P1 section
-L_SUCCESS = L_DEFINITION + r"|成功指標|主要指標|主指標|success metric|primary metric"
+L_METRIC = r"成功指標|主要指標|主指標|success metric|primary metric"
+L_SUCCESS = L_DEFINITION + "|" + L_METRIC
 L_GUARDRAIL = r"反指標|護欄指標|(?<!商業)護欄|(?<!business )guardrail|counter[- ]?metric"
 L_SCOPE = r"不做範圍|不做的事|範圍外|out[- ]of[- ]scope|non[- ]goals?"
 L_STOP = r"[停止]損|stop[- ]loss"
@@ -173,9 +174,9 @@ OTHER_P1_RE = re.compile(r"(?:^|[，,；;。（(])[\s>|*\-+\d.#]*(?:(?:LABELS)|[
                          .replace("LABELS", "|".join((L_GUARDRAIL, L_SCOPE, L_STOP, L_VERIFY))), re.I | re.M)
 SUCCESS_LINE_RE = re.compile(r"^[\s>|*\-+\d.#]*([^:：|\n]{0,16}?(?:" + L_SUCCESS + r")[^:：|\n]{0,24}?)\**\s*[:：|]\s*(.*)$", re.I)
 # "未達成功指標時" names a case and "成功指標的資料來源" a detail, not the metric.
-CASE_NAME_RE = re.compile(r"(?:" + L_SUCCESS + r")(?:的(?!主要|成功)|資料|來源|算法|口徑|計算|量測方式)|(?:未|沒有?|不|無法)能?[達到足]|低於|落在|如果|假如|若|[時後]候?[\s*]*$|\b(?:if|when|below|not met|missed)\b", re.I)
-# A sub-heading, a table row or "name：value". The colon of a time, a ratio or a web address does not count.
-FIELD_LINE_RE = re.compile(r"^\s*(?:\||#{1,6}\s)|(?<!\d)[:：](?!//)|[:：](?!\d|//)")
+CASE_NAME_RE = re.compile(r"(?:" + L_SUCCESS + r")(?:的(?!主要|成功)|資料|來源|算法|口徑|計算|量測方式)|(?:" + L_METRIC + r")(?:備註|說明|s?\s+(?:source|formula|calculation))|(?:未|沒有?|不|無法)能?[達到足]|低於|落在|如果|假如|若|[時後]候?[\s*]*$|\b(?:if|when|below|not met|missed)\b", re.I)
+# A sub-heading, a table row or "name：value". The colon of a web address does not count, nor the half-width one of a time or a ratio.
+FIELD_LINE_RE = re.compile(r"^\s*(?:\||#{1,6}\s)|：(?!//)|(?<!\d):(?!//)|:(?!\d|//)")
 L_GOAL = r"目標重述|重述目標|restated goal|goal restatement|problem statement"
 L_TIER = r"風險分級|風險等級|風險層級|risk[ _-]?tier"
 L_APPROVAL = r"決策者核准|決策者核可|決策者簽核|decision[- ]maker approval|approved[- ]by"
@@ -689,26 +690,34 @@ def _has_fields(lines: list[str]) -> bool:
     return any(FIELD_LINE_RE.search(QUOTED_RE.sub("", line)) for line in lines)
 
 
-def _metric_body(name: str, body: list[str]) -> str | None:
-    """The text below a success label, or None when it is a section split into fields, which needs a field of its own for the metric."""
+def _metric_body(name: str, body: list[str], title: str = "") -> str | None:
+    """The text of a heading after its colon and the text below a success label, or None when it is a section split into fields, which needs a field of its own for the metric."""
     end = next((i for i, line in enumerate(body) if OTHER_P1_RE.match(line)), None)
     whole_section, split = _names_metric(name, L_DEFINITION), _has_fields(body[:end])
     if (split and (whole_section or end is not None)) or (whole_section and end is not None):
         return None
-    return "\n".join(body[:end]).strip()
+    if split and not title and any(m and _names_metric(m.group(1), L_DEFINITION) for m in map(SUCCESS_LINE_RE.match, body)):
+        return None  # the section has a field "成功的定義" of its own, so that field decides
+    return title if title and split else "\n".join([title, *body[:end]]).strip()
 
 
 def _success_metric(text: str) -> str | None:
-    """What the spec gives as its success metric. In a section that is split into fields only the field with that name counts, never the numbers of its neighbours."""
+    """What the spec gives as its success metric: a field named after the metric itself, else one named "成功的定義"."""
+    found = _metric_named(text, L_METRIC)
+    return _metric_named(text, L_DEFINITION) if found is None else found
+
+
+def _metric_named(text: str, label: str) -> str | None:
+    """The success metric under this label. In a section that is split into fields only the field with that name counts, never the numbers of its neighbours."""
     lines = text.splitlines()
     for i, line in enumerate(lines):
         m = SUCCESS_LINE_RE.match(line)
-        if not m or not _names_metric(m.group(1)):
-            continue
+        if not m or not _names_metric(m.group(1), label) or HEADING_RE.match(line.strip()) or (i + 1 < len(lines) and _is_rule(lines[i + 1])):
+            continue  # a heading is judged below by what it holds, and a table header is not a field
         value = m.group(2).strip("*| \t")
         if value:
             return value
-        if _empty_row(line) or HEADING_RE.match(line.strip()):
+        if _empty_row(line):
             continue
         indent, bulleted, body = len(line) - len(line.lstrip()), re.match(r"\s*[-*+]\s", line), []
         for nxt in lines[i + 1:]:
@@ -724,7 +733,9 @@ def _success_metric(text: str) -> str | None:
             return found
     for i, line in enumerate(lines):
         h = HEADING_RE.match(line.strip())
-        if not h or not _names_metric(h.group(2)):
+        titled = SUCCESS_LINE_RE.match(line) if h else None
+        name, title = titled.groups() if titled else (h.group(2) if h else "", "")
+        if not _names_metric(name, label):
             continue
         body = []
         for nxt in lines[i + 1:]:
@@ -732,7 +743,7 @@ def _success_metric(text: str) -> str | None:
             if h2 and len(h2.group(1)) <= len(h.group(1)):
                 break
             body.append(nxt)
-        found = _metric_body(h.group(2), body)
+        found = _metric_body(name, body, title.strip("*| \t"))
         if found is not None:
             return found
     return None

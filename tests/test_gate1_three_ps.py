@@ -217,6 +217,44 @@ class TestP1SuccessDefinition(Gate1Case):
                         f"## P1 成功的定義\n- 主指標：{goal}\n- {self.MIDDLE}", f"## P1 成功的定義\n\n| 項目 | 內容 |\n| --- | --- |\n| 主指標 | {goal} |\n| {self.MIDDLE.replace('：', ' | ')} |"):
             self.assertEqual(self.p1(section), set(), section)
 
+    # The six inputs of the independent review of this rule, word for word.
+    REVIEWED = (
+        ("## P1 成功的定義：首波 3 家門市試辦\n- 結果落在中間時：答對比例 40% 以上\n- 反指標：客訴率 < 1%", {"GATE-A-NO-METRIC"}),
+        ("## P1 成功的定義：結帳流程優化\n- 成功指標：結帳完成率 >= 92%\n- 反指標：客訴率 < 1%", set()),
+        ("## P1 Definition of success: faster checkout\n- Success metric: checkout completion >= 92%\n- Guardrail: complaint rate < 1%", set()),
+        ("## P1 成功的定義\n\n| 成功的定義 | 內容 |\n| --- | --- |\n| 成功指標 | 結帳完成率 >= 92% |\n| 反指標 | 客訴率 < 1% |", set()),
+        ("## P1 成功的定義\n- 成功的定義：讓結帳流程更順暢\n- 成功指標：結帳完成率 >= 92%\n- 反指標：客訴率 < 1%", set()),
+        ("## P1 成功的定義\n- 情境 1：40% 以下重做", {"GATE-A-NO-METRIC"}),
+    )
+
+    def test_the_inputs_of_the_independent_review(self):
+        for number, (section, want) in enumerate(self.REVIEWED, 1):
+            with self.subTest(number):
+                own = {"guardrail": ""} if re.search("反指標|Guardrail", section) else {}
+                self.assertEqual(self.p1(section, **own), want, section)
+
+    def test_the_text_of_a_heading_is_not_a_field(self):
+        other = "- 結果落在中間時：答對比例 40% 以上\n- 反指標：客訴率 < 1%"
+        for section in (f"## P1 成功指標：首波 3 家門市試辦\n{other}", f"## P1 成功的定義：首波 3 家門市試辦\n- 成功指標：讓結帳更順暢\n{other}", "## P1 成功的定義：首波 3 家門市試辦\n- 反指標：客訴率 < 1%",
+                        f"## P1 成功的定義\n\n| 成功的定義 | 3 家門市 |\n| --- | --- |\n| 反指標 | 客訴率 < 1% |", f"## P1 成功的定義\n- 成功的定義：首波 3 家門市試辦\n- 成功指標：讓結帳更順暢\n{other}"):
+            with self.subTest(section):
+                self.assertEqual(self.p1(section, guardrail=""), {"GATE-A-NO-METRIC"})
+        for section in ("- 成功的定義：讓結帳更順暢\n- 結果落在中間時：答對比例 40% 以上", "- 結果落在中間時：答對比例 40% 以上\n- 成功的定義：讓結帳更順暢"):
+            self.assertEqual(self.p1(f"## P1 成功指標\n{section}"), {"GATE-A-NO-METRIC"}, section)
+        self.assertEqual(self.p1("## 成功指標：讓結帳更順暢\n- 結果落在中間時：答對比例 40% 以上"), {"GATE-A-NO-METRIC"})
+        for section in ("## P1 成功的定義：結帳流程優化\n結帳完成率從 85% 提高到 92%", "## 成功指標：結帳完成率 >= 92%\n量測區間寫在下方報表",
+                        "## P1 成功指標：結帳流程優化\n- 主要指標：結帳完成率 >= 92%\n- 結果落在中間時：再觀察 14 天"):
+            with self.subTest(section):
+                self.assertEqual(self.p1(section), set())
+        self.assertEqual(self.p1("## 成功指標：結帳完成率 >= 92%\n- 反指標：客訴率 < 1%", guardrail=""), set())
+
+    def test_a_note_about_the_metric_is_not_the_metric(self):
+        for name in ("成功指標備註", "成功指標說明", "Success metric source", "Success metrics formula", "Primary metric calculation"):
+            with self.subTest(name):
+                self.assertEqual(self.gate(success="\n- " + name + "：3 份報表"), {"GATE-A-NO-METRIC"})
+                self.assertEqual(self.p1(f"## P1 成功的定義\n- {name}：3 份報表\n- 成功指標：結帳完成率 >= 92%"), set())
+        self.assertEqual(self.p1("## P1 成功的定義說明\n結帳完成率 >= 92%"), set())
+
     def test_english_labels_and_table_layout_accepted(self):
         (self.repo / "GLOSSARY.md").write_text("# Glossary\n", encoding="utf-8")
         spec = self.repo / "en.md"
