@@ -799,12 +799,22 @@ def _practice(entry: list[str]) -> str:
 
 
 def _sourced_practices(entries: list[list[str]]) -> int:
-    """How many different practices have a source. A line with only a source belongs to the practice above it."""
-    seen, current = set(), ""
+    """How many different practices have a source. A line without a practice, or indented under one, belongs to the practice above it."""
+    seen, current, owner, described = set(), "", None, False  # owner: indentation of the practice that the lines below it belong to
+    link_only = re.compile(r"[^:：]{1,20}[:：]\s*<?https?://\S+|\[[^\]]*\]\([^)]*\)")
     for entry in entries:
-        current = _practice(entry) or current
-        if any(SOURCE_RE.search(part) for part in entry):
-            seen.add(current or tuple(entry))
+        first = entry[0]
+        indent, bare = len(first) - len(first.lstrip()), re.sub(r"^[\s>*\-+\d.)、]*", "", "；".join(entry)).strip()
+        practice, sourced = _practice(entry), any(SOURCE_RE.search(part) for part in entry)
+        if owner is not None and indent <= owner:
+            owner = None
+        if practice and owner is None and not (indent and described and link_only.fullmatch(bare)):  # "官方文件：網址" next to "做法：…" is one more source
+            current = practice
+            described = sourced or bool(re.search(r"[:：]\s*\w", first))  # a line that only names a group owns nothing
+            owner = indent if described else None
+        told = re.search(r"[，,]\s*(?!https?:)\w", bare)  # "來源：甲公司官網，免填地址" says what is done there; a source alone does not
+        if sourced and (current or told):
+            seen.add(current or bare)
     return len(seen)
 
 
@@ -1463,7 +1473,9 @@ def _error_rows(text: str) -> list[tuple[int, dict[str, str]]]:
     known = lambda cells: {name for name, word in ERROR_LOG_COLUMNS if any(word in c for c in cells)}
     is_log = lambda cells: len(known(cells)) >= (2 if "日期" in known(cells) else 3)  # a guide to the categories has fewer of these columns
     titles = [split(line) for i, line in enumerate(lines[:-1]) if is_row(line) and is_rule(lines[i + 1])]
-    if not any(map(is_log, titles)):
+    if any(len(known(cells)) == len(ERROR_LOG_COLUMNS) for cells in titles):
+        is_log = lambda cells: len(known(cells)) == len(ERROR_LOG_COLUMNS)  # the log is complete, so any other table is something else
+    elif not any(map(is_log, titles)):
         is_log = known  # columns are missing: hold the closest table to the rule instead of passing the file
     header: list[str] = []  # kept across blank lines and text, so a gap in the table never hides a row
     other = False  # inside a table that is not the log

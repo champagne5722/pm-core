@@ -195,6 +195,13 @@ class TestErrorLog(Gate4Case):
                 found = self.gate(*bad, head="")
                 self.assertEqual(len(found), 1, (bad, found))
 
+    def test_a_history_of_edits_next_to_the_log_is_not_the_log(self):
+        for guide in ("| 日期 | 修改內容 | 原因 |\n|---|---|---|\n| 2026-12-20 | 補上欄位說明 | 有人看不懂 |\n", "| 日期 | 類別 | 觸發條件 | 件數 |\n|---|---|---|---|\n| 2026-12 | 金額單位寫錯 | 複製 | 2 |\n"):
+            for good in ((guide, "\n", HEAD, row()), (HEAD, row(), "\n", guide)):
+                self.assertEqual(self.gate(*good, head=""), [], good)
+            self.assertEqual(len(self.gate(HEAD, row(cause=""), "\n", guide, head="")), 1, "the log itself is still checked")
+            self.assertEqual(len(self.gate(guide, "\n", HEAD, row(cause=""), row(category="連結失效", check=""), head="")), 2)
+
     def test_a_table_with_missing_columns_is_still_the_log(self):
         for head, cells in (("| 類別 | 觸發條件 | 根本原因 |\n|---|---|---|\n", "| 單位 | 複製 | 沒標 |\n"), ("| 日期 | 觸發條件 |\n|---|---|\n", "| 2026-12-20 | 複製 |\n"), ("| 日期 | 事件 |\n|---|---|\n", "| 2026-12-20 | 複製 |\n")):
             self.assertIn("沒有填", self.gate(cells, head=head)[0], head)
