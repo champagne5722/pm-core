@@ -285,6 +285,19 @@ class TestSystemImpact(Gate1Case):
         for state in ("沿用", "不影響", "要改（多一個欄位）", "**要改**"):
             self.assertEqual(self.gate(impact=IMPACT.replace("要改", state)), set(), state)
 
+    def test_the_state_may_be_written_as_a_sentence(self):
+        for state in ("需要修改折扣邏輯", "預計沿用現有邏輯", "會改折扣欄位", "新增一個欄位", "只調整文案", "維持不變", "不受影響", "沒有影響", "要改（可能多一個欄位）", "修改、新增欄位", "will be changed"):
+            self.assertEqual(self.gate(impact=IMPACT.replace("要改", state)), set(), state)
+        for state in ("可能要改", "視情況修改", "還不確定要不要改", "尚未評估是否沿用", "待改", "不一定沿用", "影響不大", "需要討論", "待補", "無", "沿用、要改、不影響", "沿用或要改"):
+            self.blocked(IMPACT.replace("要改", state), "結帳頁")
+
+    def test_a_sentence_about_conflicts_does_not_fill_the_column(self):
+        table = "### 系統現況衝擊表\n以下列出系統衝突的評估結果（尚未填完）：\n| 模組 | 影響 | 與現況衝突 |\n| --- | --- | --- |\n| 結帳頁 | 要改 | 待補 |\n| 會員模組 | 要改 | |\n"
+        for after in ("", "\n以上由各組填寫，之後會再更新。\n"):
+            self.blocked(table + after, "結帳頁", "會員模組")
+        self.blocked(table + "\n- 與現況衝突：無\n", "結帳頁")
+        self.assertEqual(self.gate(impact=table.replace("待補", "無").replace("要改 | |", "要改 | 會員折扣占用同一欄位 |")), set())
+
     def test_the_conflict_may_be_one_line_for_the_whole_table(self):
         table = "### 系統現況衝擊表\n\n| 模組 | 影響 |\n| --- | --- |\n| 結帳頁 | 要改 |\n\n"
         self.blocked(table, "結帳頁")
@@ -305,6 +318,12 @@ class TestUnknowns(Gate1Case):
     def test_missing_or_unexplained_list_is_blocked(self):
         for unknowns in ("", "待補", "無", "無。", "沒有未知風險", "目前沒有", "無，原因：", "None"):
             self.assertEqual(self.gate(unknowns=unknowns), {self.ID}, unknowns)
+
+    def test_no_unknowns_for_now_needs_a_reason_too(self):
+        for unknowns in ("暫無", "目前暫無", "尚無", "暫無風險", "尚未發現", "目前未發現風險", "沒有發現任何風險"):
+            self.assertEqual(self.gate(unknowns=unknowns), {self.ID}, unknowns)
+        for unknowns in ("暫無，因為只改錯字", "無法確定折價券能不能疊加", "尚未確認折價券能不能疊加"):
+            self.assertEqual(self.gate(unknowns=unknowns), set(), unknowns)
 
     def test_an_item_or_none_with_a_reason_passes(self):
         for unknowns in ("折價券能不能疊加", "無，因為只改錯字", "無（沿用既有畫面與規則）", "none, because it only fixes a typo"):
@@ -335,7 +354,7 @@ class TestUnverifiedBasis(Gate1Case):
 
     def test_unverified_basis_is_blocked_with_its_line_and_passes_once_verified(self):
         basis = "- 內部依據：[術語表](GLOSSARY.md)"
-        for words in ("未查證", "尚未查證", "還沒查證", "未經查證", "尚未確認", "待確認"):
+        for words in ("未查證", "尚未查證", "還沒查證", "未經查證", "尚未確認", "待確認", "待驗證", "未驗證", "尚未驗證", "還沒驗證", "TBD", "出處tbd"):
             found, lines = self.found(basis, basis + f"\n- 同業的完成率 90%（{words}）")
             self.assertEqual(ids(found), {self.ID}, words)
             number = next(i for i, l in enumerate(lines, 1) if words in l)
@@ -353,8 +372,17 @@ class TestUnverifiedBasis(Gate1Case):
         self.assertEqual(len(found), 2)
 
     def test_basis_outside_a_p3_heading_is_checked_too(self):
-        for external in ("\n## 外部對標\n- 同業甲：待確認\n", "\n## 依據\n\n- 訪談紀錄（尚未查證）\n", "\n## 附註\n\n| P3 | 訪談紀錄待確認 |\n"):
+        for external in ("\n## 外部對標\n- 同業甲：待確認\n", "\n## 依據\n\n- 訪談紀錄（尚未查證）\n", "\n## 附註\n\n| P3 | 訪談紀錄待確認 |\n",
+                         "\n## 參考資料\n- 訪談紀錄（待驗證）\n", "\n## 補充\n- 完成率取自[術語表](GLOSSARY.md)，未驗證\n", "\n## 補充\n- 同業完成率 90%（來源：產業報告，TBD）\n"):
             self.assertEqual(ids(self.found(external=external)[0]), {self.ID}, external)
+
+    def test_the_impact_table_is_part_of_the_basis(self):
+        spec = make_spec(self.repo, impact="", external="\n## 系統\n\n" + IMPACT.replace("| 無 |", "| 無（待驗證） |"))
+        self.assertEqual(ids(pm_gate.check_gate_a(spec, self.repo)), {self.ID})
+
+    def test_a_goal_that_links_a_document_is_not_a_basis_line(self):
+        found, _ = self.found("- 不做範圍：", "- 不做範圍：未驗證信箱的會員（[術語表](GLOSSARY.md)）；")
+        self.assertEqual(found, [])
 
     def test_other_sections_and_the_unknowns_list_may_use_the_words(self):
         for old, new in (("- 目標重述：", "- 備註：訂單狀態待確認時不出貨\n- 目標重述："), ("## 未知風險", "## 未知風險\n- 折價券規則待確認"),
@@ -498,13 +526,18 @@ class TestEscalationSections(Gate1Case):
         rest = PREMORTEM_SECTION + TOP_THREE_SECTION
         for good in ("《2026 電商白皮書》第 12 頁", "[競品研究](GLOSSARY.md)", "「同業訪談」2026-12-01", "無障礙規範 2.2 版", "未來商務報告"):
             self.assertEqual(self.found(EXTERNAL_ONLY.replace("2026 產業調查報告第 12 頁", good) + rest), [], good)
-        for bad in ("無", "沒有來源", "「待補」", "[待補]", "未提供", "尚未查到", "TBD"):
+        found = self.found(EXTERNAL_ONLY.replace("2026 產業調查報告第 12 頁", "TBD") + rest)
+        self.assertEqual(ids(found), {self.EXT, "GATE-A-P3-UNVERIFIED"})
+        for bad in ("無", "沒有來源", "「待補」", "[待補]", "未提供", "尚未查到"):
             self.only(EXTERNAL_ONLY.replace("2026 產業調查報告第 12 頁", bad) + rest, self.EXT, "只有 1 個")
 
     def test_the_pivot_alternative_is_required_and_is_not_an_outside_practice(self):
         rest = PREMORTEM_SECTION + TOP_THREE_SECTION
-        for bad in ("", "- 換賽道替代方案：", "- 換賽道替代方案：無", "- 替代方案：維持現狀不處理"):
+        for bad in ("", "- 換賽道替代方案：", "- 換賽道替代方案：無", "- 替代方案：維持現狀不處理", "- 備註：本案沒有換賽道，直接沿用原方案", "- 本案沒有換賽道，直接沿用原方案", "- 換賽道替代方案：沒有換賽道，直接沿用原方案",
+                    "- 換賽道替代方案：不需要，直接沿用原方案", "- 換賽道替代方案：無替代方案可用", "- 換賽道替代方案：暫不換賽道，照原方案"):
             self.only(re.sub("- 換賽道.*", bad, EXTERNAL_ONLY) + rest, self.EXT, "換賽道")
+        for good in ("- 換賽道替代方案：沒有網路時改用電話下單", "- 換賽道替代方案：無人商店自取，不經過結帳頁", "- 換賽道替代方案：不改結帳頁，改成訂閱制"):
+            self.assertEqual(self.found(re.sub("- 換賽道.*", good, EXTERNAL_ONLY) + rest), [], good)
         self.only(re.sub("- 同業乙.*\n", "", EXTERNAL_ONLY).replace("訂閱制", "訂閱制（來源：https://example.com/c）") + rest, self.EXT, "只有 1 個")
 
     def test_external_table_and_separate_pivot_heading(self):

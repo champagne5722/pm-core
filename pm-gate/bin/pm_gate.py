@@ -155,11 +155,13 @@ L_UNKNOWNS = r"(?<!三大)(?<!3大)(?<!3 大)未知(?:的)?(?:風險|清單|事�
 L_P3 = r"P3|背景知識|依據|\bbasis\b|" + L_EXTERNAL
 L_PREMORTEM = r"事前驗屍|pre-?mortem"
 L_TOP_THREE = r"[前三3]\s*大(?:的)?(?:未知|情境)|top[- ](?:three|3)"
-L_PIVOT = r"(?<!不)換(?:個)?賽道|\bpivot\b"
+L_PIVOT = r"(?<![不無免])(?<!沒有)(?<!不用)(?<!不會)(?<!不必)(?<!不需)(?<!不需要)換(?:個)?賽道|\bpivot\b"
 L_PROTOTYPE = r"可點擊?(?:的)?(?:雛形|原型)|clickable prototype"
 L_WALKTHROUGH = r"案例推演|case walk-?through"
 L_CHAIN = r"商業回推鏈?|business chain"
 L_SENIOR_NOTE = r"資深\s*(?:產品經理|PM)\s*會?\s*多看(?:的?一點)?|senior PM note"
+# "沒有換賽道，沿用原方案" says that there is no alternative. "沒有網路時改用電話下單" is one.
+NO_PIVOT_RE = re.compile(r"^[\W\d]*(?:本案|本次|這次|目前|暫時?)*(?:沒有|無需?|不需要?|不用|不必|不|免)(?:替代|其他|必要|換(?:個)?賽道|\W|$)", re.I)
 PREMORTEM_ROLES = (
     ("一線反對者", r"一線(?:的)?反對|反對者|第一線|front[- ]?line|objector"),
     ("極端例外", r"極端(?:的)?(?:例外|情境|案例|狀況)|例外(?:情境|狀況)|edge[- ]case"),
@@ -205,11 +207,15 @@ _LATER = r"再(?:決定|想|討論)"
 _HOW = r"(?:怎麼|如何|什麼|何時|哪|驗)"
 UNDECIDED_RE = re.compile(r"(?:還沒|尚未)(?:決定|想|討論)|再說(?!明)|待定|待補|待確認|(?<![a-z])(?:tbd|todo)(?![a-z])"
                           rf"|{_LATER}(?:[^，,。；;]{{0,30}}{_HOW}|\W|$)|{_HOW}[^，,。；;]{{0,30}}{_LATER}", re.I)
-IMPACT_STATE_RE = re.compile(r"[\s*_`]*(?:沿用|要改|不影響|reused?|changed?|unaffected)(?!\s*[/／、或])", re.I)
+# What happens to a module, in the words people use, with nothing before it that leaves the answer open.
+IMPACT_STATE_RE = re.compile(r"(?:(?!可能|也許|或許|[視看依]情況|不一定|不確定|不知道|不清楚|未知|未定|尚未|還沒|是否|會不會|要不要|(?<![期等招接對看])待(?!辦|遇)).)*?"
+                             r"(?:沿用|維持|不變|照舊|保留|共用|(?:不|不受|不會|無|沒有)影響|不動|改|調整|新增|移除|刪除|擴充|重寫|取代|更新|變更|reused?|changed?|unaffected)", re.I)
+# The choices copied from the template instead of one answer.
+IMPACT_CHOICES_RE = re.compile(r"(?:沿用|要改|不影響|reused?|changed?|unaffected)\s*[/／、或]\s*(?:沿用|要改|不影響|reused?|changed?|unaffected)", re.I)
 NO_SYSTEM_RE = re.compile(r"^[ \t>|*\-+]*(?:[^:：|\n]{0,16}?(?:" + L_IMPACT + r")[^:：|\n]{0,16}[:：|])?[ \t*]*(?:不碰系統|no system change)[ \t*]*[:：，,|（(][ \t*]*(?:原因|理由)?[ \t:：*]*(.*)$", re.I | re.M)
-UNVERIFIED_RE = re.compile(r"(?:未(?:經)?|待|還沒(?:有)?)(?:查證|確認)|unverified|to be confirmed", re.I)
+UNVERIFIED_RE = re.compile(r"(?:未(?:經)?|待|還沒(?:有)?)(?:查證|確認|驗證)|unverified|to be (?:confirmed|verified)|(?<![a-z])tbd(?![a-z])", re.I)
 # "無" on its own is not an answer to "which risks are unknown"; what remains after this prefix is the reason.
-NO_UNKNOWNS_RE = re.compile(r"^\W*(?:目前|暫時)?(?:無|沒有|none\b|n/?a\b)(?:任何|已知|未知|的|風險)*\W*(?:原因|理由|因為|reason|because)?\W*", re.I)
+NO_UNKNOWNS_RE = re.compile(r"^\W*(?:目前|現階段|暫時?|尚)*(?:無|沒有|未(?=發現)|none\b|n/?a\b)(?:任何|已知|未知|的|風險|發現)*\W*(?:原因|理由|因為|reason|because)?\W*", re.I)
 SOURCE_RE = re.compile(r"https?://\w|(?:來源|出處|\bsource)[^:：\n]{0,8}[:：][\s《〈「『【\[（(\"'`*]*(?!沒有|尚未|無(?:來源|資料|出處)?(?!\w)|[未待]\w{1,2}(?!\w)|(?:none|n/?a|tbd|todo)(?!\w))\w", re.I)
 GAP_RE = re.compile(r"缺口|未驗證|尚未驗證|未完成|未涵蓋|\bgaps?\b|unverified|not verified", re.I)
 CLAIM_RE = re.compile(r"全部完成|全部通過|全數通過|都沒問題|一切正常|沒有問題|all good|all done|all passed|\bLGTM\b|100\s*%\s*完成", re.I)
@@ -620,9 +626,13 @@ def _named_files(text: str, base: Path, repo: Path) -> list[Path]:
 
 # ---------------------------------------------------------------- Gate 1
 
+def _basis_targets(text: str) -> list[str]:
+    return [t for t in MD_LINK_RE.findall(text) if not URL_SCHEME_RE.match(t)]
+
+
 def _basis(text: str, base: Path, repo: Path, inside_only: bool = False) -> list[tuple[str, Path | None]]:
     """Every local link target in the spec, with the file it leads to (None when it does not exist)."""
-    return [(t, _resolve_link(base, repo, t, inside_only)) for t in MD_LINK_RE.findall(text) if not URL_SCHEME_RE.match(t)]
+    return [(t, _resolve_link(base, repo, t, inside_only)) for t in _basis_targets(text)]
 
 
 def _basis_hash(basis: list[tuple[str, Path | None]]) -> str:
@@ -657,11 +667,14 @@ def _lock_of(spec: Path) -> Path:
 
 
 def _unverified_basis(text: str, name: str) -> list[str]:
-    """P3 lines that still say they are unverified. Link titles and quoted terms are names, not statements. The lists of unknowns are where open questions belong."""
+    """P3 lines, anywhere in the spec, that still say they are unverified: P3 sections, the impact table, and lines that cite a document or a source. Link titles and quoted terms are names, not statements. The lists of unknowns are where open questions belong."""
     lines = text.splitlines()
     open_questions = _labelled(text, "|".join((L_UNKNOWNS, L_TOP_THREE, L_PREMORTEM)))
+    basis = set(_labelled(text, "|".join((L_P3, L_IMPACT, r"參考資料|資料來源|references?\b"))))
+    decisions = _labelled(text, "|".join((L_SUCCESS, L_GUARDRAIL, L_SCOPE, L_STOP, L_VERIFY, L_GOAL, L_PIVOT, L_PROTOTYPE, L_WALKTHROUGH)))
+    basis |= {i for i, l in enumerate(lines) if i not in decisions and (_basis_targets(l) or re.search(r"(?:來源|出處|\bsource)\s*[:：]", l, re.I))}
     return [f"GATE-A-P3-UNVERIFIED: {name} 第 {i + 1} 行的依據還沒查證，查證並附出處後才能開工：{lines[i].strip()[:80]}"
-            for i in sorted(_labelled(text, L_P3)) if i not in open_questions and UNVERIFIED_RE.search(re.sub(r"\[[^\]]*\](?=\()|「[^」]*」", "", lines[i]))]
+            for i in sorted(basis) if i not in open_questions and UNVERIFIED_RE.search(re.sub(r"\[[^\]]*\](?=\()|「[^」]*」", "", lines[i]))]
 
 
 def _impact_problem(text: str) -> str:
@@ -672,12 +685,12 @@ def _impact_problem(text: str) -> str:
         reason = NO_SYSTEM_RE.search(text)
         return "" if reason and _filled([reason.group(1)]) else "沒有系統現況衝擊表（表頭寫模組、影響、與現況衝突）。不碰系統的變更改寫「不碰系統：原因」"
     answered = lambda v: not _blank(v) or bool(re.fullmatch(r"\W*(?:無|沒有|none)\W*", v, re.I))  # "無" is an answer here
-    shared = any(map(answered, _labelled("\n".join(l for l in lines if not l.lstrip().startswith("|")), "衝突|conflict").values()))
+    shared = any(map(answered, _labelled("\n".join(l for l in lines if not l.lstrip().startswith("|")), r"(?:衝突|conflict)(?=[*_\s]*(?:[:：|]|$))").values()))
     bad = []
     for header, cells in rows:
         conflicts = [i for i, h in enumerate(header) if re.search("衝突|conflict", h, re.I)]
-        told = any(answered(cells[i]) for i in conflicts if i < len(cells)) or shared
-        if _blank(cells[0]) or not told or not any(IMPACT_STATE_RE.match(c) for i, c in enumerate(cells) if i and i not in conflicts):
+        told = any(answered(cells[i]) for i in conflicts if i < len(cells)) or (shared and not any(cells[i] for i in conflicts if i < len(cells)))
+        if _blank(cells[0]) or not told or not any(IMPACT_STATE_RE.match(c) and not IMPACT_CHOICES_RE.search(c) for i, c in enumerate(cells) if i and i not in conflicts):
             bad.append("未寫模組名稱的一列" if _blank(cells[0]) else cells[0])
     return f"系統現況衝擊表沒有填完整：{'、'.join(bad)}。每列寫模組、影響（沿用、要改、不影響擇一）與現況衝突，沒有衝突寫「無」" if bad else ""
 
@@ -727,7 +740,7 @@ def _escalation_sections(text: str, name: str, tier: str, base: Path, repo: Path
     sourced = len({tuple(e) for e in entries if any(SOURCE_RE.search(part) for part in e)})
     if sourced < 2:
         missing.append(("外部對標", f"外部對標（附來源的外部做法只有 {sourced} 個，至少 2 個，每個寫在自己的一行並附來源）"))
-    if not _filled(pivot.values()):
+    if not _filled(l for l in pivot.values() if not NO_PIVOT_RE.match(l)):
         missing.append(("換賽道替代方案",) * 2)
     if missing:
         findings.append(_finding(f"GATE-A-P3-EXTERNAL-INCOMPLETE: {name} 的風險分級是 {tier}，缺少：{listed()}", *(item for item, _ in missing)))
