@@ -182,7 +182,7 @@ L_EXTERNAL = r"外部基準|外部對標|外部背景|外部知識|external benc
 L_BUILDER = r"建置者|製作者|執行者|產出者|builder|built[- ]by|author[- ]model"
 L_REVIEWER = r"盲審者|審查者|reviewer|reviewed[- ]by"  # the person; "獨立審查：看過首頁" describes the review
 L_VERDICT = r"(?:獨立)?審查結論|review verdict"
-REVIEW_LISTS = (("漏了", r"漏了|漏(?=\s*\d)|missing"), ("多了", r"多了|多(?=\s*\d)|extra"), ("不符", r"不符|mismatch(?:es)?"))
+REVIEW_LISTS = (("漏了", r"漏了|missing"), ("多了", r"多了|extra"), ("不符", r"不符|mismatch(?:es)?"))
 L_EVIDENCE = r"證據|佐證|驗證結果|evidence|verification"
 L_PROOF = r"證據|佐證|evidence"  # the column itself; "驗證結果：通過" next to it is a result, not evidence
 L_CLAIM = r"聲明|\bclaims?\b"
@@ -290,14 +290,13 @@ APPROVAL_HINT = f"只寫核准人與日期，含有「不、未、沒、無、�
 NAME_HINT = "寫人名或模型名稱與版本，不要放在括號裡，括號內的字不算名稱"
 PASS_RE = re.compile(r"通過|pass(?:ed)?|approved?", re.I)  # the whole verdict, so "不通過" or "修好後通過" is not a pass
 QUOTED_RE = re.compile(r"「[^」\n]*」|『[^』\n]*』|“[^”\n]*”|\"[^\"\n]*\"|`[^`\n]*`")
-# A second round goes through the points of the first: "漏了（…）：已補齊". Only a result that opens a clause settles one, so "已處理訂單的通知" does not.
-SETTLED_RE = re.compile(r"(?<![^\W_])(?:(?:現在?|目前|確認|建置者|本次|這次|都|均|皆|全部)*已經?(?:全部|全數|都|確認|逐一|一併)*(?:[於在][^，。；,;\n]{1,30}?)?(?:"
-                        r"(?:補[上齊正足好]?|修[正復好改]?|改[正好為成]?|更正|加上|新增|寫明|重寫|移除|刪除?|拿掉|說明(?=不改|原因|理由))(?![正上齊足好復改為成除]?的)(?!中|到?一半|(?:一|大)?部分)"
-                        r"|(?:處理|解決|完成|更新|採納|對齊|同步|撤回|澄清|排除)(?:完成|完畢|完|好)?(?![^\W_了為在於並])))"
-                        r"|(?<![^\W_])(?:同意不改|不[需用]要?再?[修改]|理由(?:成立|合理)|解決|修正|補齊|通過|(?:現在|兩者)?都?(?:一致|相符)|(?<!not )(?:fixed|resolved|done))(?![^\W_了])", re.I)
-_UNDONE = r"(?:解決|處理|完成|實作|採納|移除|對齊|同步|更新|補(?!充)|修(?!改[到動])|改(?![到動變])|做)(?!其他|別的|範圍|多餘|額外|任何)"
-UNSETTLED_RE = re.compile(r"(?:仍然?|還是?|尚|依然|依舊|至今)(?:未|沒|無法|缺|差|不[符對行一])|仍然?有|(?:未|沒有?|無法|待)(?:完全|全部|真正|能|被)?" + _UNDONE
-                          + r"|已經?\w{0,2}(?:一部分|大部分|部分|一半)|下(?:次|一?版|一?輪)再|(?:但|不過|可是|只是)[^，。；,;\n]*(?:不符|不一致|不對|沒|未|缺|漏|錯)|\b(?:not (?:yet )?(?:fixed|resolved|done)|unresolved|unfixed)\b", re.I)
+# Only the start of a line of a review says what it is: "漏了：" is a list of this round, "漏了（…）：" and "不符 1：" go back to a point of an earlier one.
+REVIEW_LINE = r"(?:[^\w「『“‘\"'`]|[\d_])*(?:[一二三四五六七八九十]、\s*)?"
+_POINT = r"(?:[#＃]\s*)?(?:第\s*)?(?:\d{1,3}|[一二三四五六七八九十]{1,3})(?:\s*[條項點])?"
+_BRACKETS = r"[（(](?:[^（）()]|[（(][^（）()]*[）)])*[）)][\s*_]*"
+RECAP_RE = re.compile(REVIEW_LINE + r"(?:(?:第\s*[\d一二三四五六七八九十]+\s*|[上前]一?)[輪次版]的?\s*)?(?:漏了?|多了?|不符|missing|extra|mismatch(?:es)?)[\s*_]*"
+                      rf"(?:{_POINT}(?:\s*(?:[、,，/~～\-–和與及到至]|and)\s*{_POINT})*[\s*_]*(?:{_BRACKETS})*|(?:{_BRACKETS})+)(?:([:：|])(.*))?", re.I)
+DEALT_WITH_RE = re.compile(r"[\s*_]*(?:(?:[-*+]|\d+[.)、])\s+)?[\s*_]*(?:已|(?:resolved|fixed|addressed|done)(?![a-z]))", re.I)  # the start only; the rest is up to the reviewer
 NOTHING_RE = re.compile(r"\W*(?:無|沒有|none)\W*", re.I)  # the whole answer, so "無，但第 3 項還沒看" is not nothing
 VENDORS = {"Anthropic": r"claude|anthropic|(?<![a-z])(?:opus|sonnet|haiku)(?![a-z])", "OpenAI": r"gpt|openai|codex", "Google": r"gemini|google"}
 WRITE_PERMISSIONS = ("admin", "write")  # as GitHub reports them; maintain counts as write
@@ -1369,47 +1368,52 @@ def _verdicts(text: str) -> list[str]:
     return values
 
 
-def _unsettled(said: str) -> bool:
-    """Whether the text says that something is not dealt with yet. What was so before ("原本沒有處理，已補齊") and "沒有還沒處理的" do not count."""
-    return bool(UNSETTLED_RE.search(re.sub(r"(?:原本|原先|之前|先前|當時|(?:沒有|無)(?:任何|其他)*(?=[仍還尚未]))[^，。；,;\n]*", "", said)))
+def _list_head(name: str) -> re.Pattern:
+    return re.compile(REVIEW_LINE + r"(?:" + name + r")[\s*_]*(?:[:：|](.*))?", re.I)
 
 
-def _open_points(text: str) -> list[str]:
-    """Lines about a point of the review ("不符 1", "第一輪漏了（…）", "第 2 條") that say it is not dealt with yet. The words in brackets only name the point."""
-    point = re.compile(r"[^:：|\n]{0,12}?(?:漏了|多了|不符|[漏多]\s*\d|missing|extra|mismatch)(.*)|[\W_]*第\s*[\d一二三四五六七八九十]+\s*[條項點]\s*[:：|](.*)", re.I)
-    lines = (re.sub(r"[（(][^）)]*[）)](?=[\s*_]*[:：|])", "", QUOTED_RE.sub("", line)) for line in text.splitlines())
-    return [m.group(0).strip() for m in map(point.match, lines) if m and (_unsettled(m.group(1) or "") or UNSETTLED_RE.match((m.group(2) or "").strip("*_` \t")))]
+ANY_LIST_RE = _list_head("|".join(rx for _, rx in REVIEW_LISTS))
+
+
+def _said_under(lines: list[str], i: int, value: str) -> list[str]:
+    """What line i of a review says: the value on the line itself and the lines that belong to it."""
+    line = lines[i]
+    said, indent = [value] if value else [], len(line) - len(line.lstrip())
+    bullet = re.compile(r"\s*(?:[-*+]|\d+[.)、])\s").match
+    listed = not bullet(line)  # a list right below a plain line belongs to it
+    for nxt in lines[i + 1:]:
+        if not nxt.strip() and not said:
+            continue
+        nested = len(nxt) - len(nxt.lstrip()) > indent
+        if not nxt.strip() or HEADING_RE.match(nxt) or ANY_LIST_RE.fullmatch(nxt) or RECAP_RE.fullmatch(nxt) or _declared(nxt, f"{L_VERDICT}|[^:：|]{{0,8}}(?:{L_REVIEWER})") or (value and not nested and not (listed and bullet(nxt))):
+            break
+        if re.search(r"\w", nxt):
+            said.append(nxt.strip())
+    return said
 
 
 def _review_list(text: str, label: str) -> list[str]:
-    """What the review writes under one of its three lists, for every place it does: on the line itself, or in the lines that belong to it.
-
-    A point of an earlier round that is settled now ("漏了（…）：已補齊", "不符 1：已修正") is not on the list of this round.
-    """
-    number = r"(?:\s*(?:第\s*[1-9]\d?\s*[條項點]|[1-9]\d?))?"
-    head = lambda name: re.compile(r"[\W\d_]*(?:[一二三四五六七八九十]、\s*)?(?:" + name + r")" + number + r"[\s*_]*(?:[（(][^）)]*[）)][\s*_]*)?(?:[:：|](.*))?", re.I)
-    own, any_list = head(label), head("|".join(rx for _, rx in REVIEW_LISTS))
-    lines, found = text.splitlines(), []
-    for i, line in enumerate(lines):
-        m = own.fullmatch(line)
-        if not m:
-            continue
-        value = (m.group(1) or "").strip("*_`| \t")
-        said, indent = [value] if value else [], len(line) - len(line.lstrip())
-        bullet = re.compile(r"\s*(?:[-*+]|\d+[.)、])\s").match
-        listed = not bullet(line)  # a list right below a plain line belongs to it
-        for nxt in lines[i + 1:]:
-            if not nxt.strip() and not said:
-                continue
-            nested = len(nxt) - len(nxt.lstrip()) > indent
-            if not nxt.strip() or HEADING_RE.match(nxt) or any_list.fullmatch(nxt) or _declared(nxt, f"{L_VERDICT}|[^:：|]{{0,8}}(?:{L_REVIEWER})") or (value and not nested and not (listed and bullet(nxt))):
-                break
-            if re.search(r"\w", nxt):
-                said.append(nxt.strip())
-        if said and all(map(SETTLED_RE.search, said[:1] if value else said)) and not _unsettled("\n".join(said)):
-            continue
-        found.append("\n".join(said))
+    """What the review writes under one of its three lists, for every place it does. A label with a number or brackets is not a list of this round."""
+    lines, own = text.splitlines(), _list_head(label)
+    found = ["\n".join(_said_under(lines, i, (m.group(1) or "").strip("*_`| \t"))) for i, m in enumerate(map(own.fullmatch, lines)) if m]
     return [value for value in found if value]
+
+
+def _open_recaps(text: str) -> list[str]:
+    """The lines about a point of an earlier round whose result does not start with "已" or a word like "fixed". In a table the result is the last cell."""
+    lines, still = text.splitlines(), []
+    for i, line in enumerate(lines):
+        m = RECAP_RE.fullmatch(line)
+        if not m or not (m.group(1) or HEADING_RE.match(line)):  # without a colon it is a sentence, unless it is a heading
+            continue
+        value = m.group(2) or ""
+        if m.group(1) == "|" or line.lstrip().startswith("|"):
+            said = [cell for cell in re.split(r"(?<!\\)\|", value) if cell.strip("*_ \t")][-1:]
+        else:
+            said = _said_under(lines, i, value.strip("*_ \t"))[:1]
+        if not said or not DEALT_WITH_RE.match(said[0]):
+            still.append(line.strip()[:40])
+    return still
 
 
 def _pr_identities(text: str, label: str) -> list[str]:
@@ -1528,11 +1532,12 @@ def check_pr_review(pr_body: str, pr_reviews: str) -> tuple[list[str], dict[str,
         absent = [name for name, said in lists.items() if not said]
         unsolved = [name for name, said in lists.items() if not all(map(NOTHING_RE.fullmatch, said))]
         if absent:
-            problems.append(("漏了、多了、不符", f"最新一則審查沒有逐條列出：{'、'.join(absent)}。「漏了：」「多了：」「不符：」三項各自獨立一行，沒有問題就寫「無」"))
+            problems.append(("漏了、多了、不符", f"最新一則審查沒有逐條列出：{'、'.join(absent)}。「漏了：」「多了：」「不符：」三項各自獨立一行，後面直接接冒號，不加編號或括號，沒有問題就寫「無」"))
         if passed and unsolved:
-            problems.append(("漏了、多了、不符", f"最新一則審查還列著問題（{'、'.join(unsolved)}），不算通過。逐條處理後重新審查，三項都只寫「無」才算通過，補充說明另起一段。回顧上一輪的項目時，冒號後先寫處理結果，例如「漏了（原本的問題）：已補齊」"))
-        elif passed and (still := _open_points(text)):
-            problems.append(("漏了、多了、不符", f"最新一則審查寫著還沒處理的項目（{'、'.join(still[:3])}），不算通過。處理後重新審查"))
+            problems.append(("漏了、多了、不符", f"最新一則審查還列著問題（{'、'.join(unsolved)}），不算通過。逐條處理後重新審查，三項都只寫「無」才算通過，補充說明另起一段。回顧上一輪的項目時，標籤後帶編號或括號，例如「漏了（原本的問題）：已補齊」"))
+        if passed and (still := _open_recaps(text)):
+            problems.append(("漏了、多了、不符", f"最新一則審查回顧上一輪時，有項目沒有先寫處理結果（{'；'.join(still[:3])}），不算通過。還沒處理的問題，寫進「漏了：」「多了：」「不符：」三項，並改成「審查結論：不通過」。"
+                                            "已處理的，冒號後先寫「已…」，例如「已補齊」「已說明不改的原因」；表格寫在最後一格"))
         if not reviewers:
             problems.append(("獨立盲審者", f"最新一則審查沒有寫明獨立盲審者（{NAME_HINT}）"))
     findings = [_finding(f"GATE-C-NO-BLIND-REVIEW: {problem}", item) for item, problem in problems]
