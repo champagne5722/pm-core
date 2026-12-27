@@ -67,6 +67,8 @@ class TestInitProject(InitCase):
         for folder, text in (("specs", spec), ("deliveries", delivery)):
             if text is not None:
                 (self.target / f"docs/{folder}/x.md").write_text(text, encoding="utf-8")
+        if spec is not None:  # the command the template tells people to run
+            run_gate("--repo", self.target, "--gate", "1", "--spec", self.target / "docs/specs/x.md", "--refresh-lock")
         out = run_gate("--repo", self.target, "--gate", "all")[1]
         return ids(out["gate_a"]), ids(out["gate_c"])
 
@@ -90,9 +92,10 @@ class TestInitProject(InitCase):
 
     def test_filled_templates_pass_the_first_time(self):
         self.init()
+        (self.target / "docs/glossary.md").write_text("# 術語表\n", encoding="utf-8")
         spec = self.fill(self.template("specs"), {
             "成功指標": "結帳完成率 >= 92%", "反指標": "客訴率 < 1%", "不做範圍": "退款流程", "止損線": "連續 2 週未達 85%", "驗收時點": "上線滿 28 天後看結帳完成率", "目標重述": "讓回訪客戶三步內完成結帳", "風險分級": "value",
-            "決策者核准": "王小明，2026-12-20", "內部依據": "[工作規則](../../AGENTS.md)", "一線反對者": "客服嫌多一種折扣", "極端例外": "兩台裝置同時結帳",
+            "決策者核准": "王小明，2026-12-20", "內部依據": "[術語表](../glossary.md)", "一線反對者": "客服嫌多一種折扣", "極端例外": "兩台裝置同時結帳",
             "現況衝突": "會員折扣占用同一欄位", "商業護欄": "折扣超過毛利", "可點擊雛形": "https://example.com/prototype"}, [
             "| 結帳頁 | 要改 | 無 |\n",
             "".join(f"| 未知{n} | 王小姐用兩張券 | 少收 200 元 | A 禁止、B 上限；建議 A |\n" for n in "甲乙丙"),

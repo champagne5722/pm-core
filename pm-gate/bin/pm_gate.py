@@ -84,6 +84,7 @@ CHECK_ITEMS: dict[str, tuple[str, ...]] = {
     "GATE-A-P1-NO-BOUNDARY": ("不做範圍", "止損線"),
     "GATE-A-P2-NO-DECISION-APPROVAL": ("規格的核准", "改把關設定的核准"),
     "GATE-A-P3-NO-INTERNAL-BASIS": ("依據連結", "依據文件存在", "系統現況衝擊表"),
+    "GATE-A-TRIANGLE-INVALIDATED": ("依據已變動", "沒有鎖定檔"),
     "GATE-A-P3-PREMORTEM-INCOMPLETE": ("事前驗屍", "前三大未知", "可點擊雛形", "實際案例推演"),
     "GATE-A-P3-EXTERNAL-INCOMPLETE": ("外部對標", "換賽道替代方案"),
     "GATE-C-NO-BLIND-REVIEW": ("建置者", "目前版本的審查", "審查結論", "漏了、多了、不符", "獨立盲審者"),
@@ -632,34 +633,37 @@ def _basis_targets(text: str) -> list[str]:
     return [t for t in MD_LINK_RE.findall(text) if not URL_SCHEME_RE.match(t)]
 
 
-def _basis(text: str, base: Path, repo: Path, inside_only: bool = False) -> list[tuple[str, Path | None]]:
-    """Every local link target in the spec, with the file it leads to (None when it does not exist)."""
-    return [(t, _resolve_link(base, repo, t, inside_only)) for t in _basis_targets(text)]
+def _basis(text: str, base: Path, repo: Path, inside_only: bool = False, own: Path | None = None) -> list[tuple[str, Path | None]]:
+    """Local link targets in the spec, with the file each leads to (None when it does not exist). A folder and the spec itself are no basis."""
+    links = [(t, _resolve_link(base, repo, t, inside_only)) for t in _basis_targets(text)]
+    return [(t, found) for t, found in links if not found or (found.is_file() and found != (own and own.resolve()))]
 
 
 def _basis_hash(basis: list[tuple[str, Path | None]]) -> str:
-    return hashlib.sha256(b"".join(found.read_bytes() for _, found in basis if found and found.is_file())).hexdigest()[:16]
+    return hashlib.sha256(b"".join(found.read_bytes() for _, found in basis if found)).hexdigest()[:16]
 
 
 def _check_lock(name: str, lock_path: Path, p3_hash: str) -> list[str]:
+    if not lock_path.is_file():
+        return [_finding(f"GATE-A-TRIANGLE-INVALIDATED: {name} 引用了依據文件，但沒有鎖定檔 {lock_path.name}。確認 P1 與 P2 後，"
+                         "用 --gate 1 --spec <規格檔> --refresh-lock 產生鎖定檔，並和規格一起提交", "沒有鎖定檔")]
     try:
         prev = json.loads(lock_path.read_text(encoding="utf-8")).get("p3_hash")
     except (ValueError, AttributeError):
         prev = "unreadable"
     if prev == p3_hash:
         return []
-    return [f"GATE-A-TRIANGLE-INVALIDATED: {name} 的依據文件已變動（{prev} -> {p3_hash}），P1 與 P2 必須重新確認後再更新鎖定檔 {lock_path.name}"]
+    return [_finding(f"GATE-A-TRIANGLE-INVALIDATED: {name} 的依據文件已變動（{prev} -> {p3_hash}），P1 與 P2 必須重新確認後，再用 --refresh-lock 更新鎖定檔 {lock_path.name}", "依據已變動")]
 
 
 def stale_specs(specs: list[Path], repo: Path, changed: set[str]) -> list[str]:
-    """Locked specs that cite a changed file. Only the lock is compared, so an old spec is not held to newer fields."""
+    """Specs that cite a changed file, or whose lock was changed or deleted. Only the lock is compared, so an old spec is not held to newer fields."""
     findings: list[str] = []
     for p in specs:
         lock = _lock_of(p)
-        if not lock.is_file():
-            continue
-        basis = _basis(_drop_comments(_read(p)), p.parent, repo)
-        if any(found and _inside(found, repo) and found.relative_to(repo.resolve()).as_posix() in changed for _, found in basis):
+        basis = _basis(_drop_comments(_read(p)), p.parent, repo, own=p)
+        cited = {found.relative_to(repo.resolve()).as_posix() for _, found in basis if found and _inside(found, repo)}
+        if cited & changed or (cited and lock.relative_to(repo).as_posix() in changed):
             findings += _check_lock(p.relative_to(repo).as_posix(), lock, _basis_hash(basis))
     return findings
 
@@ -783,17 +787,21 @@ def check_settings_change(changed: set[str], pr_body: str) -> list[str]:
     return [_finding(f"GATE-A-P2-NO-DECISION-APPROVAL: 本次變更改到把關設定（{'、'.join(touched)}），PR 說明必須寫「決策者核准：核准人，日期」，例如「決策者核准：王小明，2026-12-20」。{APPROVAL_HINT}", "改把關設定的核准")]
 
 
-def analyze_spec(spec_path: Path, repo: Path, lock_path: Path | None = None, refresh_lock: bool = False) -> dict[str, Any]:
+def analyze_spec(spec_path: Path, repo: Path, lock_path: Path | None = None, refresh_lock: bool = False, ssot_dirs: list[str] | None = None) -> dict[str, Any]:
     """Gate 1 on one spec file. Returns findings plus the declared risk tier and whether a decision-maker was involved."""
     if not spec_path.is_file():
         return {"spec": spec_path.name, "findings": [f"GATE-A-MISSING-SPEC: 找不到規格檔 {spec_path}"],
                 "risk_tier": None, "escalated": False, "p3_hash": None}
-    return analyze_spec_text(spec_path.read_text(encoding="utf-8", errors="ignore"), spec_path.name, spec_path.parent, repo, lock_path, refresh_lock)
+    return analyze_spec_text(spec_path.read_text(encoding="utf-8", errors="ignore"), spec_path.name, spec_path.parent, repo, lock_path, refresh_lock,
+                             ssot_dirs=ssot_dirs, own=spec_path)
 
 
 def analyze_spec_text(text: str, name: str, base: Path, repo: Path, lock_path: Path | None = None,
-                      refresh_lock: bool = False, inside_only: bool = False) -> dict[str, Any]:
-    """Gate 1 rules on spec text. inside_only refuses basis links that leave the repo (used for untrusted PR text)."""
+                      refresh_lock: bool = False, inside_only: bool = False, ssot_dirs: list[str] | None = None, own: Path | None = None) -> dict[str, Any]:
+    """Gate 1 rules on spec text. inside_only refuses basis links that leave the repo (used for untrusted PR text).
+
+    own is the spec's own file. ssot_dirs are the folders that hold the project's knowledge; without them any file in the repo will do.
+    """
     res: dict[str, Any] = {"spec": name, "findings": [], "risk_tier": None, "escalated": False, "p3_hash": None}
     findings: list[str] = res["findings"]
     text = _drop_comments(text)
@@ -837,17 +845,19 @@ def analyze_spec_text(text: str, name: str, base: Path, repo: Path, lock_path: P
         findings.append(_finding(f"GATE-A-P2-NO-DECISION-APPROVAL: {name} 屬於{reason}，開工前必須有決策者核准，例如「王小明，2026-12-20」。{APPROVAL_HINT}", "規格的核准"))
 
     # P3 內部背景知識：依據連結存在 + 三角失效雜湊
-    basis = _basis(original, base, repo, inside_only)
-    if not basis:
-        findings.append(_finding(f"GATE-A-P3-NO-INTERNAL-BASIS: {name} 沒有連到任何專案內的依據文件", "依據連結"))
+    basis = _basis(original, base, repo, inside_only, own)
+    linked = [found for _, found in basis if found]
+    if not any(_inside(found, repo / folder) for found in linked for folder in ssot_dirs or ["."]) and len(linked) == len(basis):
+        where = f"知識正本（project.yaml 的 ssot_dirs：{'、'.join(map(str, ssot_dirs))}）裡" if ssot_dirs else "專案內"
+        findings.append(_finding(f"GATE-A-P3-NO-INTERNAL-BASIS: {name} 沒有連到任何{where}的依據文件。連到資料夾或規格自己不算", "依據連結"))
     findings += [_finding(f"GATE-A-P3-NO-INTERNAL-BASIS: {name} 引用的依據文件不存在：{target}", "依據文件存在") for target, found in basis if not found]
     impact = _impact_problem(text)
     if impact:
         findings.append(_finding(f"GATE-A-P3-NO-INTERNAL-BASIS: {name} {impact}", "系統現況衝擊表"))
     p3_hash = res["p3_hash"] = _basis_hash(basis)
 
-    if lock_path and lock_path.is_file() and not refresh_lock:
-        findings += _check_lock(name, lock_path, p3_hash)
+    if lock_path and not refresh_lock:
+        findings += _check_lock(name, lock_path, p3_hash) if linked or lock_path.is_file() else []
     elif lock_path:
         p12_hash = hashlib.sha256(original.encode("utf-8")).hexdigest()[:16]
         lock_path.write_text(json.dumps({"p12_hash": p12_hash, "p3_hash": p3_hash}, indent=2) + "\n", encoding="utf-8")
@@ -1708,8 +1718,8 @@ def main(argv: list[str] | None = None) -> int:
         ok = ok and not cfg_findings
 
     if gate in ("all", "a"):
-        lock_for = lambda p: _lock_of(p) if _lock_of(p).is_file() or args.refresh_lock else None
-        specs = [(Path(s), Path(args.lock) if args.lock and len(args.spec) == 1 else lock_for(Path(s))) for s in args.spec]
+        ssot_dirs = cfg.get("ssot_dirs") if isinstance(cfg.get("ssot_dirs"), list) else None
+        specs = [(Path(s), Path(args.lock) if args.lock and len(args.spec) == 1 else _lock_of(Path(s))) for s in args.spec]
         # Refreshing one named spec must not confirm the others.
         specs = list({p.resolve(): (p, lock) for p, lock in reversed(specs)}.values())[::-1]
         named = {p.resolve() for p, _ in specs}  # checked once, even when the globs match them too
@@ -1717,13 +1727,13 @@ def main(argv: list[str] | None = None) -> int:
         require_spec = gates.get("require_pr_spec") is True and bool(args.pr_body) and not specs and not spec_files and not is_small
         if require_spec:
             spec_files = specs_mentioned(_drop_comments(pr_body), _glob_files(repo, gates.get("spec_globs")), repo)
-        specs += [(p, lock_for(p)) for p in spec_files]
-        results = [analyze_spec(p, repo, lock_path=lk, refresh_lock=args.refresh_lock) for p, lk in specs]
+        specs += [(p, _lock_of(p)) for p in spec_files]
+        results = [analyze_spec(p, repo, lock_path=lk, refresh_lock=args.refresh_lock, ssot_dirs=ssot_dirs) for p, lk in specs]
         missing_spec: list[str] = []
         if require_spec and not results:
             text = _drop_comments(pr_body)
             if field(text, L_SUCCESS) is not None or field(text, L_GOAL) is not None:
-                results = [analyze_spec_text(text, PR_NAME, repo, repo, inside_only=True)]
+                results = [analyze_spec_text(text, PR_NAME, repo, repo, inside_only=True, ssot_dirs=ssot_dirs)]
             else:
                 missing_spec = ["GATE-A-MISSING-SPEC: 本次變更缺少符合三個 P 的規格文件（請在設定的規格資料夾新增規格，或在變更說明中連結既有規格檔）"]
         stale = stale_specs([p for p in _glob_files(repo, gates.get("spec_globs")) if p not in spec_files and p.resolve() not in named], repo, changed) if changed else []

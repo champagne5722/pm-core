@@ -239,7 +239,7 @@ class TestP3InternalAndExternal(Gate1Case):
     def test_triangle_invalidation_on_ssot_edit_and_refresh(self):
         spec = make_spec(self.repo)
         lock = self.repo / "tri.lock.json"
-        self.assertEqual(pm_gate.check_gate_a(spec, self.repo, lock), [])
+        self.assertEqual(pm_gate.check_gate_a(spec, self.repo, lock, refresh_lock=True), [])
         self.assertTrue(lock.is_file())
         self.assertEqual(pm_gate.check_gate_a(spec, self.repo, lock), [], "unchanged SSOT must stay valid")
         (self.repo / "GLOSSARY.md").write_text("# 術語表\n- 結帳 = 含分期付款\n", encoding="utf-8")
@@ -247,10 +247,47 @@ class TestP3InternalAndExternal(Gate1Case):
         self.assertEqual(pm_gate.check_gate_a(spec, self.repo, lock, refresh_lock=True), [])
         self.assertEqual(pm_gate.check_gate_a(spec, self.repo, lock), [])
 
+    def test_a_spec_with_a_basis_needs_a_lock_file(self):
+        spec, lock = make_spec(self.repo), self.repo / "tri.lock.json"
+        found = pm_gate.check_gate_a(spec, self.repo, lock)
+        self.assertEqual(ids(found), {"GATE-A-TRIANGLE-INVALIDATED"})
+        self.assertIn("--refresh-lock", found[0])
+        self.assertFalse(lock.exists(), "a missing lock is never confirmed by a plain check")
+        spec = make_spec(self.repo, basis="")
+        self.assertEqual(ids(pm_gate.check_gate_a(spec, self.repo, lock)), {"GATE-A-P3-NO-INTERNAL-BASIS"}, "no basis, nothing to lock")
+
+    def test_a_folder_or_the_spec_itself_is_not_a_basis(self):
+        (self.repo / "docs").mkdir()
+        lock = self.repo / "tri.lock.json"
+        for basis in ("[資料夾](docs)", "[資料夾](docs/)", "[本規格](spec.md)", "[本規格](./spec.md#p1)", "[資料夾](docs)、[本規格](spec.md)"):
+            self.assertEqual(ids(pm_gate.check_gate_a(make_spec(self.repo, basis=basis), self.repo, lock)), {"GATE-A-P3-NO-INTERNAL-BASIS"}, basis)
+        for basis in ("[資料夾](docs)、[術語表](GLOSSARY.md)", "[本規格](spec.md)、[術語表](GLOSSARY.md)"):
+            self.assertEqual(self.gate(basis=basis), set(), basis)
+
+    def test_editing_the_spec_that_links_itself_does_not_invalidate_it(self):
+        spec, lock = make_spec(self.repo, basis="[本規格](spec.md)、[術語表](GLOSSARY.md)"), self.repo / "tri.lock.json"
+        pm_gate.check_gate_a(spec, self.repo, lock, refresh_lock=True)
+        spec.write_text(spec.read_text(encoding="utf-8") + "\n補充說明一行。\n", encoding="utf-8")
+        self.assertEqual(pm_gate.check_gate_a(spec, self.repo, lock), [])
+
+    def test_at_least_one_basis_is_in_the_ssot_folders(self):
+        (self.repo / "docs/terms").mkdir(parents=True)
+        (self.repo / "docs-old").mkdir()
+        for name in ("docs/terms/a.md", "docs-old/a.md", "README.md"):
+            (self.repo / name).write_text("# a\n", encoding="utf-8")
+        found = lambda basis, dirs: pm_gate.analyze_spec(make_spec(self.repo, basis=basis), self.repo, ssot_dirs=dirs)["findings"]
+        for basis in ("[術語表](GLOSSARY.md)", "[說明](README.md)", "[舊文件](docs-old/a.md)", "[資料夾](docs/terms)", "[繞路](docs/../README.md)"):
+            blocked = found(basis, ["docs"])
+            self.assertEqual(ids(blocked), {"GATE-A-P3-NO-INTERNAL-BASIS"}, basis)
+            self.assertIn("docs", blocked[0])
+        for basis, dirs in (("[術語](docs/terms/a.md)", ["docs"]), ("[術語](docs/terms/a.md)", ["docs/"]), ("[說明](README.md)、[術語](docs/terms/a.md)", ["docs"]),
+                            ("[術語表](GLOSSARY.md)", ["docs", "GLOSSARY.md"]), ("[術語表](GLOSSARY.md)", ["."]), ("[術語表](GLOSSARY.md)", []), ("[術語表](GLOSSARY.md)", None)):
+            self.assertEqual(found(basis, dirs), [], (basis, dirs))
+
     def test_editing_spec_wording_alone_does_not_invalidate_triangle(self):
         spec = make_spec(self.repo)
         lock = self.repo / "tri.lock.json"
-        pm_gate.check_gate_a(spec, self.repo, lock)
+        pm_gate.check_gate_a(spec, self.repo, lock, refresh_lock=True)
         spec.write_text(spec.read_text(encoding="utf-8") + "\n補充說明一行。\n", encoding="utf-8")
         self.assertEqual(pm_gate.check_gate_a(spec, self.repo, lock), [])
 

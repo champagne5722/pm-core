@@ -133,5 +133,13 @@ def make_spec(repo: Path, **kw) -> Path:
     return spec
 
 
+def lock(repo: Path, *specs) -> None:
+    """Write the lock file next to each spec, as --refresh-lock does."""
+    import pm_gate
+    for spec in specs:
+        spec = repo / spec
+        pm_gate.check_gate_a(spec, repo, spec.with_name(spec.name + ".p3lock.json"), refresh_lock=True)
+
+
 def ids(findings) -> set:
     return {f.split(":", 1)[0] for f in findings}

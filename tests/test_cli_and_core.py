@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import BIN, CLOSING, EXTERNAL_SECTION, NEW_FLOW_SECTION, REAL_HOME, ROOT, VERDICT, ids, init_repo, make_spec, review, reviews_json, run_cli, run_gate, spec_text
+from helpers import BIN, CLOSING, EXTERNAL_SECTION, NEW_FLOW_SECTION, REAL_HOME, ROOT, VERDICT, ids, init_repo, lock, make_spec, review, reviews_json, run_cli, run_gate, spec_text
 
 import pm_gate
 import weekly_audit
@@ -37,6 +37,7 @@ class CliCase(unittest.TestCase):
 class TestGateAliases(CliCase):
     def test_letter_and_number_aliases_are_equivalent(self):
         spec = make_spec(self.repo)
+        lock(self.repo, spec)
         self.write("project.yaml", "project: demo\ngates:\n  delivery_globs:\n    - deliveries/*.md\n")
         self.write("deliveries/d1.md", GOOD_DELIVERY)
         for letter, number, key in (("a", "1", "gate_a"), ("b", "2", "gate_b"), ("c", "3", "gate_c")):
@@ -79,8 +80,10 @@ class TestGateAliases(CliCase):
         self.write("GLOSSARY.md", "# 術語表\n")
         self.write("specs/checkout.md", spec_text(basis="[術語表](../GLOSSARY.md)"))
         code, out = run_gate("--repo", self.repo, "--gate", "1")
-        self.assertEqual((code, out["gate_a_specs"]), (0, [{"spec": "checkout.md", "risk_tier": "feasibility", "findings": 0}]))
+        self.assertEqual((code, ids(out["gate_a"])), (1, {"GATE-A-TRIANGLE-INVALIDATED"}), "a basis without a lock file")
         self.assertEqual(run_gate("--repo", self.repo, "--gate", "1", "--refresh-lock")[0], 0)
+        code, out = run_gate("--repo", self.repo, "--gate", "1")
+        self.assertEqual((code, out["gate_a_specs"]), (0, [{"spec": "checkout.md", "risk_tier": "feasibility", "findings": 0}]))
         self.assertTrue((self.repo / "specs" / "checkout.md.p3lock.json").is_file())
         self.write("GLOSSARY.md", "# 術語表\n- 新增一條定義\n")
         code, out = run_gate("--repo", self.repo, "--gate", "a")
@@ -141,6 +144,7 @@ class TestEventLog(CliCase):
         self.write("project.yaml", "project: demo\ngates:\n  delivery_globs:\n    - deliveries/*.md\n")
         self.write("deliveries/d1.md", GOOD_DELIVERY.replace("缺口", "備註"))
         spec = make_spec(self.repo, tier="value", approval="產品負責人，2026-12-20", external=EXTERNAL_SECTION, guardrail="")
+        lock(self.repo, spec)
         code, _ = run_gate("--repo", self.repo, "--gate", "all", "--spec", spec, "--log-jsonl", log)
         self.assertEqual(code, 1)
         rows = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()]
@@ -208,6 +212,10 @@ class TestEventLog(CliCase):
             ({"換賽道替代方案"}, "GATE-A-P3-EXTERNAL-INCOMPLETE", {**flow, "external": flow["external"].replace("換賽道", "其他做法")}),
         ):
             self.assertEqual(items(cid, "--gate", "1", **change), want, (cid, change))
+        triangle = "GATE-A-TRIANGLE-INVALIDATED"
+        self.assertEqual(items(triangle, "--gate", "1", guardrail="客訴率 < 1%"), {"沒有鎖定檔"})
+        self.write("spec.md.p3lock.json", '{"p3_hash": "old"}')
+        self.assertEqual(items(triangle, "--gate", "1", guardrail="客訴率 < 1%"), {"依據已變動"})
         self.write("project.yaml", "project: demo\ngates:\n  require_pr_review: true\n")
         body = self.write("in/body.md", "- 建置者：model-alpha-1\n" + CLOSING.replace("- 介入回合數：2 回合\n", ""))
         for want, verdict in (({"審查結論"}, VERDICT.replace("通過", "不通過")), ({"漏了、多了、不符"}, VERDICT.replace("漏了：無", "漏了：第 3 項"))):
@@ -242,6 +250,7 @@ class TestEventLog(CliCase):
         text = spec_text(tier="value", approval="產品負責人，2026-12-20", external=EXTERNAL_SECTION, basis="[術語表](../../../GLOSSARY.md)")
         for folder in ("checkout", "refund"):
             self.write(f"docs/specs/{folder}/spec.md", text)
+            lock(self.repo, f"docs/specs/{folder}/spec.md")
         log = self.repo / "out" / "gate.jsonl"
         for _ in range(2):
             self.assertEqual(run_gate("--repo", self.repo, "--gate", "1", "--log-jsonl", log)[0], 0)

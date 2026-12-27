@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from helpers import CHAIN, CLOSING, NO_PROBLEMS, NUMBERS, OLD_SHA, ROOT, VERDICT, ids, init_repo, review, reviews_json, run_gate, spec_text
+from helpers import CHAIN, CLOSING, NO_PROBLEMS, NUMBERS, OLD_SHA, ROOT, VERDICT, ids, init_repo, lock, review, reviews_json, run_gate, spec_text
 
 import pm_gate
 
@@ -110,12 +110,15 @@ class TestRequirePrSpec(PrCase):
 
     def test_changed_spec_satisfies_the_requirement(self):
         self.write("docs/specs/checkout.md", SPEC)
+        self.assertEqual(self.found("無連結", ["docs/specs/checkout.md"]), ({"GATE-A-TRIANGLE-INVALIDATED"}, ["checkout.md"]), "no lock file yet")
+        lock(self.repo, "docs/specs/checkout.md")
         self.assertEqual(self.found("無連結", ["docs/specs/checkout.md"]), (set(), ["checkout.md"]))
 
     def test_linked_existing_spec_is_analyzed(self):
         self.write("docs/specs/checkout.md", SPEC)
         self.write("docs/specs/bad.md", "# 不完整\n")
         self.write("docs/specs/結帳.md", SPEC)
+        lock(self.repo, "docs/specs/checkout.md", "docs/specs/結帳.md")
         blob = "https://github.com/acme-org/my-app/blob/feature/x/docs/specs/"
         for ref in ("docs/specs/checkout.md", "規格見docs/specs/checkout.md。", "[規格](docs/specs/checkout.md)", "`./docs/specs/checkout.md`",
                     "[規格](/docs/specs/checkout.md#p1)", blob + "checkout.md"):
@@ -501,6 +504,7 @@ class TestGateSettingsNeedApproval(PrCase):
     def test_a_low_risk_spec_does_not_replace_the_approval(self):
         self.config("require_pr_spec")
         self.write("docs/specs/checkout.md", SPEC)
+        lock(self.repo, "docs/specs/checkout.md")
         body = "規格：docs/specs/checkout.md\n"
         self.assertEqual(ids(self.found(["project.yaml"], body)), {self.ID})
         self.assertEqual(self.found(["project.yaml"], body + self.OK), [])
@@ -582,7 +586,7 @@ class TestBasisWrittenBack(PrCase):
         self.write("OTHER.md", "# 其他\n")
         self.write("docs/specs/a.md", SPEC)
         self.write("docs/specs/b.md", SPEC.replace("GLOSSARY.md", "OTHER.md"))
-        self.gate_a(["docs/specs/a.md"], "", "--refresh-lock")
+        lock(self.repo, "docs/specs/a.md", "docs/specs/b.md")
 
     def test_a_locked_spec_blocks_until_it_is_confirmed_again(self):
         self.assertEqual(self.gate_a(["GLOSSARY.md"]), [])
@@ -600,8 +604,26 @@ class TestBasisWrittenBack(PrCase):
         self.write("GLOSSARY.md", "# 術語表\n\n新事實\n")
         self.assertEqual(self.gate_a(["OTHER.md"]), [], "this PR did not touch the basis of a.md")
         self.assertEqual(ids(self.gate_a(["GLOSSARY.md"])), {"GATE-A-TRIANGLE-INVALIDATED"})
+
+    def test_a_spec_cannot_escape_by_having_no_lock_file(self):
+        self.write("docs/specs/a.md", "# 舊規格\n\n[術語表](../../GLOSSARY.md)\n")
         (self.repo / "docs/specs/a.md.p3lock.json").unlink()
-        self.assertEqual(self.gate_a(["GLOSSARY.md"]), [], "without a lock file nothing is linked")
+        for changed in (["GLOSSARY.md"], ["docs/specs/a.md.p3lock.json"]):
+            found = self.gate_a(changed)
+            self.assertEqual(ids(found), {"GATE-A-TRIANGLE-INVALIDATED"}, changed)
+            self.assertIn("--refresh-lock", found[0])
+        self.assertEqual(self.gate_a(["OTHER.md"]), [], "this PR touched neither the basis nor the lock of a.md")
+        self.write("docs/specs/a.md", "# 舊規格\n\n[資料夾](../)\n")
+        self.assertEqual(self.gate_a(["docs/specs/a.md.p3lock.json"]), [], "a folder is not a basis")
+
+    def test_the_ssot_folders_of_the_project_are_used(self):
+        self.write("project.yaml", CONFIG.replace("gates:", "ssot_dirs: [docs/terms]\ngates:") + "  require_pr_spec: true\n")
+        self.assertEqual(ids(self.gate_a(["docs/specs/a.md"], "")), {"GATE-A-P3-NO-INTERNAL-BASIS"})
+        self.assertEqual(ids(self.gate_a(["src/app.py"], spec_text())), {"GATE-A-P3-NO-INTERNAL-BASIS"}, "a spec written in the PR text")
+        self.write("docs/terms/a.md", "# 術語表\n")
+        self.write("docs/specs/a.md", SPEC.replace("../../GLOSSARY.md", "../terms/a.md"))
+        self.gate_a(["docs/specs/a.md"], "", "--refresh-lock")
+        self.assertEqual(self.gate_a(["docs/specs/a.md"], ""), [])
 
     def test_the_catch_is_logged(self):
         self.write("GLOSSARY.md", "# 術語表\n\n新事實\n")

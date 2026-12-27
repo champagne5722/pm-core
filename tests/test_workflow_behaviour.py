@@ -9,7 +9,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
-from helpers import CLOSING, ROOT, VERDICT, init_repo, spec_text
+from helpers import CLOSING, ROOT, VERDICT, init_repo, lock, spec_text
 from workflow_runner import Job, starts
 
 import weekly_audit
@@ -32,7 +32,7 @@ class WorkflowCase(unittest.TestCase):
         for src in (ROOT / "starter-template").rglob("*"):
             if src.is_file():
                 self.write(src.relative_to(ROOT / "starter-template").as_posix(), src.read_text(encoding="utf-8").replace("__PROJECT_NAME__", "shop"))
-        self.write("GLOSSARY.md", "# 術語表\n")
+        self.write("docs/glossary.md", "# 術語表\n")
         self.main = self.commit()
 
     def git(self, *args):
@@ -55,7 +55,8 @@ class PullRequestCase(WorkflowCase):
 
     def setUp(self):
         super().setUp()
-        self.write("docs/specs/checkout.md", spec_text(basis="[術語表](../../GLOSSARY.md)"))
+        self.write("docs/specs/checkout.md", spec_text(basis="[術語表](../glossary.md)"))
+        lock(self.origin, "docs/specs/checkout.md")
         self.state = {"pull": {"body": BODY, "head": {"sha": self.commit()}}, "reviews": [], "permissions": {"owner": "write"}, "comments": [], "runs": [], "artifacts": {}}
         self.kept = []
         self.draft = False
@@ -260,7 +261,8 @@ class TestPrCheckBehaviour(PullRequestCase):
             if not check:  # an old repeat is on the main branch already; this PR only records another first time
                 self.write("docs/error-log.md", log + row.format("只記錄") + row.format("tests/test_old.py"))
                 self.main = self.commit()
-            self.write("docs/specs/checkout.md", spec_text(basis="[術語表](../../GLOSSARY.md)"))
+            self.write("docs/specs/checkout.md", spec_text(basis="[術語表](../glossary.md)"))
+            lock(self.origin, "docs/specs/checkout.md")
             self.write("docs/error-log.md", log + row.format("只記錄") + row.format(check or "tests/test_old.py") + ("" if check else other))
             if check == "tests/test_new.py":
                 self.write(check, "")
