@@ -105,6 +105,26 @@ class TestLocalPathPrecision(Gate2Case):
         for path in (REAL_HOME, LINUX_HOME, WORKSPACE, self.WIN_REAL, "/Us" + "ers/realperson", "/work" + "space"):
             self.assertEqual(self.hits(f"const p = '{path}'\n"), ["src/a.ts:1"], path)
 
+    def test_website_routes_are_not_local_paths(self):
+        home, work = "/ho" + "me", "/work" + "space"
+        for route in (f"{home}/dashboard", f"{work}/billing", f"{home}/settings/profile", f"{home}/Orders/123", f"{work}/:id/members", f"{work}/[id]", f"{work}/{{id}}/edit"):
+            for rel, text in (("a.md", f"導向 {route}。\n"), ("a.md", f"`{route}`\n"), ("src/a.ts", f"router.push('{route}')\n")):
+                self.assertEqual(self.hits(text, rel), [], (route, rel))
+        for path in (f"{home}/dashboard/.ssh/id", f"{work}/billing/src/app", f"{home}/settings/notes.md", f"file://{home}/dashboard", f"cd {home}/dashboard", f"{home}/realperson", f"{home}/realperson/dashboard",
+                     f"{home}/dashboard-real", f"{work}/my-dir", f"{home}/dashboard 與 {home}/realperson"):
+            for rel in ("a.md", "src/a.ts"):
+                self.assertEqual(self.hits(f"位置 {path}\n", rel), [f"{rel}:1"], (path, rel))
+                self.hits("", rel)
+
+    def test_windows_user_folders_are_caught_in_documents_too(self):
+        users = ":" + "\\Users\\"
+        for path in (self.WIN_REAL, "C" + users + "real_employee\\Desktop\\secret", "C" + users + "realperson", "c" + users.lower() + "realperson\\x", "D" + users + "王小明\\桌面", ("C" + users + "real\\x").replace("\\", "\\\\")):
+            for rel in ("a.md", "src/a.ts"):
+                self.assertEqual(self.hits(f"本機目錄在 {path}\n", rel), [f"{rel}:1"], (path, rel))
+                self.hits("", rel)
+        for path in ("C" + users + "user", "C" + users + "user\\app", "C" + users + "<你的帳號>\\app", "C" + users + "%USERNAME%\\app", "C" + users + "Public\\x", "C" + users + "你的帳號\\app", "C" + ":\\Program Files\\app", "C" + users[:-1] + " 資料夾"):
+            self.assertEqual(self.hits(f"本機目錄在 {path}\n", "a.md"), [], path)
+
     def test_synthetic_windows_path_is_exempt(self):
         for path in (r"C:\Users\user\app", r"C:\\Users\\user\\app"):
             self.assertEqual(self.hits(f"const p = '{path}'\n"), [], path)
@@ -140,6 +160,25 @@ class TestBrokenLinks(Gate2Case):
         self.assertEqual(res["broken_link_sample"], ["README.md -> docs/guide.md"])
         self.assertIn("GATE-B-BROKEN-LINK", ids(res["findings"]))
 
+    def test_a_percent_encoded_or_queried_link_finds_its_file(self):
+        self.write("docs/規格.md", "# a\n")
+        self.write("docs/a b.md", "# a\n")
+        self.write("docs/100%25.md", "# a\n")
+        self.write("README.md", "[a](docs/%E8%A6%8F%E6%A0%BC.md) [b](docs/規格.md#x) [c](docs/a%20b.md) [d](docs/規格.md?plain=1) [e](docs/100%25.md) [f](/docs/%E8%A6%8F%E6%A0%BC.md)\n")
+        self.assertEqual(pm_gate.check_gate_b(self.repo, {})["broken_link_sample"], [])
+        self.write("README.md", "[a](docs/%E8%A6%8F.md) [b](docs/x.md?plain=1) [c](%00.md)\n")
+        self.assertEqual(pm_gate.check_gate_b(self.repo, {})["broken_link_count"], 3)
+
+    def test_a_link_with_a_title_is_checked(self):
+        self.write("docs/a.md", "# a\n")
+        titles = ('"說明"', "'說明'", "(說明)", '"說明 (舊版)"')
+        self.write("README.md", "".join(f"[x](docs/a.md {t}) [y](docs/a.md#top {t}) [z](https://example.com {t}) ![i](docs/a.md  {t} )\n" for t in titles))
+        self.assertEqual(pm_gate.check_gate_b(self.repo, {})["findings"], [])
+        for title in titles:
+            for anchor in ("", "#top"):
+                self.write("README.md", f"[不存在](missing.md{anchor} {title})\n")
+                self.assertEqual(pm_gate.check_gate_b(self.repo, {})["broken_link_sample"], ["README.md -> missing.md"], title + anchor)
+
     def test_external_anchor_code_and_placeholder_links_do_not_fail(self):
         self.write("README.md", "\n".join([
             "[site](https://example.com) [mail](mailto:a@example.com) [top](#top) [tpl](<path>)",
@@ -160,15 +199,15 @@ class TestBrokenLinks(Gate2Case):
 
     def test_installed_skills_are_skipped_but_project_docs_are_not(self):
         text = "[x](missing.md) and `docs/elsewhere.md`\n"
-        for rel in (".claude/skills/pack/SKILL.md", ".agents/skills/pack/refs/a.md"):
+        for rel in (".claude/skills/pack/SKILL.md", ".agents/skills/pack/refs/a.md", ".codex/skills/pack/SKILL.md", ".some-new-tool/skills/pack/a.md"):
             self.write(rel, text)
         res = pm_gate.check_gate_b(self.repo, {})
         self.assertEqual((res["findings"], res["broken_link_count"], res["unresolved_mention_count"]), ([], 0, 0))
-        for rel in ("README.md", "docs/a.md", ".claude/notes.md"):
+        for rel in ("README.md", "docs/a.md", ".claude/notes.md", "skills/pack/a.md", "docs/.tool/skills/pack/a.md", ".github/pull_request_template.md"):
             self.write(rel, text)
         res = pm_gate.check_gate_b(self.repo, {})
-        self.assertEqual(set(res["broken_link_sample"]), {f"{rel} -> missing.md" for rel in ("README.md", "docs/a.md", ".claude/notes.md")})
-        self.assertEqual(res["unresolved_mention_count"], 3)
+        self.assertEqual(set(res["broken_link_sample"]), {f"{rel} -> missing.md" for rel in ("README.md", "docs/a.md", ".claude/notes.md", "skills/pack/a.md", "docs/.tool/skills/pack/a.md", ".github/pull_request_template.md")})
+        self.assertEqual(res["unresolved_mention_count"], 6)
         self.assertEqual(ids(res["findings"]), {"GATE-B-BROKEN-LINK"})
 
     def test_local_paths_and_scratch_inside_installed_skills_are_still_caught(self):
@@ -183,9 +222,10 @@ class TestBrokenLinks(Gate2Case):
 
     def test_nested_worktrees_are_skipped_but_other_files_are_not(self):
         text = f"at {REAL_HOME}\n[x](missing.md)\n"
-        self.write(".claude/worktrees/other-task/docs/a.md", text)
+        for tool in (".claude", ".agents", ".codex", ".some-new-tool"):
+            self.write(f"{tool}/worktrees/other-task/docs/a.md", text)
         self.assertEqual(pm_gate.check_gate_b(self.repo, {})["findings"], [])
-        rels = {"docs/a.md", ".claude/notes.md", "docs/worktrees/b.md"}
+        rels = {"docs/a.md", ".claude/notes.md", "docs/worktrees/b.md", "worktrees/c.md", "docs/.tool/worktrees/d.md"}
         for rel in rels:
             self.write(rel, text)
         res = pm_gate.check_gate_b(self.repo, {})
@@ -213,10 +253,8 @@ class TestAgentsMdLimit(Gate2Case):
         self.agents(75)
         self.assertEqual(pm_gate.check_gate_b(self.repo, cfg)["findings"], [])
 
-    def test_pre_v4_key_still_honoured(self):
-        self.agents(51)
-        cfg = pm_gate.parse_simple_yaml("gates:\n  max_agents_md_lines: 50\n")
-        self.assertEqual(ids(pm_gate.check_gate_b(self.repo, cfg)["findings"]), {"GATE-B-AGENTS-MD-TOO-LONG"})
+    def test_the_pre_v4_key_is_gone(self):
+        self.assertEqual(ids(pm_gate.check_config_schema("gates:\n  max_agents_md_lines: 50\n")), {"CFG-UNKNOWN-KEYS"})
 
     def test_pm_core_own_agents_md_within_limit(self):
         agents = ROOT / "AGENTS.md"
@@ -226,7 +264,7 @@ class TestAgentsMdLimit(Gate2Case):
 
 class TestProjectYamlSchema(Gate2Case):
     GOOD = (
-        "project: demo\nssot_dirs:\n  - docs\nskills:\n  packs: []\n  extra: .agents/skills\n"
+        "project: demo\nssot_dirs:\n  - docs\n"
         "gates:\n  agents_max_lines: 150\n  forbid_scratch: true\n  spec_globs:\n    - specs/*.md\n"
         "  delivery_globs: [deliveries/*.md]\n  pm_report_globs:\n    - reports/*.html\n"
     )
@@ -244,7 +282,7 @@ class TestProjectYamlSchema(Gate2Case):
         self.assertEqual(ids(pm_gate.check_config_schema("gates:\n\tforbid_scratch: true\n")), {"CFG-MALFORMED"})
 
     def test_unknown_keys_rejected_at_every_level(self):
-        for bad in ("project: x\nowner: y\n", "gates:\n  forbid_scrach: true\n", "skills:\n  vendor: z\n"):
+        for bad in ("project: x\nowner: y\n", "gates:\n  forbid_scrach: true\n"):
             self.assertIn("CFG-UNKNOWN-KEYS", ids(pm_gate.check_config_schema(bad)), bad)
 
     def test_wrong_types_rejected(self):
@@ -258,9 +296,17 @@ class TestProjectYamlSchema(Gate2Case):
         for extra, expected in (("not-a-key-value-line\n", "CFG-MALFORMED"), ("owner: y\n", "CFG-UNKNOWN-KEYS"), ("    - 1\n", "CFG-BAD-TYPE")):
             self.assertEqual(ids(pm_gate.check_config_schema(long_cfg + extra)), {expected}, extra)
 
-    def test_legacy_adapters_and_slots_rejected(self):
+    def test_removed_skills_section_is_named_with_the_fix(self):
+        for old in ("skills:\n  packs: []\n  extra: .agents/skills\n", "skills:\n", "skills: x\n"):
+            found = pm_gate.check_config_schema("project: x\n" + old)
+            self.assertEqual(ids(found), {"CFG-REMOVED-SKILLS"}, old)
+            self.assertIn("這個設定已移除，請刪除整段", found[0])
+        self.write("project.yaml", "project: x\nskills:\n  packs: []\n")
+        self.assertEqual(run_gate("--repo", self.repo, "--gate", "all")[0], 1)
+
+    def test_adapters_and_slots_are_unknown_keys(self):
         for key in ("adapters", "slots"):
-            self.assertIn("CFG-LEGACY-ADAPTER-FORBIDDEN", ids(pm_gate.check_config_schema(f"project: x\n{key}:\n  a: b\n")), key)
+            self.assertEqual(ids(pm_gate.check_config_schema(f"project: x\n{key}:\n  a: b\n")), {"CFG-UNKNOWN-KEYS"}, key)
 
     def test_cli_gate_2_fails_on_bad_schema_and_on_malformed_yaml(self):
         self.write("project.yaml", "project: demo\ngates:\n  forbid_scrach: true\n")
@@ -268,14 +314,14 @@ class TestProjectYamlSchema(Gate2Case):
         self.assertEqual(code, 1)
         self.assertIn("CFG-UNKNOWN-KEYS", ids(out["config_findings"]))
         self.write("project.yaml", "project: demo\ngates:\n\tforbid_scratch: true\n")
-        code, out = run_gate("--repo", self.repo, "--gate", "b")
+        code, out = run_gate("--repo", self.repo, "--gate", "2")
         self.assertEqual(code, 1)
         self.assertEqual(ids(out["config_findings"]), {"CFG-MALFORMED"})
 
 
 class TestPmCoreSelfScan(unittest.TestCase):
     def test_pm_core_itself_passes_gate_2(self):
-        code, out = run_gate("--repo", ROOT, "--gate", "b")
+        code, out = run_gate("--repo", ROOT, "--gate", "2")
         self.assertEqual(out["gate_b"]["findings"], [])
         self.assertEqual((out["gate_b"]["scratch_count"], out["gate_b"]["local_path_count"], out["gate_b"]["broken_link_count"]), (0, 0, 0))
         self.assertEqual(code, 0)

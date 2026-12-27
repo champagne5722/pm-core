@@ -3,7 +3,7 @@ ssot_dirs: [docs]
 gates:
   spec_globs: ["docs/specs/**/*.md"]
   delivery_globs: ["docs/deliveries/**/*.md"]
-  pm_report_globs: ["docs/reports/**/*.html"]
+  pm_report_globs: ["docs/reports/**/*.html", "docs/reports/**/*.md"]
   require_pr_spec: true
   require_pr_review: true
   forbid_scratch: true

@@ -20,13 +20,13 @@ jobs:
       - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
         with:
           repository: champagne5722/pm-core # public zero-secret core; needs no extra credential
-          ref: 0ab6159fbb5de763689bbcb28d30a22d8af2e17d # immutable 40-char commit SHA of champagne5722/pm-core
+          ref: 0aaa2e956d86cb8953ca96b95968af4b93e85e10 # immutable 40-char commit SHA of champagne5722/pm-core
           path: _pm_playbook
-      - name: 讀取議題內文與最新留言日期
+      - name: 讀取議題內文與最新留言時間
         id: issue
         uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
         env:
-          BOARD_TIMEZONE: Asia/Taipei # comment times are UTC; whiteboard dates are local
+          BOARD_TIMEZONE: Asia/Taipei # comment times are UTC; whiteboard times are local
         with:
           script: |
             // Issue text is untrusted. It goes from the API straight to a file and never through a shell.
@@ -35,18 +35,23 @@ jobs:
             const { data: issue } = await github.rest.issues.get(target);
             const comments = await github.paginate(github.rest.issues.listComments, { ...target, per_page: 100 });
             const latest = comments
-              .filter(c => c.user?.login !== 'github-actions[bot]' && !(c.body || '').includes('<!-- pm-handoff-gate -->'))
+              .filter(c => !(c.user?.login === 'github-actions[bot]' && (c.body || '').startsWith('<!-- pm-handoff-gate -->'))) // only its own result
               .map(c => c.created_at).sort().pop();
-            const day = latest ? new Intl.DateTimeFormat('en-CA', { timeZone: process.env.BOARD_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(latest)) : '';
+            const timeZone = process.env.BOARD_TIMEZONE;
+            const day = d => new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+            const clock = d => new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(d);
+            const stamp = latest ? `${day(new Date(latest))} ${clock(new Date(latest))}`.trim() : ''; // YYYY-MM-DD HH:MM
             fs.writeFileSync('/tmp/issue.md', issue.body || '');
-            core.setOutput('latest_comment_date', day);
+            core.setOutput('latest_comment_date', stamp);
+            core.setOutput('created', day(new Date(issue.created_at))); // project.yaml gates.handoff_since skips older issues
       - name: 執行檢查
         id: gate
         env:
           LATEST_COMMENT_DATE: ${{ steps.issue.outputs.latest_comment_date }}
+          ISSUE_CREATED: ${{ steps.issue.outputs.created }}
         run: |
           set +e
-          args=(--repo . --gate handoff --handoff /tmp/issue.md --summary-md /tmp/pm-handoff-summary.md --log-jsonl /tmp/pm-handoff-events.jsonl)
+          args=(--repo . --gate handoff --handoff /tmp/issue.md --issue-created "$ISSUE_CREATED" --summary-md /tmp/pm-handoff-summary.md --log-jsonl /tmp/pm-handoff-events.jsonl)
           if [ -n "$LATEST_COMMENT_DATE" ]; then args+=(--latest-comment-date "$LATEST_COMMENT_DATE"); fi
           python3 _pm_playbook/pm-gate/bin/pm_gate.py "${args[@]}"
           echo "exit_code=$?" >> "$GITHUB_OUTPUT"
@@ -55,11 +60,14 @@ jobs:
         if: ${{ !cancelled() }}
         continue-on-error: true # the exit code below still decides
         uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
+        env:
+          GATE_EXIT_CODE: ${{ steps.gate.outputs.exit_code }}
         with:
           script: |
             const fs = require('fs');
             const marker = '<!-- pm-handoff-gate -->';
             const file = '/tmp/pm-handoff-summary.md';
+            if (process.env.GATE_EXIT_CODE === '0' && !fs.existsSync(file)) return; // opened before the start date: not checked, no comment
             const body = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : `${marker}\n## 交接白板檢查：未完成\n\n檢查沒有產出結果，請看執行紀錄。\n`;
             const issue = { ...context.repo, issue_number: context.payload.issue.number };
             const comments = await github.paginate(github.rest.issues.listComments, { ...issue, per_page: 100 });
