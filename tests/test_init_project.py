@@ -333,6 +333,11 @@ class TestSelfCheck(CoreCase):
         bad, text = self.failed()
         self.assertEqual(bad, {"PR 檢查流程檔", "交接白板流程檔"})
         self.assertIn(new, text, "the next step names the commit to pin")
+        for ref, want in ((self.ref, bad), (new, set())):  # a quoted pin is compared like a plain one
+            for name in ("pm-gate.yml", "pm-handoff-gate.yml"):
+                path = self.target / ".github/workflows" / name
+                path.write_text(re.sub(r"(?m)^(\s*ref: )['\"]?[0-9a-f]{40}['\"]?", rf'\g<1>"{ref}"', path.read_text(encoding="utf-8")), encoding="utf-8")
+            self.assertEqual(self.failed()[0], want, ref)
 
     def test_entry_file_must_say_what_each_change_delivers(self):
         for text in ("# 規則\n", "# 規則\n\n## 每個變更要交什麼\n\n## 其他\n\n內容內容\n"):

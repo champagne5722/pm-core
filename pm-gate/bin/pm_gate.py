@@ -109,7 +109,7 @@ PLACEHOLDER_RE = re.compile(r"^\W*(?:無|沒有|none|n/?a|tbd|todo|待定|待補
 NOT_APPROVED_RE = re.compile(r"(尚未|未核准|待核准|待定|待確認|待補|pending|tbd|todo)", re.I)
 # An approval is a name and a date, so any word of negation in it means that nobody approved.
 REFUSED_RE = re.compile(r"[不未沒無免毋]|駁回|拒絕|否決|reject|refuse|denied|\b(?:not|no)\b", re.I)
-DATE_RE = re.compile(r"(?<!\d)20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}(?!\d)")
+DATE_RE = re.compile(r"(?<!\d)20\d{2}(?:[-/.]\d{1,2}[-/.]\d{1,2}(?!\d)|\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日)")
 # What an approval says besides the name; whatever is left after removing it is the approver.
 APPROVAL_WORDS_RE = re.compile(r"\d+\s*[年月日時分]|[\d\W_]|核准人|核准|核可|簽核|同意|批准|通過|日期|已|於|是|\b(?:approved|approval|by|on|date|yes|ok)\b", re.I)
 
@@ -327,6 +327,11 @@ def _gates(cfg: dict[str, Any]) -> dict[str, Any]:
     return gates if isinstance(gates, dict) else {}
 
 
+def workflow_refs(text: str) -> list[str]:
+    """Every ref a workflow checks out, with or without quotes."""
+    return [m.group(2) for m in re.finditer(r"(?m)^\s*ref:\s*(['\"]?)([A-Za-z0-9_./-]+)\1", text)]
+
+
 def check_ci_workflow_safety(workflow_text: str, **_ignored: Any) -> list[str]:
     """Caller workflow must check out pm-core or the shared playbook by an immutable 40-char commit SHA."""
     findings: list[str] = []
@@ -339,14 +344,14 @@ def check_ci_workflow_safety(workflow_text: str, **_ignored: Any) -> list[str]:
     ]
     if core_blocks:
         for b in core_blocks:
-            refs = re.findall(r"(?m)^\s*ref:\s*([A-Za-z0-9_./-]+)", b)
+            refs = workflow_refs(b)
             if not refs:
                 findings.append("CI-MISSING-PINNED-REF: 簽出 pm-core 時必須釘選 40 碼提交雜湊")
             for r in refs:
                 if not re.fullmatch(r"[0-9a-f]{40}", r):
                     findings.append(f"CI-MUTABLE-REF-FORBIDDEN: ref {r!r} 是可變動的標籤或分支，請改釘 40 碼提交雜湊")
         return findings
-    refs = re.findall(r"(?m)^\s*ref:\s*([A-Za-z0-9_./-]+)", workflow_text)
+    refs = workflow_refs(workflow_text)
     if not refs:
         findings.append("CI-MISSING-PINNED-REF: 簽出 pm-core 時必須釘選 40 碼提交雜湊")
     for r in refs:

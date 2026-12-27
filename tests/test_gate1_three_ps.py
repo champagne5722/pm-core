@@ -155,13 +155,16 @@ class TestP2RiskTriage(Gate1Case):
         return "GATE-A-P2-NO-DECISION-APPROVAL" not in self.gate(tier="value", approval=text, external=EXTERNAL_SECTION)
 
     def test_approval_needs_a_name_and_a_date(self):
-        for text in ("2026-12-27", "核准，2026-12-27", "核准人，2026-12-27", "已核准 2026-12-27 14:05", "Approved on 2026-12-27", "核准日期：2026/12/27", "王小明"):
+        for text in ("2026-12-27", "核准，2026-12-27", "核准人，2026-12-27", "已核准 2026-12-27 14:05", "Approved on 2026-12-27", "核准日期：2026/12/27", "王小明",
+                     "2026年12月20日", "核准，2026年12月20日", "王小明，2026年12月", "王小明，12月20日"):
             self.assertFalse(self.approved(text), text)
-        for text in ("王小明，2026-12-27", "王小明2026-12-27", "2026-12-27核准，王小明", "產品負責人 2026/12/27 14:05 核准", "Approved by Jason Ron, 2026-12-27"):
+        for text in ("王小明，2026-12-27", "王小明2026-12-27", "2026-12-27核准，王小明", "產品負責人 2026/12/27 14:05 核准", "Approved by Jason Ron, 2026-12-27",
+                     "王小明，2026年12月20日", "王小明 2026 年 12 月 5 日核准", "核准日期：2026年12月20日，王小明"):
             self.assertTrue(self.approved(text), text)
 
     def test_a_refusal_is_not_an_approval(self):
-        for text in ("王小明不核准，2026-12-27", "王小明，已駁回 2026-12-27", "王小明不同意 2026-12-27", "王小明拒絕，2026-12-27", "Rejected by Jason, 2026-12-27"):
+        for text in ("王小明不核准，2026-12-27", "王小明，已駁回 2026-12-27", "王小明不同意 2026-12-27", "王小明拒絕，2026-12-27", "Rejected by Jason, 2026-12-27",
+                     "王小明不核准，2026年12月20日", "還沒拿到，2026年12月20日送出"):
             self.assertFalse(self.approved(text), text)
 
     def test_saying_there_is_no_approval_is_not_an_approval(self):

@@ -219,6 +219,14 @@ class TestCiWorkflowSafety(unittest.TestCase):
             self.assertIn("CI-MUTABLE-REF-FORBIDDEN", ids(pm_gate.check_ci_workflow_safety(wf)), ref)
         self.assertIn("CI-MISSING-PINNED-REF", ids(pm_gate.check_ci_workflow_safety("steps: []\n")))
 
+    def test_a_quoted_ref_is_read_like_a_plain_one(self):
+        for checkout in ("      repository: champagne5722/pm-core\n", "      path: x\n"):
+            head = "steps:\n  - uses: actions/checkout@v4\n    with:\n" + checkout
+            for quote in ("'", '"'):
+                pinned, moving = (pm_gate.check_ci_workflow_safety(f"{head}      ref: {quote}{ref}{quote}  # note\n") for ref in ("a" * 40, "main"))
+                self.assertEqual((pinned, ids(moving)), ([], {"CI-MUTABLE-REF-FORBIDDEN"}), checkout + quote)
+                self.assertEqual(ids(pm_gate.check_ci_workflow_safety(f"{head}      ref: {quote}{quote}\n")), {"CI-MISSING-PINNED-REF"})
+
     def test_caller_own_checkout_ref_is_not_flagged(self):
         sha = "a" * 40
         wf = (

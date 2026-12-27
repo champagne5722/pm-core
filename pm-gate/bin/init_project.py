@@ -188,7 +188,7 @@ def _check_workflow(target: Path, rel: str) -> tuple[str, str]:
         return f"{rel} 的內容是舊版，含有 {'、'.join(outdated)}：審查通過後合併仍會被鎖住，或草稿會被當成通過", replace
     # Same program = same version. Comparing commit hashes would fail after every change to a document.
     current = (CORE_DIR / CHECK_PROGRAM).read_bytes()
-    for ref in re.findall(r"(?m)^\s*ref:\s*([0-9a-f]{40})\b", "\n".join(blocks)):
+    for ref in pm_gate.workflow_refs("\n".join(blocks)):
         pinned = _git(CORE_DIR, "show", f"{ref}:{CHECK_PROGRAM}")
         if pinned is None:
             return f"在本機的 pm-core 找不到 {rel} 釘選的版本 {ref}", repin
