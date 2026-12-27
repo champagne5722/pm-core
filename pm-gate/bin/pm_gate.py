@@ -301,8 +301,8 @@ ERROR_LOG_COLUMNS = (("日期", "日期"), ("類別", "類別"), ("觸發條件"
 # A setting or a document does not stop a mistake; a program or a CI workflow can.
 CHECK_FILE_EXTS = {".py", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".sh", ".rb", ".go", ".java", ".kt", ".php", ".cs", ".rs", ".swift"}
 EMPTY_TABLE = "\0empty-table"
-HANDOFF_STATES = ("待評估", "等資訊", "AI 可自動執行", "待決策者拍板", "待你拍板", "不做")
-HANDOFF_STATE_RE = re.compile(r"待評估|等資訊|AI\s*可自動執行|待決策者拍板|待你拍板|不做")
+HANDOFF_STATES = ("待評估", "等資訊", "AI 可自動執行", "待決策者拍板", "不做")
+HANDOFF_STATE_RE = re.compile(r"待評估|等資訊|AI\s*可自動執行|待決策者拍板|待你拍板|不做")  # 待你拍板 is read as 待決策者拍板, but not offered
 STAMP_RE = re.compile(r"(?<!\d)(\d{4}-\d{2}-\d{2})(?:(?:T|\s+)(\d{1,2}[:：]\d{2})(?!\d))?(?!\d)")
 UNREAD_TIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}.*?\d{1,2}\s*[:：時點]\s*\d{2}")
 STAMP_ONLY_RE = re.compile(r"(\d{4}-\d{2}-\d{2})(?:(?:T|\s+)(\d{1,2}[:：]\d{2})(?::\d{2}(?:\.\d+)?)?)?")
@@ -408,6 +408,9 @@ GATES_KEYS = {
 }
 
 
+TYPE_NAMES = {str: "文字", bool: "true 或 false", int: "整數", list: "清單", dict: "含有子欄位的段落"}
+
+
 def _schema(section: str, data: dict, allowed: dict[str, type]) -> list[str]:
     findings: list[str] = []
     unknown = sorted(set(data) - set(allowed))
@@ -415,7 +418,11 @@ def _schema(section: str, data: dict, allowed: dict[str, type]) -> list[str]:
         findings.append(f"CFG-UNKNOWN-KEYS: {section} 有未定義的鍵 {unknown}")
     for key, typ in allowed.items():
         if key in data and type(data[key]) is not typ:
-            findings.append(f"CFG-BAD-TYPE: {section}{key} 應為 {typ.__name__}，實際是 {type(data[key]).__name__}")
+            findings.append(f"CFG-BAD-TYPE: {section}{key} 應為{TYPE_NAMES[typ]}，實際寫的是 {data[key]!r}")
+        elif typ is list and not all(isinstance(item, str) for item in data.get(key, [])):
+            findings.append(f"CFG-BAD-TYPE: {section}{key} 的每一項都應為文字。只有數字或 true、false 的名稱要加引號")
+        elif key in ("spec_globs", "delivery_globs", "pm_report_globs") and not all(map(_usable_glob, data.get(key, []))):
+            findings.append(f"CFG-BAD-TYPE: {section}{key} 的每一項都要從專案根目錄起算，不能空白或以 / 開頭，** 要自成一層，例如 docs/specs/**/*.md")
     return findings
 
 
@@ -431,13 +438,15 @@ def check_config_schema(yaml_text: str) -> list[str]:
     findings += _schema("", cfg, TOP_KEYS)
     if isinstance(cfg.get("gates"), dict):
         findings += _schema("gates.", cfg["gates"], GATES_KEYS)
-        ignore_globs = cfg["gates"].get("local_path_ignore_globs")
-        if isinstance(ignore_globs, list) and not all(isinstance(g, str) for g in ignore_globs):
-            findings.append("CFG-BAD-TYPE: gates.local_path_ignore_globs 的每一項都應為 str")
         since = cfg["gates"].get("handoff_since")
         if isinstance(since, str) and not _day(since):
             findings.append(f"CFG-BAD-TYPE: gates.handoff_since 應為 YYYY-MM-DD 的日期，實際是 {since!r}")
     return findings
+
+
+def _usable_glob(glob: Any) -> bool:
+    """False for a pattern that Path.glob refuses."""
+    return bool(str(glob)) and not str(glob).startswith("/") and all(part == "**" or "**" not in part for part in str(glob).split("/"))
 
 
 def _gates(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -445,10 +454,13 @@ def _gates(cfg: dict[str, Any]) -> dict[str, Any]:
     return gates if isinstance(gates, dict) else {}
 
 
+def _drop_yaml_comments(text: str) -> str:
+    return "\n".join(re.sub(r"""^((?:"[^"]*"|'[^']*'|[^"'#]|(?<=\S)#)*?)(?:^|(?<=\s))#.*$""", r"\1", line) for line in text.splitlines())
+
+
 def names_private_handbook(text: str) -> bool:
     """True when a workflow names the private handbook anywhere but in a comment or a condition. Every way to fetch it is refused."""
-    lines = (re.sub(r"""^((?:"[^"]*"|'[^']*'|[^"'#]|(?<=\S)#)*?)(?:^|(?<=\s))#.*$""", r"\1", line) for line in text.splitlines())
-    return any(re.search(r"(?<![\w-])pm-agent-playbook(?![\w-])", line, re.I) and not re.match(r"\s*(?:-\s+)?if\s*:", line) for line in lines)
+    return any(re.search(r"(?<![\w-])pm-agent-playbook(?![\w-])", line, re.I) and not re.match(r"\s*(?:-\s+)?if\s*:", line) for line in _drop_yaml_comments(text).splitlines())
 
 
 def workflow_refs(text: str) -> list[str]:
@@ -456,7 +468,7 @@ def workflow_refs(text: str) -> list[str]:
     return [m.group(2) for m in re.finditer(r"(?m)^\s*ref:\s*(['\"]?)([A-Za-z0-9_./-]+)\1", text)]
 
 
-def check_ci_workflow_safety(workflow_text: str, **_ignored: Any) -> list[str]:
+def check_ci_workflow_safety(workflow_text: str) -> list[str]:
     """Caller workflow must check out pm-core by an immutable 40-char commit SHA, and never fetch the private handbook."""
     findings: list[str] = []
     if names_private_handbook(workflow_text):
@@ -1080,7 +1092,8 @@ def check_gate_b(repo: Path, cfg: dict[str, Any]) -> dict[str, Any]:
 
     agents_md_lines = 0
     agents_md_findings: list[str] = []
-    max_lines = int(gates.get("agents_max_lines", 150))
+    max_lines = gates.get("agents_max_lines")
+    max_lines = max_lines if type(max_lines) is int else 150  # a wrong type is reported by check_config_schema
     agents_md = repo / "AGENTS.md"
     if gates.get("check_agents_md_length", True) and agents_md.is_file():
         agents_md_lines = len(_read(agents_md).splitlines())
@@ -1698,7 +1711,7 @@ def _glob_covers(glob: str, path: str) -> bool:
 def _glob_files(repo: Path, globs: Any, changed: set[str] | None = None) -> list[Path]:
     """Files matched by the globs, limited to changed paths when given."""
     seen: dict[Path, None] = {}
-    for g in globs if isinstance(globs, list) else []:
+    for g in filter(_usable_glob, globs if isinstance(globs, list) else []):  # the others are reported by check_config_schema
         guide = _folder_guide(str(g))
         for p in sorted(repo.glob(str(g))):
             rel = p.relative_to(repo).as_posix()
@@ -1894,12 +1907,14 @@ def main(argv: list[str] | None = None) -> int:
     if small and is_small:
         small["review"] = small_fix_review(changed or set(), repo, fork_point) if review_required else ""
 
-    if gate in ("all", "2", "config"):
-        out["config_findings"] = cfg_findings
-        ok = ok and not cfg_findings
+    # Gates 1 and 3 read the folders and patterns, so a wrong one must not look like "nothing to check".
+    shown = cfg_findings if gate in ("all", "2", "config") else [f for f in cfg_findings if gate in ("1", "3") and f.startswith("CFG-BAD-TYPE")]
+    if shown or gate in ("all", "2", "config"):
+        out["config_findings"] = shown
+        ok = ok and not shown
 
     if gate in ("all", "1"):
-        ssot_dirs = cfg.get("ssot_dirs") if isinstance(cfg.get("ssot_dirs"), list) else None
+        ssot_dirs = list(map(str, cfg["ssot_dirs"])) if isinstance(cfg.get("ssot_dirs"), list) else None
         specs = [(Path(s), Path(args.lock) if args.lock and len(args.spec) == 1 else _lock_of(Path(s))) for s in args.spec]
         # Refreshing one named spec must not confirm the others.
         specs = list({p.resolve(): (p, lock) for p, lock in reversed(specs)}.values())[::-1]
@@ -1966,9 +1981,9 @@ def main(argv: list[str] | None = None) -> int:
         ci_findings: list[str] = []
         wf_dir = repo / ".github" / "workflows"
         for wf in sorted(wf_dir.glob("*.y*ml")) if wf_dir.is_dir() else []:
-            txt = _read(wf)
+            txt = _drop_yaml_comments(_read(wf))
             if "pm-core" in txt or names_private_handbook(txt):
-                ci_findings += check_ci_workflow_safety(txt)
+                ci_findings += [f.replace(": ", f": {wf.name}：", 1) for f in check_ci_workflow_safety(txt)]
         out["ci_findings"] = ci_findings
         ok = ok and not ci_findings
 

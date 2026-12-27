@@ -35,9 +35,16 @@ class TestFourLineWhiteboard(HandoffCase):
         self.assertEqual(self.check(board()), [])
 
     def test_all_five_states_and_the_personal_wording_pass(self):
-        for state in pm_gate.HANDOFF_STATES:
+        for state in (*pm_gate.HANDOFF_STATES, "待你拍板"):
             self.assertEqual(self.check(board(status=f"狀態：{state} 2026-12-20")), [], state)
-        self.assertEqual(len(pm_gate.HANDOFF_STATES), 6, "five states; 待你拍板 is the second wording of 待決策者拍板")
+
+    def test_only_the_five_states_of_the_workflow_are_offered(self):
+        listed = "、".join(("待評估", "等資訊", "AI 可自動執行", "待決策者拍板", "不做"))
+        self.assertIn(f"狀態只用五種白話：{listed}。", (ROOT / "docs/workflow.md").read_text(encoding="utf-8"))
+        found = self.check(board(status="狀態：進行中 2026-12-20"))
+        for text in (found[0], pm_gate.render_handoff_summary(found, self.path.parent)):
+            self.assertIn(listed, text)
+            self.assertNotIn("待你拍板", text)
 
     def test_heading_list_markers_and_bold_are_tolerated(self):
         text = "# 結帳流程調整\n\n- **狀態**：待你拍板（2026-12-20）\n- **" + LINE2.replace("：", "**：", 1) + "\n- " + LINE3 + "\n- " + LINE4 + "\n"

@@ -268,6 +268,47 @@ class TestEventLog(CliCase):
         self.assertEqual(pm_gate.RISK_TIERS, weekly_audit.RISK_TIERS)
 
 
+class TestAWrongSettingIsReported(CliCase):
+    """A field of the wrong type is a finding with a plain-language summary, never a crash."""
+
+    def found(self, setting, gate="all"):
+        self.write("project.yaml", "project: demo\n" + setting)
+        self.write("AGENTS.md", "x\n" * 151)
+        self.write("docs/a.md", "# 依據\n")
+        spec, summary = self.write("spec.md", spec_text(basis="[依據](docs/a.md)")), self.repo / "summary.md"
+        summary.unlink(missing_ok=True)
+        code, out = run_gate("--repo", self.repo, "--gate", gate, "--spec", spec, "--summary-md", summary)
+        self.assertEqual(code, 0 if out["ok"] else 1)
+        return [f for f in out.get("config_findings", []) if f.startswith("CFG-")], summary.read_text(encoding="utf-8"), out
+
+    def test_every_wrong_type_is_named(self):
+        lists = ("ssot_dirs", "gates.spec_globs", "gates.delivery_globs", "gates.pm_report_globs", "gates.local_path_ignore_globs")
+        bad = [("gates.agents_max_lines", v) for v in ("150行", "many", "[1]", "true", "''", "1.5")] + [(key, v) for key in lists for v in ("[123]", "[docs/*.md, true]", "docs")]
+        bad += [(key, v) for key in lists[1:4] for v in ("['']", "[/docs/*.md]", "[docs/**.md]")]
+        for key, value in bad:
+            name = key.split(".")[-1]
+            cfg, summary, _ = self.found(f"gates:\n  {name}: {value}\n" if "." in key else f"{name}: {value}\n")
+            self.assertEqual(ids(cfg), {"CFG-BAD-TYPE"}, (key, value))
+            self.assertIn(key, cfg[0])
+            self.assertIn(key, summary)
+
+    def test_the_other_checks_go_on_with_the_default(self):
+        for value, limit in (("150行", 150), ("151", 151)):
+            cfg, _, out = self.found(f"gates:\n  agents_max_lines: {value}\n", "2")
+            self.assertEqual((out["gate_b"]["agents_md_max_lines"], bool(out["gate_b"]["agents_md_findings"]), bool(cfg)), (limit, limit == 150, limit == 150), value)
+
+    def test_a_single_gate_that_reads_the_setting_reports_it_too(self):
+        for gate in ("1", "3"):
+            for setting in ("gates:\n  spec_globs: [/docs/*.md]\n", "ssot_dirs: [123]\n"):
+                cfg, summary, _ = self.found(setting, gate)
+                self.assertEqual(ids(cfg), {"CFG-BAD-TYPE"}, (gate, setting))
+                self.assertIn("CFG-BAD-TYPE", summary)
+
+    def test_right_settings_are_not_reported(self):
+        for setting in ("ssot_dirs: [docs, \"2024\"]\n", "gates:\n  agents_max_lines: 200\n  spec_globs: [\"docs/specs/**/*.md\", \"**/*.spec.md\"]\n  local_path_ignore_globs: [vendor/**.js]\n", "gates:\n  spec_globs: []\n"):
+            self.assertEqual(self.found(setting)[0], [], setting)
+
+
 class TestCiWorkflowSafety(CliCase):
     def test_template_is_pinned_zero_secret_and_pull_request_only(self):
         tpl = TEMPLATE.read_text(encoding="utf-8")
@@ -282,7 +323,7 @@ class TestCiWorkflowSafety(CliCase):
 
     def test_cross_org_private_reusable_workflow_rejected(self):
         wf = "jobs:\n  check:\n    uses: champagne5722/pm-agent-playbook/.github/workflows/pm-gate.yml@v1\n"
-        self.assertIn("CI-CROSS-ORG-PRIVATE-REUSABLE", ids(pm_gate.check_ci_workflow_safety(wf, caller_owner="example-org")))
+        self.assertIn("CI-CROSS-ORG-PRIVATE-REUSABLE", ids(pm_gate.check_ci_workflow_safety(wf)))
 
     def test_the_private_handbook_is_never_fetched(self):
         sha, name = "c" * 40, "champagne5722/pm-agent-playbook"
@@ -298,6 +339,30 @@ class TestCiWorkflowSafety(CliCase):
         for line in (f"# repository: {name}", f"if: github.repository != '{name}'", f"repository: {name}-public", f"name: x  # 不可取用 {name}", f'name: "x"  # 不可取用 {name}', "path: my-pm-agent-playbook"):
             self.write(".github/workflows/x.yml", f"jobs:\n  a:\n    {line}\n    runs-on: ubuntu-latest\n")
             self.assertEqual(run_gate("--repo", self.repo, "--gate", "ci")[1]["ci_findings"], [], line)
+
+    def test_a_comment_about_pm_core_is_not_a_use_of_it(self):
+        def found(text):
+            self.write(".github/workflows/deploy.yml", text)
+            code, out = run_gate("--repo", self.repo, "--gate", "ci")
+            self.assertEqual(code, 1 if out["ci_findings"] else 0)
+            return out["ci_findings"]
+        steps = "steps:\n  - uses: actions/checkout@v4\n    with:\n      ref: main\n"
+        for comment in ("# 規範參考 pm-core\n", "name: 部署  # 規範參考 champagne5722/pm-core\n", "    # repository: champagne5722/pm-core\n"):
+            self.assertEqual(found(comment + steps), [], comment)
+            self.assertEqual(found(comment + "steps: []\n"), [], comment)
+        for name in ("champagne5722/pm-core", "'champagne5722/pm-core'  # 共用檢查"):
+            self.assertEqual(ids(found(steps + f"      repository: {name}\n")), {"CI-MUTABLE-REF-FORBIDDEN"}, name)
+        self.assertEqual(ids(found("steps:\n  - run: git clone https://github.com/champagne5722/pm-core  # 共用檢查\n")), {"CI-MISSING-PINNED-REF"})
+
+    def test_the_finding_names_the_workflow_file(self):
+        use = "steps:\n  - uses: actions/checkout@v4\n    with:\n      repository: champagne5722/pm-core\n"
+        self.write(".github/workflows/a.yml", use + "      ref: main\n")
+        self.write(".github/workflows/b.yml", use)
+        self.write(".github/workflows/c.yml", use + f"      ref: {'a' * 40}\n")
+        self.write(".github/workflows/d.yml", "steps:\n  - run: gh repo clone champagne5722/pm-agent-playbook\n")
+        found = run_gate("--repo", self.repo, "--gate", "ci")[1]["ci_findings"]
+        self.assertEqual([(f.split(":")[0], f.split(": ")[1].split("：")[0]) for f in found],
+                         [("CI-MUTABLE-REF-FORBIDDEN", "a.yml"), ("CI-MISSING-PINNED-REF", "b.yml"), ("CI-CROSS-ORG-PRIVATE-REUSABLE", "d.yml")])
 
     def test_mutable_or_missing_ref_rejected(self):
         for ref in ("main", "v1"):
