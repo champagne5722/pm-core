@@ -181,12 +181,27 @@ class TestRequirePrReview(PrCase):
 
     def test_a_second_verdict_that_is_not_a_pass_blocks_wherever_it_is_written(self):
         for other in ("最終審查結論：不通過", "第二輪審查結論：不通過", "1) 審查結論：不通過", "## 審查結論\n\n不通過", "## 審查結論\n---\n- 要修改",
-                      "審查結論（第二輪）：不通過", "審查結論是不通過", "Final review verdict: rejected"):
+                      "審查結論（第二輪）：不通過", "Final review verdict: rejected", "**最終審查結論**：不通過", "**最終審查結論：** 不通過", "二、審查結論：要修改",
+                      "整體來看，審查結論：不通過", "| 最終審查結論 | 不通過 |", "**審查結論**\n不通過", "審查結論：\n不通過", "## 三、審查結論：不通過"):
             for body in (VERDICT + other + "\n", other + "\n\n" + VERDICT):
                 self.assertEqual(self.found(BODY, review(body)), {self.NO_REVIEW}, body)
         for body in ("## 審查結論\n\n" + VERDICT, "## 審查結論\n\n審查結論：通過\n獨立盲審者：model-beta-2\n", VERDICT + "\n## 最終審查結論\n\n**通過**\n",
                      VERDICT + "審查結論（第二輪）：通過\n", VERDICT + "\n看過結帳頁，不通過的項目都已修好。\n"):
             self.assertEqual(self.found(BODY, review(body)), set(), body)
+
+    def test_a_sentence_that_mentions_the_verdict_is_not_a_verdict(self):
+        for line in ("補充：上次審查結論提到的三個問題都已修好。", "審查結論的依據是測試紀錄第 12 筆。", "這份審查結論只看結帳頁", "審查結論是依規格逐條比對後寫的", "以下補充審查結論的理由：結帳頁已逐項看過",
+                     "還有問題時要寫「審查結論：不通過」，這次沒有。", "範本寫著 `審查結論：不通過`，這次不適用", "## 審查結論的說明\n\n逐項看過結帳頁"):
+            for body in (VERDICT + "\n" + line + "\n", line + "\n\n" + VERDICT):
+                self.assertEqual(self.found(BODY, review(body)), set(), body)
+            self.assertEqual(self.found(BODY, review("獨立盲審者：model-beta-2\n" + line + "\n")), {self.NO_REVIEW}, "a mention is not a pass either")
+            self.assertEqual(self.found(BODY, review(VERDICT + line + "\n最終審查結論：不通過\n")), {self.NO_REVIEW}, "the real verdict still counts")
+
+    def test_a_quoted_line_does_not_name_the_builder(self):
+        for quote in ("> 建置者：model-beta-2\n\n", "> - **建置者：** model-beta-2\n\n", "  > > 建置者：model-beta-2\n\n"):
+            self.assertEqual(self.found(quote + BODY, review()), set(), quote)
+            self.assertEqual(self.found(quote + BODY.replace("- 建置者：model-alpha-1\n", ""), review()), {self.NO_REVIEW}, "a quote alone names nobody")
+        self.assertEqual(self.found(BODY.replace("model-alpha-1", "model-beta-2"), review()), {self.SELF})
 
     def test_only_the_latest_review_decides(self):
         late = {"at": "2026-12-20T11:00:00Z"}

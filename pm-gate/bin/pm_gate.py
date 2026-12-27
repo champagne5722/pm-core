@@ -1059,17 +1059,30 @@ def _declared(text: str, label: str) -> list[str]:
     return [m.group(1).strip("*_`| \t。") for m in map(rx.match, text.splitlines()) if m]
 
 
+def _drop_quotes(text: str) -> str:
+    """Text without the lines quoted from somebody else."""
+    return re.sub(r"(?m)^\s*>.*$", "", text)
+
+
 def _verdicts(text: str) -> list[str]:
-    """What follows every mention of the verdict, wherever it is in the line. A bare heading takes the next line, unless that line has its own label."""
-    mention = re.compile(L_VERDICT, re.I)
-    lines = [line for line in text.splitlines() if re.search(r"\w", line) and (mention.search(line) or not _pr_identities(line, L_REVIEWER))]
+    """Every verdict in the review: what follows "審查結論" and a colon, or the line below it when that is empty or the words are a heading.
+
+    A sentence that only mentions the words, or quotes how to write them, is not a verdict.
+    """
+    skip = r"(?:[\s*_]|</?\w+>)*"
+    label = r"(?:" + L_VERDICT + r")" + skip + r"(?:[（(][^）)]*[）)]" + skip + r")?"
+    said, title = re.compile(label + r"[:：|](.*)$", re.I), re.compile(r"(?:#{1,6}\s.*?|[\W\d_]*)" + label + r"[\W_]*", re.I)
+    unquoted = (re.sub(r"「[^」]*」|『[^』]*』|“[^”]*”|\"[^\"]*\"|`[^`]*`", lambda m: "" if re.search(L_VERDICT, m.group(0), re.I) else m.group(0), line)
+                for line in text.splitlines())
+    lines = [line for line in unquoted if re.search(r"\w", line) and (re.search(L_VERDICT, line, re.I) or not _pr_identities(line, L_REVIEWER))]
     values = []
     for line, following in zip(lines, lines[1:] + [""]):
-        m = mention.search(line)
-        if m:
-            value = re.sub(r"^\s*[（(][^）)]*[）)]", "", line[m.end():]).strip("*_`|:： \t。")
-            if value or not mention.search(following):
-                values.append(value or following.strip("*_`|:：-+ \t。"))
+        m = said.search(line)
+        value = m.group(1).strip("*_`|:： \t。") if m else ""
+        if value:
+            values.append(value)
+        elif (m or title.fullmatch(line.strip())) and not said.search(following):
+            values.append(following.strip("*_`|:：-+ \t。"))
     return values
 
 
@@ -1145,8 +1158,8 @@ def check_pr_review(pr_body: str, pr_reviews: str) -> tuple[list[str], dict[str,
     submitted = [r for r in data.get("reviews", []) if r["state"] in ("CHANGES_REQUESTED", "DISMISSED") or (r["body"].strip() and r["state"] != "PENDING")]
     counted = sorted((r for r in submitted if r["permission"] in WRITE_PERMISSIONS), key=lambda r: r["submitted_at"])
     latest = counted[-1] if counted else None
-    text = _drop_code(re.sub(r"(?m)^\s*>.*$", "", _drop_comments(latest["body"]))) if latest else ""  # a quoted verdict or an example is not this verdict
-    builders, reviewers = _pr_identities(_drop_comments(pr_body), L_BUILDER), _pr_identities(text, L_REVIEWER)
+    text = _drop_code(_drop_quotes(_drop_comments(latest["body"]))) if latest else ""  # a quoted verdict or an example is not this verdict
+    builders, reviewers = _pr_identities(_drop_quotes(_drop_comments(pr_body)), L_BUILDER), _pr_identities(text, L_REVIEWER)
     passed = any(map(PASS_RE.fullmatch, _declared(text, L_VERDICT))) and all(map(PASS_RE.fullmatch, _verdicts(text)))
 
     problems = [] if builders else [f"PR 說明沒有寫明建置者（{NAME_HINT}）"]
@@ -1158,7 +1171,7 @@ def check_pr_review(pr_body: str, pr_reviews: str) -> tuple[list[str], dict[str,
         problems.append(REVIEW_OUTDATED.partition(": ")[2])
     else:
         if latest["state"] == "CHANGES_REQUESTED" or not passed:
-            problems.append("最新一則審查的結論不是通過。通過時，審查內文要有獨立的一行「審查結論：通過」，其他提到「審查結論」的地方也只能寫通過")
+            problems.append("最新一則審查的結論不是通過。通過時，審查內文要有獨立的一行「審查結論：通過」，其他寫成「審查結論：」的行與「審查結論」標題的下一行也只能寫通過")
         if not reviewers:
             problems.append(f"最新一則審查沒有寫明獨立盲審者（{NAME_HINT}）")
     findings = [f"GATE-C-NO-BLIND-REVIEW: {problem}" for problem in problems]
