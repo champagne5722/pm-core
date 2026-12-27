@@ -415,6 +415,26 @@ class TestSelfCheck(CoreCase):
         self.remote(["pm-gate"], ["pm-gate"], level="non_admins")
         self.assertEqual(self.failed()[0], set(), "the ruleset covers administrators")
 
+    def test_a_protection_that_is_switched_off_requires_nothing(self):
+        self.remote(["pm-gate"], level="off")
+        bad, text = self.failed()
+        self.assertEqual(bad, {"主線必過檢查"})
+        self.assertNotIn("管理者可以略過", text)
+        self.remote(["pm-gate"], ["pm-gate"], level="off")
+        self.assertEqual(self.failed()[0], set(), "the ruleset still requires it")
+
+    def test_the_rerun_workflow_has_to_be_safe_too(self):
+        path = self.target / ".github/workflows/pm-gate-review.yml"
+        good = path.read_text(encoding="utf-8")
+        checkout = "    steps:\n      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11\n        with:\n          repository: champagne5722/%s\n          ref: %s\n"
+        for repo, ref in (("pm-agent-playbook", "c" * 40), ("pm-core", "main")):
+            path.write_text(good.replace("    steps:\n", checkout % (repo, ref), 1), encoding="utf-8")
+            bad, text = self.failed()
+            self.assertEqual(bad, {"審查後重跑流程檔"}, repo)
+            self.assertIn("CI-", text)
+        path.write_text(good.replace("    steps:\n", "    steps: # never pm-agent-playbook or pm-core\n", 1), encoding="utf-8")
+        self.assertEqual(self.failed()[0], set(), "a comment fetches nothing")
+
     def test_protection_problems_are_told_as_they_are(self):
         self.remote(["build"], ["test"])
         self.assertEqual(self.failed()[0], {"主線必過檢查"})

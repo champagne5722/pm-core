@@ -32,7 +32,7 @@ exit 1
 # fake ssh: `ssh -G <alias>` resolves one alias to github.com and never touches the network or the real ssh config
 FAKE_SSH = r'''#!/usr/bin/env bash
 for h in "$@"; do :; done
-if [ "$h" = gh-work-alias ]; then echo "hostname github.com"; else echo "hostname $h"; fi
+if [ "$h" = gh-work-alias ]; then echo "hostname github.com"; elif [ "$h" = gh-dot-alias ]; then echo "hostname github.com."; else echo "hostname $h"; fi
 '''
 
 
@@ -228,7 +228,8 @@ def org_remotes():
     return [r, f"https://github.com/{r}", f"https://github.com/{r}.git", f"https://GitHub.com/{r}.git", f"https://work-user@github.com/{r}.git",
             f"https://work-user:s3cr@t@github.com/{r}.git", f"https://github.com:443/{r}.git", f"ssh://git@github.com/{r}.git", f"ssh://git@github.com:22/{r}.git",
             f"ssh://git@ssh.github.com:443/{r}.git", f"git@github.com:{r}.git", f"github.com:{r}.git", f"git@github.com:/{r}.git",
-            f"git@gh-work-alias:{r}.git", f"ssh://gh-work-alias/{r}.git"]
+            f"git@gh-work-alias:{r}.git", f"ssh://gh-work-alias/{r}.git",
+            f"https://github.com./{r}.git", f"https://GitHub.com.:443/{r}.git", f"git@github.com.:{r}.git", f"ssh://git@ssh.github.com./{r}.git", f"git@gh-dot-alias:{r}.git"]
 
 
 class TestCheckPush(GuardCase):
@@ -273,7 +274,7 @@ class TestCheckPush(GuardCase):
         for config in ("env", None):
             e = self.env("work-user", config=config)
             for url in ("https://gitlab.com/personal-user/demo-app.git", "git@gitlab.com:personal-user/demo-app.git", "https://github.com.example.com/personal-user/x",
-                        "https://github.com@example.com/personal-user/x", "/srv/git/demo.git", "../demo.git", "file:///srv/git/demo.git"):
+                        "https://github.com@example.com/personal-user/x", "https://gitlab.com./personal-user/x", "git@github.com.example.com.:personal-user/x", "/srv/git/demo.git", "../demo.git", "file:///srv/git/demo.git"):
                 p = e.check_push(url)
                 self.assertEqual(p.returncode, 0, f"{url}: {p.stderr}")
                 self.assertIn("ACCOUNT-GUARD-SKIP", p.stdout, url)

@@ -498,6 +498,12 @@ def check_ci_workflow_safety(workflow_text: str) -> list[str]:
     return findings
 
 
+def workflow_problems(text: str) -> list[str]:
+    """What is unsafe in one workflow file. A workflow that has nothing to do with pm-core or the handbook is left alone."""
+    active = _drop_yaml_comments(text)
+    return check_ci_workflow_safety(active) if "pm-core" in active or names_private_handbook(active) else []
+
+
 # ---------------------------------------------------------------- shared text helpers
 
 def _drop_comments(text: str) -> str:
@@ -1988,9 +1994,7 @@ def main(argv: list[str] | None = None) -> int:
         ci_findings: list[str] = []
         wf_dir = repo / ".github" / "workflows"
         for wf in sorted(wf_dir.glob("*.y*ml")) if wf_dir.is_dir() else []:
-            txt = _drop_yaml_comments(_read(wf))
-            if "pm-core" in txt or names_private_handbook(txt):
-                ci_findings += [f.replace(": ", f": {wf.name}：", 1) for f in check_ci_workflow_safety(txt)]
+            ci_findings += [f.replace(": ", f": {wf.name}：", 1) for f in workflow_problems(_read(wf))]
         out["ci_findings"] = ci_findings
         ok = ok and not ci_findings
 

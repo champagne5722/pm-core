@@ -193,14 +193,16 @@ def _check_workflow(target: Path, rel: str) -> tuple[str, str]:
     missing = [need for need in WORKFLOW_NEEDS[rel] if need not in active]
     outdated = [old for old in WORKFLOW_OUTDATED.get(rel, ()) if old in active]
     replace = "用 starter-template/.github/workflows/ 的同名檔案整份取代"
+    problems = pm_gate.workflow_problems(text)
     if rel == REVIEW_WORKFLOW:  # it uses nothing from pm-core, so there is no version to compare
+        if problems:
+            return "；".join(problems), replace
         return (f"{rel} 的內容不完整，缺少 {'、'.join(missing)}，審查通過後不會自動重跑檢查", replace) if missing else ("", "")
     blocks = [b for b in re.split(r"(?m)^(?=\s*-\s+)", text) if re.search(r"(?m)^\s*repository:\s*['\"]?champagne5722/pm-core\b", b)]
     if not blocks:
         return f"{rel} 沒有取用 pm-core 的檢查程式", replace
     head = (_git(CORE_DIR, "rev-parse", "HEAD") or b"").decode().strip()
-    repin = f"先更新本機的 pm-core，再把 ref 改成檢查程式目前的版本（要已經推送到 GitHub） {head or '（這份 pm-core 沒有版本紀錄，請改用 git clone 取得）'}"
-    problems = pm_gate.check_ci_workflow_safety(text)
+    repin = f"先更新本機的 pm-core，再把 ref 改成檢查程式目前的版本 {head or '（這份 pm-core 沒有版本紀錄，請改用 git clone 取得）'}，這個版本要已經推送到 GitHub"
     if problems:
         return "；".join(problems), repin
     if missing:
@@ -253,9 +255,8 @@ def _required_checks(repo: str) -> tuple[str, bool, set[str], set[str]]:
             raise
         data = {}  # no commit yet; a ruleset can already apply
     protection = (data.get("protection") or {}).get("required_status_checks") or {}
-    everyone, spared = set(protection.get("contexts") or []), set()
-    if protection.get("enforcement_level") == "non_admins":
-        everyone, spared = spared, everyone
+    level, contexts = protection.get("enforcement_level"), set(protection.get("contexts") or [])
+    everyone, spared = (contexts if level == name else set() for name in ("everyone", "non_admins"))  # "off" requires nothing
     if REQUIRED_CHECK not in everyone:
         for rule in json.loads(gh_api(f"repos/{repo}/rules/branches/{quote(branch, safe='')}?per_page=100")):
             if rule["type"] == "required_status_checks":

@@ -88,11 +88,11 @@ def _run(*cmd: str) -> str:
 
 
 def _is_github_host(host: str, ssh: bool) -> bool:
-    names = {host.lower()}
+    names = {host}
     if ssh and not host.startswith("-"):
         # An alias from ~/.ssh/config (common with several accounts) must not slip past the guard.
-        names |= {l.split(None, 1)[1].lower() for l in _run("ssh", "-G", host).splitlines() if l.lower().startswith("hostname ")}
-    return bool(names & GITHUB_HOSTS)
+        names |= {l.split(None, 1)[1] for l in _run("ssh", "-G", host).splitlines() if l.lower().startswith("hostname ")}
+    return any(name.lower().rstrip(".") in GITHUB_HOSTS for name in names)  # "github.com." is the same host
 
 
 def push_owner(target: str) -> str | None:
