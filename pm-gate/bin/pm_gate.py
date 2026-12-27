@@ -222,16 +222,26 @@ OTHER_FIELD_RE = re.compile("|".join((
 SMALL_RE = re.compile(r"小修|small fix", re.I)  # the whole value, so "不是小修" does not count
 # When: a date, a length of time, or before / after / at an event. "前後端", "即時" and "統一日期" are not times.
 _COUNT = r"(?:\d{1,4}|[一二兩三四五六七八九十半]{1,4})\s*"
-WHEN_RE = re.compile(r"20\d{2}\s*(?:[-/.年]\s*\d)|\d{1,2}\s*月\s*\d|" + _COUNT + r"個?(?:工作)?(?:天|日(?![期誌常])|週|周|星期|禮拜|月|季|年|小時|分鐘)"
+# "有空時" and "這個以後" name no event.
+_NO_EVENT = r"(?<!有空)(?<!時間)(?<!必要)(?<!需要)(?<!方便)(?<!適當)(?<!合適)(?<!可以)(?<!可能)(?<!想到)"
+WHEN_RE = re.compile(r"20\d{2}\s*(?:[-/.年]\s*\d)|\d{1,2}\s*月\s*\d|(?<![\d/.])(?:0?[1-9]|1[0-2])/(?:0?[1-9]|[12]\d|3[01])(?!\d|/|\s*(?:[的個人位筆件張]|會員|客戶|用戶|使用者|訂單))|" + _COUNT + r"個?(?:工作)?(?:天|日(?![期誌常])|週|周|星期|禮拜|月|季|年|小時|分鐘)"
+                     r"|20\d{2}\s*年?\s*Q[1-4](?!\d)|(?<![a-z\d])Q[1-4]\s*(?:[初中底末前後內]|結束|開始)"
+                     r"|(?:滿|累[積計])(?:[到達了]|[^，,。；;\d度意]{0,6})\s*\d[\d,]*\s*[百千萬]?\s*[筆件人位次單張份家個名場封通則票]"
                      r"|[月季年週周][底初中末]|[本這下次隔當首][一個]?(?:天|日(?![期誌常])|週|周|星期|月|季|年)|明[天年]|每\s*(?:隔\s*)?(?:" + _COUNT + r")?個?(?:天|日|週|周|月|季|年|次|小時|晚|早|逢|星期|禮拜)"
-                     r"|\w{2}(?:(?<![們家事人])[之以]後|(?<![前先最然往今事背隨之以落])後)(?![端台臺續者面勤方果])"
-                     r"|\w{2}(?<![目以之先從眼])前(?![端台臺後者面往提述]|\s*(?:\d|[一二三幾]))|\w{2}(?<![即及同隨臨有小當準暫平])時(?![間候段數效])"
+                     r"|\w{2}" + _NO_EVENT + r"(?:(?<![們家事人])(?<![這那此][個些項])[之以]後|(?<![前先最然往今事背隨之以落])後)(?![端台臺續者面勤方果])"
+                     r"|\w{2}(?<![目以之先從眼])前(?![端台臺後者面往提述]|\s*(?:\d|[一二三幾]))|\w{2}" + _NO_EVENT + r"(?<![即及同隨臨有小當準暫平])時(?![間候段數效])"
                      r"|\b(?:after|before|when|every|within|once)\b|\bby\s+(?:\d|the end|next|q[1-4])|\d{1,4}\s*(?:days?|weeks?|months?|hours?)\b", re.I)
-# Not decided yet: what is looked at, or how. "看完成率，再討論要不要擴大" does say how; the decision comes after it.
+# Not decided yet: what is looked at, or how. "用完成率驗證後再決定要不要擴大" does say how; the decision comes after it.
 _LATER = r"再(?:決定|想|討論)"
-_HOW = r"(?:怎麼|如何|什麼|何時|哪|驗)"
+_FIGURE = r"(?:指標|數[字據]|資料|標準|方[式法]|時[間點])"
+_HOW = (r"(?:(?:怎麼|如何|何時|什麼時候)\s*[去來]?(?:驗|看|量|測|查|確認|評估|判斷|衡量)|(?:什麼|哪一?[個些種項]?)\s*" + _FIGURE + r"|驗證?的?" + _FIGURE
+        + r"|[看用驗測量]\s*什麼(?=[來去]?(?:驗|看|量|測)|再|後|[之以]後|\W|$))")
+# What is looked at. Without it, a decision that comes later says nothing about how the result is verified.
+_SEEN = (r"(?:(?:看|(?<![使費信適引應])用|比[對較]|統計|量測|衡量|驗證|檢查|抽查|追蹤|觀察|分析|核對|計算|[收蒐]集|訪談|詢問)\s*(?!情況|狀況|看|什麼|怎麼|如何|再|[之以]?後|完|過|的|著辦|需[要求])\w{2}"
+         r"|率|[筆次件人張單票]數|滿意度|試[用點做]|實測|\d\s*[%％])")
 UNDECIDED_RE = re.compile(r"(?:還沒|尚未)(?:決定|想|討論)|再說(?!明)|待定|待補|待確認|(?<![a-z])(?:tbd|todo)(?![a-z])"
-                          rf"|{_LATER}(?:[^，,。；;]{{0,30}}{_HOW}|\W|$)|{_HOW}[^，,。；;]{{0,30}}{_LATER}", re.I)
+                          rf"|{_LATER}[^，,。；;]{{0,30}}?{_HOW}|{_HOW}[^，,。；;]{{0,30}}{_LATER}"
+                          rf"|\A(?![\s\S]*{_SEEN})[\s\S]*?(?:{_LATER}|[看視依](?:情況|狀況)|再看(?:看|著辦|\W|\Z))", re.I)
 # What happens to a module, in the words people use, with nothing before it that leaves the answer open.
 IMPACT_STATE_RE = re.compile(r"(?:(?!可能|也許|或許|[視看依]情況|不一定|不確定|不知道|不清楚|未知|未定|尚未|還沒|是否|會不會|要不要|(?<![期等招接對看])待(?!辦|遇)).)*?"
                              r"(?:沿用|維持|不變|照舊|保留|共用|(?:不|不受|不會|無|沒有)影響|不動|改|調整|新增|移除|刪除|擴充|重寫|取代|更新|變更|reused?|changed?|unaffected)", re.I)
@@ -1413,7 +1423,6 @@ def check_pr_review(pr_body: str, pr_reviews: str) -> tuple[list[str], dict[str,
     if set(map(_norm, reviewers)) & set(map(_norm, builders)):
         findings.append(_finding(f"GATE-C-SELF-REVIEW: 盲審者與建置者相同，自己審自己不算獨立盲審。兩者其實不同時，{NAME_HINT}", "同一個名稱"))
     elif shared := _named_vendors(text, L_REVIEWER) & _named_vendors(described, L_BUILDER):
-
         findings.append(_finding(f"GATE-C-SELF-REVIEW: 盲審者與建置者是同一家（{'、'.join(sorted(shared))}）的模型。同一家的模型互審不算獨立盲審，請改由另一家的模型或另一個人審查", "同一家廠商"))
     return findings, {"builder": (builders or [""])[0], "reviewer": (reviewers or [""])[0]}
 

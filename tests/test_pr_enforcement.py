@@ -336,7 +336,6 @@ class TestRequirePrReview(PrCase):
             self.assertEqual(self.found(BODY.replace("model-alpha-1", builder), review(VERDICT.replace("model-beta-2", reviewer))), {self.SELF}, reviewer)
         self.assertEqual(self.found(BODY.replace("model-alpha-1", "Claude Opus 5"), review(VERDICT.replace("model-beta-2", "Ｇｅｍｉｎｉ 3"))), set())
 
-
     def test_a_name_inside_brackets_is_blocked_with_the_way_to_fix_it(self):
         in_brackets = BODY.replace("model-alpha-1", "模型甲（1.0）")
         for body, reviewer, want in ((BODY, "（model-beta-2）", self.NO_REVIEW), (in_brackets, "模型甲（2.0）", self.SELF),

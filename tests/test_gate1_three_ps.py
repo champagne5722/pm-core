@@ -142,6 +142,21 @@ class TestP1SuccessDefinition(Gate1Case):
                        "請每個人都看一遍沒問題就好", "之後再討論怎麼驗證", "上線後再決定怎麼驗證結果", "上線滿兩週後看什麼再討論", "產品上線滿 28 天後，再決定", "tested by our engineers"):
             self.assertEqual(self.gate(verify=verify), {"GATE-A-NO-METRIC"}, verify)
 
+    def test_only_an_open_way_of_verifying_is_undecided(self):
+        for verify in ("上線滿 28 天後用結帳完成率驗證後再決定是否全面開放", "上線滿兩週後看哪一步流失最多再討論調整", "上線滿 28 天後看結帳完成率再決定", "上線滿 28 天比對退款筆數，再討論怎麼調整",
+                       "上線滿兩週看用什麼付款的人最多，再決定預設值", "上線滿 28 天，結帳完成率達 92% 再決定擴大", "上線滿兩週後請 5 位店長試用再決定"):
+            self.assertEqual(self.gate(verify=verify), set(), verify)
+        for verify in ("上線滿兩週後再決定用什麼指標驗證", "上線滿兩週後再決定驗證方式", "上線滿兩週後再討論看哪個數字", "上線滿兩週後想好怎麼驗證再決定", "上線滿 28 天後再決定要不要擴大", "上線滿 28 天後請主管再決定",
+                       "上線滿 28 天後看情況再決定", "上線滿 28 天後再看情況處理", "上線滿 28 天後大家再看看"):
+            self.assertEqual(self.gate(verify=verify), {"GATE-A-NO-METRIC"}, verify)
+
+    def test_short_dates_quarters_and_volumes_are_times(self):
+        for verify in ("1/15 比對結帳完成率與退款筆數", "12/31 前比對退款筆數", "2027 Q1 看會員留存率", "2027Q1 看會員留存率", "Q3 結束看會員留存率", "上線滿 100 筆訂單就比對完成率", "累積 50 件客訴時看分類比例", "累積訂單 100 筆就比對完成率",
+                       "滿 30 位會員使用就看留存率", "會員需要退款時看能不能自己完成"):
+            self.assertEqual(self.gate(verify=verify), set(), verify)
+        for verify in ("這個以後再看情況處理", "這個以後看結帳完成率", "請測試人員有空時看一下就好", "必要時請客服看結帳完成率", "有需要時比對結帳完成率", "看 1/2 的客戶能不能完成結帳", "3/4 會員完成結帳就好", "比對問卷 Q1 的答案與客訴率", "看 100 筆訂單的結帳完成率", "看客戶滿意度與結帳完成率"):
+            self.assertEqual(self.gate(verify=verify), {"GATE-A-NO-METRIC"}, verify)
+
     def test_other_p1_numbers_never_stand_in_for_the_success_metric(self):
         for line in ("- 例外與填錯處置：填錯 3 次就鎖住", "- 若 P 則 Q 回推鏈：少 2 步就多 5% 完成"):
             spec = make_spec(self.repo, success="")
