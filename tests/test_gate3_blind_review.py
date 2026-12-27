@@ -280,6 +280,14 @@ class TestClosingRecord(Gate3Case):
             self.assertEqual(ids(found), {self.ID}, chain)
             self.assertIn("商業回推鏈", found[0])
 
+    def test_a_label_may_be_followed_by_its_own_fields(self):
+        for mark in ("", "- "):
+            child = f"{mark}商業結果：營收來自回訪客戶\n{mark}所以：先減結帳步驟\n"
+            self.assertEqual(self.found("\n" + NUMBERS + f"\n{mark}商業回推鏈：\n" + child), [], mark)
+            self.assertEqual(ids(self.found(f"\n{mark}商業回推鏈：\n" + NUMBERS.replace("- ", mark))), {self.ID}, mark)
+            self.assertEqual(self.report(delivery_md(body=f"\n{mark}資深產品經理會多看的一點：\n" + child), "report.md"), set(), mark)
+            self.assertEqual(self.report(delivery_md(body=f"\n{mark}資深產品經理會多看的一點：\n{mark}缺口：跨幣別訂單還沒看\n"), "report.md"), {"GATE-C-NO-SENIOR-NOTE"}, mark)
+
     def test_table_and_heading_forms(self):
         table = "\n| 項目 | 數字 |\n| --- | --- |\n" + "".join(f"| {l} | 0 |\n" for l in self.LABELS) + "| 設計條目對回目標句的比例 | 3/4 |\n"
         self.assertEqual(self.found(table + "\n## 商業回推鏈\n\n1. 營收來自回訪客戶\n2. 回訪客戶卡在結帳\n"), [])

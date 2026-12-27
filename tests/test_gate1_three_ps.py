@@ -428,6 +428,36 @@ class TestEscalationSections(Gate1Case):
             self.only(head + "".join(rows[:2]), self.PRE, "前三大未知")
             self.only(head + "".join(rows[:2]) + re.sub(r"(?m)   - 建議：A\n|，建議 A", "", rows[2]), self.PRE, "建議")
 
+    def test_a_label_followed_by_its_own_fields_on_the_next_line_is_filled(self):
+        pre, cases = PREMORTEM_SECTION.replace("## 事前驗屍", "事前驗屍："), "案例推演：\n案例：王小姐回購\n結果：三步完成\n"
+        head = NEW_FLOW_SECTION.split("\n### 實際案例推演")[0]
+        rest = EXTERNAL_ONLY + TOP_THREE_SECTION
+        for section in (pre.replace("\n- ", "\n"), pre.replace("事前驗屍", "- 事前驗屍")):
+            self.assertEqual(self.found(rest + section), [], section)
+            self.only(rest + re.sub("極端例外：.*", "極端例外：", section), self.PRE, "極端例外")
+        for section in (cases, "- " + cases.strip().replace("\n", "\n- ") + "\n"):
+            self.assertEqual(self.found(rest + PREMORTEM_SECTION + head + "\n" + section, "usability-new-flow"), [], section)
+            self.assertIn("案例推演", self.found(rest + PREMORTEM_SECTION + head + "\n" + section.replace("三步完成", ""), "usability-new-flow")[0])
+
+    def test_an_empty_parent_label_does_not_hide_the_next_field(self):
+        found = self.found(EXTERNAL_SECTION + "\n## 其他\n- 事前驗屍：\n- 依據：訪談紀錄未查證\n")
+        self.assertEqual(ids(found), {"GATE-A-P3-UNVERIFIED"})
+
+    def test_the_first_column_keeps_its_header(self):
+        rows = [f"| 王小姐用了第 {n} 張券 | 少收 200 元 | A 禁止、B 上限 | 選 A |\n" for n in (1, 2, 3)]
+        head = EXTERNAL_ONLY + PREMORTEM_SECTION + "\n## 前三大未知\n| 案例 | 不處理會怎樣 | 選項 | 建議 |\n| --- | --- | --- | --- |\n"
+        self.assertEqual(self.found(head + "".join(rows)), [])
+        self.only(head + "".join(rows[:2]), self.PRE, "只有 2 項")
+        self.only(head + "".join(rows).replace("王小姐用了第 3 張券", "  "), self.PRE, "案例（只有 2 項")
+        table = "\n## 外部對標\n| 來源 | 做法 |\n| --- | --- |\n| 2026 產業報告 | 免填地址 |\n| {} | 一個按鈕 |\n\n## 換賽道替代方案\n改成每月自動出貨的訂閱制。\n"
+        rest = PREMORTEM_SECTION + TOP_THREE_SECTION
+        self.assertEqual(self.found(table.format("官網說明頁") + rest), [])
+        for bad in ("", "待補"):
+            self.only(table.format(bad) + rest, self.EXT, "只有 1 個")
+        roles = "\n## 事前驗屍\n| 一線反對者 | 極端例外 | 現況衝突 | 商業護欄 |\n| --- | --- | --- | --- |\n| {} | 兩台裝置 | 欄位重複 | 超過毛利 |\n"
+        self.assertEqual(self.found(EXTERNAL_ONLY + TOP_THREE_SECTION + roles.format("客服嫌多")), [])
+        self.only(EXTERNAL_ONLY + TOP_THREE_SECTION + roles.format(" "), self.PRE, "一線反對者")
+
     def test_missing_external_comparison_is_blocked(self):
         self.only(PREMORTEM_SECTION + TOP_THREE_SECTION, self.EXT, "外部對標", "換賽道")
 

@@ -169,6 +169,8 @@ TOP_THREE_PARTS = (
     ("選項", r"選項|\boptions?\b"),
     ("建議", r"建議|recommend(?:ation|ed)?"),
 )
+# The first column names its row, unless its header is one of the asked items.
+FIRST_COLUMN_RE = re.compile("|".join((*(label for _, label in PREMORTEM_ROLES + TOP_THREE_PARTS), r"來源|出處|\bsource")), re.I)
 CLOSING_NUMBERS = (  # (key in the event log, human name, label)
     ("confusion_count", "看不懂次數", r"看不懂(?:的)?次數|confusion count"),
     ("user_caught_count", "親自抓漏次數", r"抓漏(?:的)?次數|user[- ]caught count"),
@@ -178,6 +180,15 @@ CLOSING_NUMBERS = (  # (key in the event log, human name, label)
 TRACED_KEYS, L_TRACED = ("traced_items", "design_items"), r"設計條目對回(?:目標句?)?(?:的)?比例|design items traced(?: to the goal)?"
 L_SIZE = r"變更大小|change size"
 CARD_FIELDS = (("做了什麼", r"做了什麼|what changed"), ("怎麼確認", r"怎麼確認|how to check"))
+# Labels that may be followed by fields of their own, without a heading or indentation.
+L_PARENT = "|".join((L_PREMORTEM, L_TOP_THREE, L_EXTERNAL, L_WALKTHROUGH, L_CHAIN, L_SENIOR_NOTE))
+PARENT_RE = re.compile(r"[^:：|]{0,16}?(?:" + L_PARENT + r")[^:：|]*[:：][*_\s]*", re.I)
+ROLE_RE = re.compile("|".join(label for _, label in PREMORTEM_ROLES), re.I)
+# The other fields. One of these right after an empty label means that the label was left empty.
+OTHER_FIELD_RE = re.compile("|".join((
+    L_SUCCESS, L_GUARDRAIL, L_SCOPE, L_STOP, L_VERIFY, L_GOAL, L_TIER, L_APPROVAL, L_OVERRIDE, L_IMPACT, L_P3, L_UNKNOWNS, L_PIVOT, L_PROTOTYPE, L_PARENT,
+    L_BUILDER, L_REVIEWER, L_VERDICT, L_EVIDENCE, L_CLAIM, L_TRACED, L_SIZE, *(label for _, _, label in CLOSING_NUMBERS), *(label for _, label in CARD_FIELDS),
+    r"缺口|\bgaps?\b|備註|附註|補充|其他|負責人|日期|\b(?:notes?|remarks?|owner|date)\b")), re.I)
 SMALL_RE = re.compile(r"小修|small fix", re.I)  # the whole value, so "不是小修" does not count
 # When: a date, a period, or before / after / each time something happens.
 WHEN_RE = re.compile(r"20\d{2}[-/.]\d|\d+\s*(?:天|日|週|周|個?月|季|年|小時)|[月季年週]底|(?<!目)前|後|時(?!間)|每|\b(?:after|before|when|every|within|by)\b", re.I)
@@ -473,6 +484,16 @@ def _empty_row(line: str) -> bool:
     return line.lstrip().startswith("|") and line.count("|") >= 3
 
 
+def _bare(line: str) -> str:
+    return re.sub(r"^[\s>*+\-]*", "", line)
+
+
+def _own_field(parent: str, line: str) -> bool:
+    """True when the line is a 'name：value' field that belongs to the parent label above it, such as a pre-mortem role."""
+    name = re.match(r"[^:：|]{1,20}(?=[:：])", _bare(line))
+    return bool(name and PARENT_RE.fullmatch(_bare(parent)) and (ROLE_RE.search(name.group(0)) or not OTHER_FIELD_RE.search(name.group(0))))
+
+
 def _labelled(text: str, label: str) -> dict[int, str]:
     """Every line that belongs to a label, by line index: the labelled line's own value, its nested lines, or its section."""
     rx = re.compile(r"^[\s>|*\-+\d.#]*[^:：|\n]{0,16}?(?:" + label + r")([^:：|\n]*)(?:[:：|](.*))?$", re.I)
@@ -498,7 +519,7 @@ def _labelled(text: str, label: str) -> dict[int, str]:
                         continue
                     break
                 nested = len(nxt) - len(nxt.lstrip()) > indent
-                if not nested and not (open_ended and not bulleted):
+                if not nested and not (open_ended and (not bulleted or _own_field(line, nxt))):
                     break
             started = True
             picked.setdefault(j, nxt)
@@ -532,7 +553,7 @@ def _table_rows(lines: list[str]) -> list[tuple[list[str], list[str]]]:
 
 
 def _entries(lines: Any) -> list[list[str]]:
-    """Each line or table row as 'label：value' parts. Table cells take their label from the header and the first column."""
+    """Each line or table row as 'label：value' parts. Table cells take their label from the header, and from the first column when that names the row."""
     lines, out, header = list(lines), [], []
     for i, line in enumerate(lines):
         if not line.lstrip().startswith("|"):
@@ -542,7 +563,8 @@ def _entries(lines: Any) -> list[list[str]]:
             header = _cells(line)
         elif not _is_rule(line):
             cells = _cells(line)
-            pairs = [(cells[0], " ".join(cells[1:])), *zip(header[1:], cells[1:])]
+            named = zip(header, cells) if header and FIRST_COLUMN_RE.search(header[0]) else zip(header[1:], cells[1:])
+            pairs = [(cells[0], " ".join(cells[1:])), *named]
             out.append([f"{name}：{value}" for name, value in pairs if not _blank(value)])
     return [e for e in out if e]
 
@@ -1168,7 +1190,7 @@ def _drop_empty_fields(text: str) -> str:
             marker = re.match(r"[\s>*+\-]*", line).group(0)
             after = kept[-1] if kept else ""
             sibling = re.match(r"[\s>*+\-]*", after).group(0) == marker and re.match(r"[^:：|]{1,20}[:：]", after[len(marker):])
-            if not following or next_heading or sibling:
+            if not following or next_heading or (sibling and not _own_field(line, after)):
                 continue
         elif "|" in bare:
             after = kept[-1].strip() if kept else ""
