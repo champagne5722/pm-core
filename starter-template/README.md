@@ -1,6 +1,6 @@
 # __PROJECT_NAME__
 
-本專案用四道自動檢查把關，任何 AI 工具或人員都照同一套流程工作。每個變更要交什麼見 [AGENTS.md](AGENTS.md)，流程規則見 [pm-core 工作流程](https://github.com/champagne5722/pm-core/blob/main/docs/workflow.md)。
+本專案用四道自動檢查把關，任何 AI 工具或人員都照同一套流程工作。各類產出的位置見 [AGENTS.md](AGENTS.md)，每個變更要交什麼見 [pm-core 工作流程](https://github.com/champagne5722/pm-core/blob/main/docs/workflow.md)。
 
 ## 第一次設定
 

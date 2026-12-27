@@ -37,7 +37,7 @@ WORKFLOW_NEEDS = {PR_WORKFLOW: ("branches:", "--diff-files", "--base", "--pr-bod
                   HANDOFF_WORKFLOW: ("minute: '2-digit'", "--latest-comment-date")}
 # An older PR workflow reported a second check from the review event, and let drafts pass as skipped.
 WORKFLOW_OUTDATED = {PR_WORKFLOW: ("pull_request_review:", "pull_request.draft")}
-STARTER_URL = "https://github.com/champagne5722/pm-core/blob/main/starter-template/"
+RULES = "docs/workflow.md"  # the only copy of the rules; the entry file links to it and lists where this project keeps its files
 REQUIRED_CHECK = "pm-gate"  # the job name in the PR workflow
 GITHUB_ACTIONS_APP = 15368  # the app that reports it; a status that someone sends by hand does not count
 CHECK_PROGRAM = "pm-gate/bin/pm_gate.py"
@@ -46,7 +46,6 @@ SHA_RE = re.compile(r"[0-9a-f]{40}")
 PINNED_REF_RE = re.compile(r"(?m)^(\s*ref:\s*)[0-9a-f]{40}\b")
 # The name lands in YAML and Markdown, so it must stay a plain string in both.
 PROJECT_RE = re.compile(r"(?!\d+$)(?!(?:true|false|null|yes|no|on|off)$)\w[\w.-]{0,99}", re.I)
-URL_RE = pm_gate.URL_SCHEME_RE
 IGNORED_NAMES = {".DS_Store"}
 
 CREATE, SKIP, OVERWRITE, CONFLICT, KEEP, EXTEND = "建立", "跳過（內容相同）", "覆寫", "衝突（檔案已存在）", "保留既有檔案", "在檔尾補上段落"
@@ -97,11 +96,7 @@ def _gates(target: Path) -> dict:
 
 
 def _entry(target: Path, template: str) -> tuple[str, bytes]:
-    """(action, content) of AGENTS.md in an existing project: the whole file, or only the section that says what each change delivers."""
-    def link(m: re.Match) -> str:  # guides that this mode does not add to the project are read in the template
-        rel = m.group(1)
-        return m.group(0) if URL_RE.match(rel) or (target / rel).exists() or (rel == pm_gate.ERROR_LOG_DEFAULT and not _gates(target).get("error_log")) else f"]({STARTER_URL}{rel})"
-    template = re.sub(r"\]\(([^)#\s]+)\)", link, template)
+    """(action, content) of AGENTS.md in an existing project: the whole file, or only the section that says where each result goes."""
     dest = target / ENTRY
     if not _taken(ENTRY, target):
         return (BLOCKED if _blocked(dest, target) else CREATE), template.encode("utf-8")
@@ -200,10 +195,13 @@ def _check_workflow(target: Path, rel: str) -> tuple[str, str]:
 def _check_entry(target: Path) -> tuple[str, str]:
     path = target / ENTRY
     body = pm_gate.field(path.read_text(encoding="utf-8", errors="ignore"), ENTRY_SECTION, mode="heading") if path.is_file() else None
-    if pm_gate._filled((body or "").splitlines()):
-        return "", ""
-    return ("AGENTS.md 沒有寫「每個變更要交什麼」" if path.is_file() else "找不到 AGENTS.md",
-            "在 AGENTS.md 加上標題「每個變更要交什麼」與內容，可參考 starter-template/AGENTS.md，連結改成專案內的實際位置")
+    if not pm_gate._filled((body or "").splitlines()):
+        return ("AGENTS.md 沒有寫「每個變更要交什麼」" if path.is_file() else "找不到 AGENTS.md",
+                "在 AGENTS.md 加上標題「每個變更要交什麼」與內容，照 starter-template/AGENTS.md，再把位置改成專案實際的位置")
+    if RULES not in body:
+        return (f"AGENTS.md 的「每個變更要交什麼」沒有連到規則正本 pm-core 的 {RULES}",
+                "把這一段換成 starter-template/AGENTS.md 的同一段，只列各類產出的位置，不重抄規則")
+    return "", ""
 
 
 def _repo(target: Path) -> str:
@@ -320,6 +318,8 @@ def remaining_changes(target: Path, items: list[tuple[str, str, bytes]]) -> list
             if action == KEEP and rel not in (ENTRY, PR_WORKFLOW, REVIEW_WORKFLOW, HANDOFF_WORKFLOW)]
     if any(action == CREATE and rel == "project.yaml" for action, rel, _ in items):
         todo.append("project.yaml：把 spec_globs、delivery_globs、pm_report_globs 改成專案實際放規格、交付與報告的位置")
+    if any(action in (CREATE, EXTEND) and rel == ENTRY for action, rel, _ in items):
+        todo.append("AGENTS.md：把「每個變更要交什麼」表格裡的位置改成專案實際的位置")
     todo += [f"{item}：{problem}。下一步：{step}" for item, problem, step in self_check(target) if problem]
     return todo + ["舊規格：之後的 PR 仍會連結的舊規格，先補齊關卡 1 的欄位。PR 連結到的規格會用新規則檢查",
                    "既有內容：執行 pm_gate.py --repo <專案> --gate all，修正被擋下的檔案"]

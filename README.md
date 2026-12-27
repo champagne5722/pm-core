@@ -528,7 +528,7 @@ python3 pm-gate/bin/init_project.py --target ../old-app --project old-app --exis
 python3 pm-gate/bin/init_project.py --target ../old-app --project old-app --existing --require-check
 ```
 
-這個指令只補上缺的檔案：`AGENTS.md`、`project.yaml`、三份流程檔、議題範本、PR 範本與錯誤紀錄檔 `docs/error-log.md`。`AGENTS.md` 已存在但沒有「每個變更要交什麼」時，在檔尾補上這一段，原有內容不動。`project.yaml` 已設定 `gates.error_log` 時不建立錯誤紀錄檔。它不覆蓋任何既有檔案，結束時列出「這個專案還要自己改的地方」。專案沒有自己的 `project.yaml` 與同名流程檔時，執行這一次後自我檢查就會全部通過；否則照清單改完再執行自我檢查。
+這個指令只補上缺的檔案：`AGENTS.md`、`project.yaml`、三份流程檔、議題範本、PR 範本與錯誤紀錄檔 `docs/error-log.md`。`AGENTS.md` 已存在但沒有「每個變更要交什麼」時，在檔尾補上這一段，原有內容不動。這一段只列各類產出的位置，寫法與條件都連到 `docs/workflow.md`。`project.yaml` 已設定 `gates.error_log` 時不建立錯誤紀錄檔。它不覆蓋任何既有檔案，結束時列出「這個專案還要自己改的地方」。專案沒有自己的 `project.yaml` 與同名流程檔時，執行這一次後自我檢查就會全部通過；否則照清單改完再執行自我檢查。
 
 新增的 `project.yaml` 強制每個 PR 都有規格與盲審。
 
@@ -545,7 +545,7 @@ python3 pm-gate/bin/init_project.py --target ../old-app --check
 | 設定檔 | `project.yaml` 格式正確、`require_pr_spec` 與 `require_pr_review` 都是 `true`、`spec_globs` 有設定，而且錯誤紀錄檔存在 |
 | PR 檢查流程檔、交接白板流程檔 | 檔案存在、釘選 40 碼提交雜湊，而且釘選版本的 `pm_gate.py` 和執行自我檢查的這份 pm-core 相同。流程檔也要傳入 PR 說明、正式審查、變更清單、主線版本，以及精確到分鐘的留言時間。PR 檢查不可由審查事件觸發，也不可略過草稿，而且要用 `branches` 限定主線 |
 | 審查後重跑流程檔 | 檔案存在，而且會在送出審查後重跑 PR 檢查 |
-| 入口檔 | `AGENTS.md` 有標題「每個變更要交什麼」與內容 |
+| 入口檔 | `AGENTS.md` 有標題「每個變更要交什麼」，而且這一段連到規則正本 `docs/workflow.md`。這一段只列各類產出放在哪裡，不重抄規則；有沒有重抄由審查者判斷 |
 | 主線必過檢查 | GitHub 主線的分支保護或規則集把 `pm-gate` 設為必要檢查。只用分支保護時，要對管理者也生效。PR 檢查流程檔的 `branches` 也要列出這個主線 |
 
 執行前先更新本機的 pm-core，否則比對的是舊版本。主線的設定用目前的 gh 帳號查詢。查不到時算不通過並寫出原因。免費方案的私有 repo 不能設定必要檢查，這一項一定不通過。規則集的略過名單只有管理者看得到，自我檢查不檢查。
@@ -584,7 +584,7 @@ v4.2 之後的一般升級，把 PR 檢查與交接白板流程檔的 `ref` 換�
 
 | 要改的地方 | 怎麼改 | 沒改的結果 |
 | --- | --- | --- |
-| `AGENTS.md` | 加上標題「每個變更要交什麼」與內容，可照 `starter-template/AGENTS.md` | 自我檢查的「入口檔」不通過 |
+| `AGENTS.md` | 加上標題「每個變更要交什麼」，內容照 `starter-template/AGENTS.md`：連到規則正本，並列出各類產出在專案裡的位置。已有舊版段落時，把整段換掉 | 自我檢查的「入口檔」不通過 |
 | PR 檢查流程檔 `.github/workflows/pm-gate.yml` 的全部內容 | 用 `pm-gate/ci/caller-workflow-template.yml` 整份取代，不能只換 `ref` | 使用舊參數 `--pr-comments` 的流程檔會直接失敗，因為這個參數已刪除。由審查事件觸發的舊流程檔會產生第二個同名檢查，審查通過後合併仍被鎖住。更早的流程檔沒有傳入 PR 說明，不會執行閘門 1 與 3 的強制檢查，也不會顯示錯誤 |
 | 審查後重跑流程檔 `.github/workflows/pm-gate-review.yml` | 新增，內容用 `pm-gate/ci/review-workflow-template.yml` | 審查通過後檢查不會重跑，合併一直被鎖住 |
 | 交接白板流程檔 `.github/workflows/pm-handoff-gate.yml` 的全部內容 | 用 `pm-gate/ci/handoff-workflow-template.yml` 整份取代。專案改過 `BOARD_TIMEZONE` 時，取代後再改回來 | 留言時間只有日期，分鐘比對不會作用，也不會顯示錯誤 |

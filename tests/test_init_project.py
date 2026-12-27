@@ -349,6 +349,16 @@ class TestSelfCheck(CoreCase):
         (self.target / "AGENTS.md").unlink()
         self.assertEqual(self.failed()[0], {"入口檔"})
 
+    def test_the_entry_section_points_to_the_rules_instead_of_repeating_them(self):
+        path = self.target / "AGENTS.md"
+        rules = "https://github.com/champagne5722/pm-core/blob/main/docs/workflow.md"
+        path.write_text(f"# 規則\n\n正本是 {rules}\n\n## 每個變更要交什麼\n\n開工前交規格：三個 P 與風險分級。\n", encoding="utf-8")
+        bad, text = self.failed()
+        self.assertEqual(bad, {"入口檔"}, "the section itself has to say where the rules are")
+        self.assertIn("docs/workflow.md", text)
+        path.write_text(f"# 規則\n\n## 每個變更要交什麼\n\n寫法見[工作流程]({rules})。\n\n- 規格：`plans/`\n", encoding="utf-8")
+        self.assertEqual(self.failed()[0], set())
+
     def test_a_rule_that_spares_administrators_is_not_enough(self):
         self.remote(["pm-gate"], level="non_admins")
         bad, text = self.failed()
@@ -507,6 +517,11 @@ class TestExistingProject(CoreCase):
         text = (self.target / "AGENTS.md").read_text(encoding="utf-8")
         self.assertIn("## 每個變更要交什麼", text)
         self.assertNotIn("## 本專案的界線", text, "only the section that was missing")
+        self.assertIn("pm-core/blob/main/docs/workflow.md", text)
+        for rule in ("事前驗屍", "風險分級", "小修", "獨立盲審者", "同一類錯誤"):
+            self.assertNotIn(rule, text, "the rules stay in docs/workflow.md")
+        for place in ("docs/specs/", "docs/deliveries/", "docs/reports/", "docs/error-log.md"):
+            self.assertIn(f"`{place}`", text)
         self.assertEqual(run_gate("--repo", self.target, "--gate", "2")[1]["gate_b"]["findings"], [])
         self.run_core("--project", "my-app", "--existing")
         self.assertEqual((self.target / "AGENTS.md").read_text(encoding="utf-8"), text, "added once")
