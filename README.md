@@ -184,7 +184,7 @@ python3 pm-gate/bin/pm_gate.py --repo . --gate handoff --handoff ticket.md
 python3 pm-gate/bin/pm_gate.py --repo . --gate handoff --handoff ticket.md --latest-comment-date "2026-12-20 14:20"
 ```
 
-議題或交接筆記的開頭四行就是白板。檢查只讀這四行文字，不看也不需要任何 GitHub 標籤。標題行與空白行不算在四行內。
+議題或交接筆記的開頭四行就是白板。檢查只讀這四行文字，不看也不需要任何 GitHub 標籤。標題行、HTML 註解與空白行不算在四行內。
 
 ```
 狀態：AI 可自動執行 2026-12-20 14:05
@@ -196,9 +196,9 @@ python3 pm-gate/bin/pm_gate.py --repo . --gate handoff --handoff ticket.md --lat
 | 行 | 規則 |
 | --- | --- |
 | 1 狀態 | 五種狀態擇一：`待評估`、`等資訊`、`AI 可自動執行`、`待決策者拍板`（也可寫 `待你拍板`）、`不做`，再加 `YYYY-MM-DD HH:MM` 日期時間。只寫日期時，同一天有新留言就要補上時間。日期後面有時間但中間夾了逗號或括號時，視為格式錯誤 |
-| 2 目標與三個 P | 分別寫出 P1、P2、P3。任何一個寫「待補」都算未填 |
+| 2 目標與三個 P | 分別寫出 P1、P2、P3 的內容。任何一個留空、寫「無」或「待補」都算未填 |
 | 3 已定案決定 | 還沒有決定時寫「無」 |
-| 4 下一步 | 不可留空或寫「待定」 |
+| 4 下一步 | 不可留空或寫「待定」。只有狀態是 `不做` 時可以寫「無」 |
 
 比對方式：
 
@@ -209,6 +209,8 @@ python3 pm-gate/bin/pm_gate.py --repo . --gate handoff --handoff ticket.md --lat
 | 留言只有日期 | 日期。同一天的留言不算過期 |
 
 `--latest-comment-date` 也接受 `YYYY-MM-DDTHH:MM` 的寫法。GitHub 的 UTC 時間要先換算成白板所用的時區；結尾帶 `Z` 或時區偏移時，檢查以 `HANDOFF-STALE` 不通過。
+
+檢查沒通過時，結果留言附上可以直接貼用的四行。時間填最新留言的時間；沒有留言時留給填寫的人，因為執行主機的時區可能和專案不同。
 
 最新留言比白板新時，以 `HANDOFF-STALE` 失敗：代理必須先依最新留言更新白板，並向決策者確認後才能繼續。不加 `--gate handoff` 而只加 `--handoff` 時，白板檢查會跟著其他閘門一起執行。
 
@@ -239,6 +241,12 @@ gates:
 ```
 
 `gates.local_path_ignore_globs` 是檔案樣式的清單，比對從專案根目錄起算的相對路徑，`*` 也會比對到子目錄。符合的檔案不檢查本機使用者路徑，暫存檔與文件連結仍照常檢查。檔名以 `.min.js` 或 `.min.mjs` 結尾的壓縮檔自動略過，不用列出。
+
+本機使用者路徑包含 macOS、Linux 與 Windows 的使用者資料夾（Windows 不分磁碟機代號），以及雲端工作區。`user`、`example`、`alice` 這類示範名稱不算。
+
+`/home/` 與工作區根目錄後面接常見的網站頁面名稱（例如 `dashboard`、`billing`、`settings`）或參數（例如 `:id`）時，當成網站路由，不擋。路徑裡有隱藏資料夾、檔案或 `src` 這類資料夾，或寫在 `cd`、`file://` 後面時仍算本機路徑。不在清單內的頁面名稱會被擋，請把該檔案列入 `local_path_ignore_globs`。
+
+連結檢查認得網址編碼的檔名（例如 `%20`）、`?` 後面的參數，以及帶標題的連結。
 
 閘門 2 檢查失效連結時，自動略過專案根目錄下的 `.claude/skills/` 與 `.agents/skills/`。這兩處放別人裝的工具，專案不應該為了通過檢查去修改它們。本機使用者路徑仍照常檢查。
 

@@ -105,18 +105,26 @@ _PATH_START = r"(?<![A-Za-z0-9._@-])"
 _PATH_END = r"(?:/|(?![A-Za-z0-9._-]))"
 _CLOUD_ROOT = "/work" + "space" + _PATH_END
 _SYNTHETIC_USER = r"(?:me|user|username|alice|bob|example|someone|x|tester|web_user)"
+_WIN_USERS = r"[A-Za-z]:\\{1,2}Users\\{1,2}"
 SYNTHETIC_LOCAL_PATH_RE = re.compile(
-    r"(?:/(?:Users|home)/" + _SYNTHETIC_USER + _PATH_END + r"|"
-    + _WIN_DRIVE + r"{1,2}Users\\{1,2}(?:data|user|username|me|a|someone|tester|example)\\{1,2})",
+    r"(?:/(?:Users|home)/" + _SYNTHETIC_USER + _PATH_END + r"|" + _WIN_USERS + r"(?:" + _SYNTHETIC_USER + r"|data|a|public|default|你的\w*|使用者(?:名稱)?)(?![A-Za-z0-9._-]))",
     re.I,
 )
+_WIN_HOME = r"(?i:" + _WIN_USERS + r")\w[^\\\s\"'`<>|:*?，。、；）)]*"
+# Pages of a website that start like a home folder or a cloud workspace. Anything that only a disk has (a dot folder, a file, a source folder) is not a page.
+_LOCAL_ONLY = r"(?![^\s\"'`]*/(?:\.\w|(?:src|lib|bin|app|repos?|projects?|code|node_modules|dist|build|tmp|venv|desktop|documents|downloads)(?![\w-])|[^\s\"'`/]*\.[a-z0-9]{1,5}(?![\w.])))"
+WEB_ROUTE_RE = re.compile(
+    r"/(?:home|work" + r"space)/(?:(?:dashboard|billing|settings?|profile|accounts?|orders?|products?|cart|checkout|log(?:in|out)|sign(?:in|up)|register|search|about|contact|help"
+    r"|pricing|plans?|news|blog|teams?|members?|reports?|analytics|overview|activity|notifications?|messages?|inbox|calendar|invoices?|payments?|customers?|subscriptions?"
+    r"|permissions|roles|security|preferences|onboarding|welcome|explore|favorites|history|categories|integrations|tasks)(?![\w-])|[:\[{])" + _LOCAL_ONLY, re.I)
+LOCAL_USE_RE = re.compile(r"(?:file://|\b(?:cd|ls|cp|mv|rm|cat|mkdir|open)\s+)$", re.I)  # right before a path: it is one on this disk
 REAL_LOCAL_PATH_RE = re.compile(
-    _PATH_START + r"(?:/Users/[A-Za-z0-9._-]+" + _PATH_END + r"|/home/[A-Za-z0-9._-]+" + _PATH_END
+    _PATH_START + r"(?:" + _WIN_HOME + r"|/Users/[A-Za-z0-9._-]+" + _PATH_END + r"|/home/[A-Za-z0-9._-]+" + _PATH_END
     + r"|" + _CLOUD_ROOT + r"|" + _WIN_DRIVE + r"[A-Za-z0-9._\\-]+)"
 )
-MD_HOME_PATH_RE = re.compile(_PATH_START + r"(?:/(?:Users|home)/[A-Za-z0-9._-]+" + _PATH_END + r"|" + _CLOUD_ROOT + r")")
+MD_HOME_PATH_RE = re.compile(_PATH_START + r"(?:" + _WIN_HOME + r"|/(?:Users|home)/[A-Za-z0-9._-]+" + _PATH_END + r"|" + _CLOUD_ROOT + r")")
 MINIFIED_SUFFIXES = (".min.js", ".min.mjs")
-MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)#\s]+)(?:#[^)]*)?\)")
+MD_LINK_RE = re.compile(r"""\[[^\]]*\]\(([^)#\s]+)(?:#[^)]*?)?(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)""")  # with or without a title
 URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
 # A number with a unit, or a threshold. An ordinal ("第 1 個") or a label ("P1 項目") is not a quantity.
@@ -264,7 +272,6 @@ EMPTY_TABLE = "\0empty-table"
 HANDOFF_STATES = ("待評估", "等資訊", "AI 可自動執行", "待決策者拍板", "待你拍板", "不做")
 HANDOFF_STATE_RE = re.compile(r"待評估|等資訊|AI\s*可自動執行|待決策者拍板|待你拍板|不做")
 STAMP_RE = re.compile(r"(?<!\d)(\d{4}-\d{2}-\d{2})(?:(?:T|\s+)(\d{1,2}[:：]\d{2})(?!\d))?(?!\d)")
-UNFILLED_P_RE = re.compile(r"P[123]\s*[:：]?\s*(?:待補|待定|待確認|tbd|todo)\s*(?:[；;，,、。]|$)", re.I)
 UNREAD_TIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}.*?\d{1,2}\s*[:：時點]\s*\d{2}")
 STAMP_ONLY_RE = re.compile(r"(\d{4}-\d{2}-\d{2})(?:(?:T|\s+)(\d{1,2}[:：]\d{2})(?::\d{2}(?:\.\d+)?)?)?")
 HANDOFF_LINES = (  # (line number, label pattern, human name)
@@ -630,6 +637,15 @@ def _inside(path: Path, repo: Path) -> bool:
 
 
 def _resolve_link(base: Path, repo: Path, target: str, inside_only: bool = False) -> Path | None:
+    """The file or folder a link leads to, as written or without its percent-encoding and its ?query."""
+    for name in dict.fromkeys((target, urllib.parse.unquote(target), urllib.parse.unquote(target.partition("?")[0]))):
+        found = _existing(base, repo, name, inside_only) if name else None
+        if found:
+            return found
+    return None
+
+
+def _existing(base: Path, repo: Path, target: str, inside_only: bool) -> Path | None:
     for cand in ((base / target), (repo / target.lstrip("/"))):
         if inside_only and not _inside(cand, repo):
             continue
@@ -932,8 +948,11 @@ def _read(p: Path) -> str:
 
 def _has_real_local_path(line: str, is_md: bool) -> bool:
     """Judge each path on its own, so a synthetic example never hides a real path on the same line."""
-    for m in REAL_LOCAL_PATH_RE.finditer(re.sub(r"https?://\S+", "", line)):
+    line = re.sub(r"https?://\S+", "", line)
+    for m in REAL_LOCAL_PATH_RE.finditer(line):
         tok = m.group(0)
+        if WEB_ROUTE_RE.match(line, m.start()) and not LOCAL_USE_RE.search(line[:m.start()]):
+            continue
         if SYNTHETIC_LOCAL_PATH_RE.match(tok) or (is_md and not MD_HOME_PATH_RE.fullmatch(tok)):
             continue
         return True
@@ -1519,9 +1538,9 @@ def check_handoff(path: Path, latest_comment_date: str = "") -> list[str]:
     """
     if not path.is_file():
         return [_finding(f"HANDOFF-INCOMPLETE: 找不到交接白板 {path}", *CHECK_ITEMS["HANDOFF-INCOMPLETE"])]
-    # Headings and blank lines do not count.
+    # Headings, HTML comments and blank lines do not count.
     board = [re.sub(r"^[\s>*\-+]*(?:\d+[.)、]\s*)?", "", l).replace("**", "").strip()
-             for l in _read(path).splitlines() if l.strip() and not l.lstrip().startswith("#")][:4]
+             for l in _drop_comments(_read(path)).splitlines() if l.strip() and not l.lstrip().startswith("#")][:4]
     board += [""] * (4 - len(board))
     findings: list[str] = []
     states = {re.sub(r"\s+", "", s) for s in HANDOFF_STATE_RE.findall(board[0])}
@@ -1535,13 +1554,17 @@ def check_handoff(path: Path, latest_comment_date: str = "") -> list[str]:
     for lineno, label, human in HANDOFF_LINES:
         line = board[lineno - 1]
         content = re.split(r"[:：]", line, maxsplit=1)[1].strip() if re.search(r"[:：]", line) else ""
-        ok = bool(re.match(label, line)) and (content.rstrip("。. ") == "無" or not PLACEHOLDER_RE.match(content))
-        if ok and lineno == 2:
-            ok = all(p in line for p in ("P1", "P2", "P3")) and not UNFILLED_P_RE.search(line)
+        nothing = re.sub(r"[（(][^）)]*[）)]", "", content).strip("。. ") == "無"
+        ok = bool(re.match(label, line)) and (not _blank(content) or nothing)
+        if lineno == 2:
+            _, *named = re.split(r"(?<![A-Za-z0-9])P([123])(?!\d)", content)
+            ok = ok and {p for p, said in zip(named[::2], named[1::2]) if not _blank(said)} == {"1", "2", "3"}
+        elif lineno == 4:
+            ok = ok and (not nothing or states == {"不做"})
         if not ok:
             missing.append(f"第 {lineno} 行 {human}")
     if missing:
-        findings.append(_finding(f"HANDOFF-INCOMPLETE: {path.name} 開頭四行白板缺少或未填：{'、'.join(missing)}（第 2 行要分別寫出 P1、P2、P3）", "其他三行"))
+        findings.append(_finding(f"HANDOFF-INCOMPLETE: {path.name} 開頭四行白板缺少或未填：{'、'.join(missing)}（第 2 行要分別寫出 P1、P2、P3 的內容；只有狀態是「不做」時，下一步才可以寫「無」）", "其他三行"))
 
     if latest_comment_date:
         latest = parse_stamp(latest_comment_date, whole=True)
@@ -1624,17 +1647,14 @@ def render_handoff_summary(findings: list[str], repo: Path, latest_comment_date:
         lines += ["開頭四行白板都已填寫，下列項目通過：", "", "- 狀態與日期", "- 目標與三個 P", "- 已定案決定", "- 下一步"]
         lines.append("- 白板日期不早於最新留言" if latest_comment_date else "- 目前沒有留言，不需要比對日期")
         return "\n".join(lines) + "\n"
-    # Offer a stamp that is never older than the comment it answers, with a time whenever the comment has one.
-    latest = parse_stamp(latest_comment_date, whole=True)
-    now = dt.datetime.now()
-    stamp = Stamp(now.date(), now.time().replace(second=0, microsecond=0) if latest and latest.time is not None else None)
-    if latest and latest.newer_than(stamp):
-        stamp = latest
+    # The clock of this host may be in another timezone than the board, so the only time to offer is the one of the comment it answers.
+    stamp = parse_stamp(latest_comment_date, whole=True) or "YYYY-MM-DD HH:MM"
     lines += ["缺少或過期的項目：", "", *_summary_items(findings, repo), "",
               "請把下列四行貼到內文最前面，換成實際內容後存檔，檢查會自動重跑：", "",
               "```", f"狀態：待評估 {stamp}",
               "目標與三個 P：P1 待補；P2 待補；P3 待補", "已定案決定：無", "下一步：待補", "```", "",
               "P1 寫帶數字的成功指標，P2 用自己的話重述目標，P3 寫依據文件的位置，下一步寫誰要做什麼。",
+              "時間寫更新白板的時間，用專案所在時區，不可早於最新留言。",
               f"狀態只能是下列其中一個：{'、'.join(HANDOFF_STATES)}。"]
     return "\n".join(lines) + "\n"
 

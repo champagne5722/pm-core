@@ -1,10 +1,12 @@
 """Handoff whiteboard: four plain lines at the top of a ticket, zero label dependency, staleness check."""
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from helpers import ROOT, ids, run_gate
+from helpers import ROOT, STUBS, ids, run_gate
 
 import pm_gate
 
@@ -71,6 +73,31 @@ class TestFourLineWhiteboard(HandoffCase):
         for goal in ("P1 待補；P2 待補；P3 待補", "P1 完成率 >= 92%；P2 三步內結帳；P3：待補"):
             self.assertEqual(ids(self.check(board(goal="目標與三個 P：" + goal))), {"HANDOFF-INCOMPLETE"}, goal)
         self.assertEqual(self.check(board(goal="目標與三個 P：P1 待補貨訂單 0 件；P2 三步內結帳；P3 docs/a.md")), [])
+
+    def test_every_p_must_say_something(self):
+        for goal in ("P1 ；P2 ；P3", "P1；P2；P3", "P1：；P2：；P3：", "P1、P2、P3", "P1 完成率 >= 92%；P2 ；P3 docs/a.md", "P1 無；P2 三步內結帳；P3 docs/a.md",
+                     *(f"P1 {stub}；P2 三步內結帳；P3 docs/a.md" for stub in STUBS)):
+            found = self.check(board(goal="目標與三個 P：" + goal))
+            self.assertEqual(ids(found), {"HANDOFF-INCOMPLETE"}, goal)
+            self.assertIn("第 2 行", found[0])
+        for goal in ("P1 尚未付款訂單 < 3%；P2 三步內結帳；P3 docs/a.md", "**P1**：完成率 >= 92%，**P2**：三步內結帳，**P3**：docs/a.md", "P1 完成率 >= 92% P2 三步內結帳 P3 docs/a.md，數字沿用 P1"):
+            self.assertEqual(self.check(board(goal="目標與三個 P：" + goal)), [], goal)
+
+    def test_no_next_step_is_only_for_work_that_will_not_be_done(self):
+        for state in pm_gate.HANDOFF_STATES:
+            for none in ("無", "無。", "無（目前）"):
+                found = self.check(board(status=f"狀態：{state} 2026-12-20", nxt=f"下一步：{none}"))
+                self.assertEqual(ids(found), set() if state == "不做" else {"HANDOFF-INCOMPLETE"}, (state, none))
+        self.assertIn("第 4 行", self.check(board(nxt="下一步：無"))[0])
+        self.assertIn("不做", self.check(board(nxt="下一步：無"))[0])
+        self.assertEqual(ids(self.check(board(status="狀態：不做 2026-12-20", nxt="下一步："))), {"HANDOFF-INCOMPLETE"})
+        self.assertEqual(self.check(board(nxt="下一步：無障礙檢查交獨立盲審")), [])
+
+    def test_a_comment_before_the_board_is_not_a_line_of_it(self):
+        for note in ("<!-- 請保持四行在最前面 -->\n", "<!--\n說明\n\n狀態：不做 2020-01-01\n-->\n\n", "<!-- a --> "):
+            self.assertEqual(self.check(note + board()), [], note)
+        self.assertEqual(self.check(board().replace("\n", "\n<!-- 說明 -->\n", 1)), [])
+        self.assertEqual(ids(self.check("<!--\n" + board(tail="") + "\n-->\n")), {"HANDOFF-INCOMPLETE"}, "a hidden board is no board")
 
     def test_each_missing_or_placeholder_line_is_named(self):
         for kw, lineno in (({"goal": None}, 2), ({"decided": "已定案決定："}, 3), ({"nxt": "下一步：待定"}, 4), ({"nxt": None}, 4)):
@@ -170,6 +197,17 @@ class TestMinutePrecision(HandoffCase):
         self.assertIn(latest, offered)
         self.assertEqual(ids(self.check(offered, latest=latest)), {"HANDOFF-INCOMPLETE"}, "fresh, but still to be filled in")
         self.assertEqual(self.check(offered.replace("待補", "已填內容"), latest=latest), [])
+
+    def test_the_offered_time_never_comes_from_the_clock_of_the_host(self):
+        self.path.write_text("沒有白板\n", encoding="utf-8")
+        summary = self.path.with_name("summary.md")
+        for latest, want in (("2020-01-02 03:04", "狀態：待評估 2020-01-02 03:04\n"), ("", "狀態：待評估 YYYY-MM-DD HH:MM\n")):
+            for zone in ("Pacific/Kiritimati", "Pacific/Pago_Pago"):
+                with mock.patch.dict(os.environ, {"TZ": zone}):
+                    run_gate("--repo", self.path.parent, "--gate", "handoff", "--handoff", self.path, "--latest-comment-date", latest, "--summary-md", summary)
+                text = summary.read_text(encoding="utf-8")
+                self.assertIn(want, text, (latest, zone))
+                self.assertIn("專案所在時區", text)
 
     def test_workflows_send_minutes_and_issue_template_asks_for_them(self):
         for rel in ("pm-gate/ci/handoff-workflow-template.yml", "starter-template/.github/workflows/pm-handoff-gate.yml"):

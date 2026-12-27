@@ -1,5 +1,4 @@
 """PR layer: changed-file filter, mandatory spec and review, plain-language summary, and the two workflow templates."""
-import datetime as dt
 import json
 import re
 import subprocess
@@ -629,8 +628,8 @@ class TestSummary(PrCase):
         self.assertIn("交接白板檢查：未通過", text)
         board = re.search(r"```\n([\s\S]*?)```", text).group(1)
         self.assertEqual(len(board.splitlines()), 4)
-        issue.write_text(board.replace("待補", "已填內容"), encoding="utf-8")
-        self.assertEqual(pm_gate.check_handoff(issue, dt.date.today().isoformat()), [], "the offered whiteboard has the accepted layout")
+        issue.write_text(board.replace("待補", "已填內容").replace("YYYY-MM-DD HH:MM", "2026-12-20 14:05"), encoding="utf-8")
+        self.assertEqual(pm_gate.check_handoff(issue, "2026-12-20 14:05"), [], "the offered whiteboard has the accepted layout")
 
 
 class TestBasisWrittenBack(PrCase):

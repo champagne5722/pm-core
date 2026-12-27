@@ -105,6 +105,26 @@ class TestLocalPathPrecision(Gate2Case):
         for path in (REAL_HOME, LINUX_HOME, WORKSPACE, self.WIN_REAL, "/Us" + "ers/realperson", "/work" + "space"):
             self.assertEqual(self.hits(f"const p = '{path}'\n"), ["src/a.ts:1"], path)
 
+    def test_website_routes_are_not_local_paths(self):
+        home, work = "/ho" + "me", "/work" + "space"
+        for route in (f"{home}/dashboard", f"{work}/billing", f"{home}/settings/profile", f"{home}/Orders/123", f"{work}/:id/members", f"{work}/[id]", f"{work}/{{id}}/edit"):
+            for rel, text in (("a.md", f"導向 {route}。\n"), ("a.md", f"`{route}`\n"), ("src/a.ts", f"router.push('{route}')\n")):
+                self.assertEqual(self.hits(text, rel), [], (route, rel))
+        for path in (f"{home}/dashboard/.ssh/id", f"{work}/billing/src/app", f"{home}/settings/notes.md", f"file://{home}/dashboard", f"cd {home}/dashboard", f"{home}/realperson", f"{home}/realperson/dashboard",
+                     f"{home}/dashboard-real", f"{work}/my-dir", f"{home}/dashboard 與 {home}/realperson"):
+            for rel in ("a.md", "src/a.ts"):
+                self.assertEqual(self.hits(f"位置 {path}\n", rel), [f"{rel}:1"], (path, rel))
+                self.hits("", rel)
+
+    def test_windows_user_folders_are_caught_in_documents_too(self):
+        users = ":" + "\\Users\\"
+        for path in (self.WIN_REAL, "C" + users + "real_employee\\Desktop\\secret", "C" + users + "realperson", "c" + users.lower() + "realperson\\x", "D" + users + "王小明\\桌面", ("C" + users + "real\\x").replace("\\", "\\\\")):
+            for rel in ("a.md", "src/a.ts"):
+                self.assertEqual(self.hits(f"本機目錄在 {path}\n", rel), [f"{rel}:1"], (path, rel))
+                self.hits("", rel)
+        for path in ("C" + users + "user", "C" + users + "user\\app", "C" + users + "<你的帳號>\\app", "C" + users + "%USERNAME%\\app", "C" + users + "Public\\x", "C" + users + "你的帳號\\app", "C" + ":\\Program Files\\app", "C" + users[:-1] + " 資料夾"):
+            self.assertEqual(self.hits(f"本機目錄在 {path}\n", "a.md"), [], path)
+
     def test_synthetic_windows_path_is_exempt(self):
         for path in (r"C:\Users\user\app", r"C:\\Users\\user\\app"):
             self.assertEqual(self.hits(f"const p = '{path}'\n"), [], path)
@@ -139,6 +159,25 @@ class TestBrokenLinks(Gate2Case):
         res = pm_gate.check_gate_b(self.repo, {})
         self.assertEqual(res["broken_link_sample"], ["README.md -> docs/guide.md"])
         self.assertIn("GATE-B-BROKEN-LINK", ids(res["findings"]))
+
+    def test_a_percent_encoded_or_queried_link_finds_its_file(self):
+        self.write("docs/規格.md", "# a\n")
+        self.write("docs/a b.md", "# a\n")
+        self.write("docs/100%25.md", "# a\n")
+        self.write("README.md", "[a](docs/%E8%A6%8F%E6%A0%BC.md) [b](docs/規格.md#x) [c](docs/a%20b.md) [d](docs/規格.md?plain=1) [e](docs/100%25.md) [f](/docs/%E8%A6%8F%E6%A0%BC.md)\n")
+        self.assertEqual(pm_gate.check_gate_b(self.repo, {})["broken_link_sample"], [])
+        self.write("README.md", "[a](docs/%E8%A6%8F.md) [b](docs/x.md?plain=1) [c](%00.md)\n")
+        self.assertEqual(pm_gate.check_gate_b(self.repo, {})["broken_link_count"], 3)
+
+    def test_a_link_with_a_title_is_checked(self):
+        self.write("docs/a.md", "# a\n")
+        titles = ('"說明"', "'說明'", "(說明)", '"說明 (舊版)"')
+        self.write("README.md", "".join(f"[x](docs/a.md {t}) [y](docs/a.md#top {t}) [z](https://example.com {t}) ![i](docs/a.md  {t} )\n" for t in titles))
+        self.assertEqual(pm_gate.check_gate_b(self.repo, {})["findings"], [])
+        for title in titles:
+            for anchor in ("", "#top"):
+                self.write("README.md", f"[不存在](missing.md{anchor} {title})\n")
+                self.assertEqual(pm_gate.check_gate_b(self.repo, {})["broken_link_sample"], ["README.md -> missing.md"], title + anchor)
 
     def test_external_anchor_code_and_placeholder_links_do_not_fail(self):
         self.write("README.md", "\n".join([
