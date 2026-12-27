@@ -2,6 +2,7 @@
 import datetime as dt
 import json
 import re
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -390,29 +391,79 @@ class TestRequirePrReview(PrCase):
 
 
 class TestSmallFix(PrCase):
-    """A small fix with a short acceptance card needs no spec and no review. The files it touches decide whether it may."""
+    """A small fix with a short acceptance card needs no spec. The files it touches decide whether it may, and whether it still needs a review."""
     CARD = "- 變更大小：小修\n- 做了什麼：改正首頁兩個錯字\n- 怎麼確認：開啟首頁，逐字比對公司簡介\n"
 
     def setUp(self):
         super().setUp()
         self.config("require_pr_spec", "require_pr_review")
+        self.git = ["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+        self.write("src/home.html", "<p>舊</p>\n")
+        self.write("docs/guide.md", "舊說明\n")
+        self.sha = self.commit()
+        self.write("docs/guide.md", "新說明\n")
 
-    def found(self, body, changed=("src/home.html",), *extra):
-        code, out = self.gate("all", None if changed is None else list(changed), body, (), *extra)
+    def commit(self):
+        subprocess.run([*self.git, "add", "-A"], check=True)
+        subprocess.run([*self.git, "commit", "-qm", "x", "--allow-empty"], check=True)
+        return subprocess.run([*self.git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+
+    def found(self, body, changed=("docs/guide.md",), *extra, base=True, reviews=()):
+        code, out = self.gate("all", None if changed is None else list(changed), body, reviews, *extra, *(["--base", self.sha] if base else []))
         self.assertEqual(code, 0 if out["ok"] else 1)
         return ids(out["gate_a"] + out["gate_c"] + out["gate_b"]["findings"]), out
 
-    def ordinary(self, body, changed=("src/home.html",), reason=""):
+    def ordinary(self, body, changed=("docs/guide.md",), reason=""):
         """The change is held to the ordinary rules, and the result says why it is not a small fix."""
         found, out = self.found(body, changed)
         self.assertIn("GATE-C-NO-BLIND-REVIEW", found, (body, changed))
+        self.assertFalse((out.get("small_fix") or {"applies": False})["applies"], (body, changed))
         if reason:
             self.assertIn(reason, out["small_fix"]["reason"])
 
-    def test_a_small_fix_with_a_card_needs_no_spec_and_no_review(self):
+    def test_wording_in_existing_documents_needs_no_spec_and_no_review(self):
         for body in (self.CARD, "## 變更\n\n| 變更大小 | 小修 |\n| 做了什麼 | 改正首頁兩個錯字 |\n| 怎麼確認 | 開啟首頁逐字比對 |\n", self.CARD.replace("小修", "**小修**（錯字）")):
             self.assertEqual(self.found(body)[0], set(), body)
         self.ordinary(self.CARD.replace("- 變更大小：小修\n", ""))
+
+    def test_any_other_small_fix_still_needs_a_review_but_no_spec(self):
+        self.write("src/home.html", "<p>新</p>\n")
+        body = "- 建置者：model-alpha-1\n" + self.CARD
+        for changed in (["src/home.html"], ["docs/guide.md", "src/home.html"]):
+            found, out = self.found(body, changed)
+            self.assertEqual(found, {"GATE-C-NO-BLIND-REVIEW"}, changed)
+            self.assertTrue(out["small_fix"]["applies"])
+            self.assertIn("src/home.html", out["small_fix"]["review"])
+            self.assertEqual(self.found(body, changed, reviews=[review()])[0], set(), "the card replaces the spec, the evidence and the closing notes")
+        self.assertEqual(self.found(body.replace("model-alpha-1", "model-beta-2"), ["src/home.html"], reviews=[review()])[0], {"GATE-C-SELF-REVIEW"})
+        self.config("require_pr_spec")
+        self.assertEqual(self.found(self.CARD, ["src/home.html"])[0], set(), "a project that asks for no reviews gets none")
+
+    def test_what_counts_as_wording_in_existing_documents(self):
+        names = ("README.MD", "docs/說明.txt", "docs/agents-guide.md", "AGENTS.md", "app/CLAUDE.md", "docs/gemini.MD", "docs/gone.md", "docs/before.md", "docs/guide.md", "src/app.py", "src/app.md.py", "docs/md", "docs/link.md")
+        for name in names:
+            self.write(name, "# 舊\n")
+        self.sha = self.commit()
+        for name in names:
+            self.write(name, "# 新\n")
+        for name in ("docs/gone.md", "docs/before.md"):
+            (self.repo / name).unlink()
+        self.write("docs/new.md", "# 新\n")
+        self.write("docs/after.md", "# 舊\n")
+        (self.repo / "docs/link.md").unlink()
+        (self.repo / "docs/link.md").symlink_to("../src/app.py")
+        for path in ("README.MD", "docs/說明.txt", "docs/agents-guide.md", "./docs/guide.md"):
+            self.assertEqual(self.found(self.CARD, [path])[0], set(), path)
+        for committed in (False, True):
+            for path in ("AGENTS.md", "app/CLAUDE.md", "docs/gemini.MD", "docs/gone.md", "docs/new.md", "src/app.py", "src/app.md.py", "docs/md", "docs/link.md", "docs/x/../../src/app.py"):
+                self.assertEqual(self.found(self.CARD, ["docs/guide.md", path])[0], {"GATE-C-NO-BLIND-REVIEW"}, (path, committed))
+            self.assertEqual(self.found(self.CARD, ["docs/before.md", "docs/after.md"])[0], {"GATE-C-NO-BLIND-REVIEW"}, "a rename is a deleted and an added file")
+            self.commit()
+
+    def test_without_the_base_nobody_knows_whether_a_file_is_new(self):
+        found, out = self.found(self.CARD, base=False)
+        self.assertEqual(found, {"GATE-C-NO-BLIND-REVIEW"})
+        self.assertIn("--base", out["small_fix"]["review"])
 
     def test_the_card_must_be_filled(self):
         for label in ("做了什麼", "怎麼確認"):
@@ -427,9 +478,13 @@ class TestSmallFix(PrCase):
 
     def test_specs_deliveries_and_gate_settings_are_never_a_small_fix(self):
         self.write("docs/specs/a.md", SPEC)
+        self.write("docs/specs/README.md", "舊\n")
+        self.sha = self.commit()
+        self.write("docs/specs/README.md", "新\n")
+        self.write("docs/guide.md", "更新的說明\n")
         for path in ("docs/specs/a.md", "docs/specs/deleted.md", "docs/specs/x/deleted.md", "docs/specs/a.md.p3lock.json", "docs/deliveries/deleted.md", "docs/reports/deleted.html",
                      "project.yaml", ".github/workflows/pm-gate.yml", ".github/workflows/pm-gate-review.yml", ".github/workflows/pm-handoff-gate.yml"):
-            self.ordinary(self.CARD, ["src/home.html", path], path)
+            self.ordinary(self.CARD, ["docs/guide.md", path], path)
         self.assertEqual(self.found(self.CARD, ["docs/specs/README.md", "docs/guide.md"])[0], set(), "the folder guide is not a spec")
 
     def test_without_the_list_of_changed_files_nothing_is_a_small_fix(self):
@@ -449,7 +504,7 @@ class TestSmallFix(PrCase):
 
     def test_it_is_logged_as_a_small_fix_only(self):
         log = self.base / "log.jsonl"
-        self.found(self.CARD, ("src/home.html",), "--log-jsonl", log)
+        self.found(self.CARD, ("docs/guide.md",), "--log-jsonl", log)
         rows = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()]
         self.assertEqual([r["delivery"] for r in rows if r.get("event") == "small_fix"], [pm_gate._pr_key()])
         self.assertEqual({r["gate"] for r in rows}, {"2"}, "checks that did not run are not recorded as passed")
@@ -459,11 +514,17 @@ class TestSmallFix(PrCase):
 
     def test_the_summary_says_what_was_not_required(self):
         path = self.base / "s.md"
-        self.found(self.CARD, ("src/home.html",), "--summary-md", path)
+        self.found(self.CARD, ("docs/guide.md",), "--summary-md", path)
         text = path.read_text(encoding="utf-8")
         for title in ("三個 P 規格", "交付物與獨立盲審"):
             self.assertIn(f"| {title} | 不要求（小修） |", text)
         self.assertIn("| 檔案衛生與設定 | 通過 |", text)
+        self.write("src/home.html", "<p>新</p>\n")
+        self.found("- 建置者：model-alpha-1\n" + self.CARD, ["src/home.html"], "--summary-md", path, reviews=[review()])
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("| 三個 P 規格 | 不要求（小修） |", text)
+        self.assertIn("| 交付物與獨立盲審 | 通過 |", text)
+        self.assertIn("src/home.html", text, "says why this small fix needs a review")
         self.found(self.CARD, ["project.yaml"], "--summary-md", path)
         text = path.read_text(encoding="utf-8")
         self.assertIn("照一般變更檢查", text)

@@ -22,6 +22,7 @@ PR layer (optional, --diff-files / --pr-body / --pr-reviews): only changed specs
     the lock of every spec that cites a changed file. A change to the gate settings needs decision-maker approval.
     gates.require_pr_spec / gates.require_pr_review make a spec and an independent review mandatory for the change,
     except for a small fix: declared in the PR text with a short acceptance card, and touching no spec, delivery or gate setting.
+    A small fix never needs a spec. It needs no review only when it edits nothing but existing .md and .txt files.
 
 The gates judge outputs only. They know nothing about which method, tool, or agent framework produced them.
 """
@@ -240,6 +241,7 @@ REVIEW_OUTDATED = "GATE-C-NO-BLIND-REVIEW: 審查的是舊版本，請對目前�
 WAITING_FOR_REVIEW = "GATE-C-NO-BLIND-REVIEW: 沒有獨立盲審。請由另一家的模型或另一個人用 PR 的「送出審查」寫明獨立盲審者與審查結論"
 PR_WORKFLOW, REVIEW_WORKFLOW, HANDOFF_WORKFLOW = (f".github/workflows/{name}.yml" for name in ("pm-gate", "pm-gate-review", "pm-handoff-gate"))
 GATE_SETTINGS = ("project.yaml", PR_WORKFLOW, REVIEW_WORKFLOW, HANDOFF_WORKFLOW)  # a PR that changes these changes its own checks
+ENTRY_FILES = {"agents.md", "claude.md", "gemini.md"}  # agents act on these, so they are not just text
 LOCK_SUFFIX = ".p3lock.json"
 ERROR_LOG_DEFAULT = "docs/error-log.md"
 ERROR_LOG_COLUMNS = (("日期", "日期"), ("類別", "類別"), ("觸發條件", "觸發"), ("根本原因", "原因"), ("補了什麼檢查", "檢查"))  # (name, word in the header)
@@ -1282,6 +1284,19 @@ def small_fix(pr_body: str, changed: set[str] | None, gates: dict[str, Any]) -> 
     return {"applies": not reason, "reason": reason}
 
 
+def small_fix_review(changed: set[str], repo: Path, fork_point: str) -> str:
+    """Why a small fix still needs an independent review. Empty when it only edits .md and .txt files that were there before and still are."""
+    other = sorted(p for p in changed if Path(p).suffix.lower() not in (".md", ".txt") or Path(p).name.lower() in ENTRY_FILES)
+    if other:
+        return f"改到說明文字（.md、.txt）以外的檔案或入口檔（{'、'.join(other)}）"
+    if not fork_point:
+        return "沒有提供 --base，無法確認是否新增或刪除檔案"
+    # M is an edit in place. Added, deleted and renamed files, and a file that became a link, are not.
+    proc = subprocess.run(["git", "-C", str(repo), "diff", "--no-renames", "--relative", "--name-only", "-z", "--diff-filter=M", fork_point], capture_output=True, check=False)
+    moved = sorted(changed - set(proc.stdout.decode("utf-8", "ignore").split("\0")))
+    return f"新增或刪除了檔案（{'、'.join(moved)}）" if moved else ""
+
+
 def check_pr_review(pr_body: str, pr_reviews: str) -> tuple[list[str], dict[str, str]]:
     """The one definition of an independent review, plus who built and who reviewed.
 
@@ -1595,12 +1610,14 @@ def render_gate_summary(out: dict[str, Any], repo: Path) -> str:
     if "handoff" in out:
         sections.append(("交接白板", True, out["handoff"]))
     small = out.get("small_fix")
-    skipped = ("三個 P 規格", "交付物與獨立盲審") if small and small["applies"] else ()
+    skipped = ("三個 P 規格", *(() if small["review"] else ("交付物與獨立盲審",))) if small and small["applies"] else ()
     lines = ["<!-- pm-gate-summary -->", f"## 合併前檢查：{'通過' if out.get('ok') else '未通過'}", "", "| 項目 | 結果 |", "| --- | --- |"]
     for title, ran, findings in sections:
         lines.append(f"| {title} | {'未通過' if findings else '未執行' if not ran else '不要求（小修）' if title in skipped else '通過'} |")
     if small and not small["applies"]:
         lines += ["", f"PR 說明寫了小修，但{safe_text(small['reason'])}，所以照一般變更檢查。"]
+    elif small and small["review"]:
+        lines += ["", f"這是小修，不用寫規格。但{safe_text(small['review'])}，所以仍要另一家的模型或另一個人的正式審查。"]
     for title, _ran, findings in sections:
         if findings:
             lines += ["", f"### {title}：未通過的原因", "", *_summary_items(findings, repo)]
@@ -1712,6 +1729,9 @@ def main(argv: list[str] | None = None) -> int:
     if small:
         out["small_fix"] = small
     is_small = bool(small and small["applies"])
+    review_required = gates.get("require_pr_review") is True and bool(args.pr_body)
+    if small and is_small:
+        small["review"] = small_fix_review(changed or set(), repo, fork_point) if review_required else ""
 
     if gate in ("all", "b", "config"):
         out["config_findings"] = cfg_findings
@@ -1751,15 +1771,15 @@ def main(argv: list[str] | None = None) -> int:
         gate_b = check_gate_b(repo, cfg)
         out["gate_b"] = gate_b
         ok = ok and not gate_b["findings"]
-        # Counted in the weekly audit, because nobody reviewed it.
+        # Counted in the weekly audit, because it had no spec and maybe no review.
         log.append(("2", gate_b["findings"] + cfg_findings, [{"event": "small_fix", "delivery": _pr_key()}] if is_small else []))
 
     if gate in ("all", "c"):
         pm_reports = _glob_files(repo, gates.get("pm_report_globs"), changed)
         deliveries = _glob_files(repo, gates.get("delivery_globs"), changed)
-        review_pr = gates.get("require_pr_review") is True and bool(args.pr_body) and not is_small
+        review_pr = review_required and not is_small
         gate_c, people = [], {"builder": "", "reviewer": ""}
-        if review_pr:
+        if review_pr or (small and small.get("review")):  # the card of a small fix replaces the evidence and the closing notes, not the review
             gate_c, people = check_pr_review(pr_body, _read(Path(args.pr_reviews)) if args.pr_reviews else "")
         records: list[dict[str, Any]] = []
         for p in dict.fromkeys(pm_reports + deliveries):
@@ -1773,7 +1793,7 @@ def main(argv: list[str] | None = None) -> int:
             records.append({"delivery": _pr_key(), **people, **numbers})
         out["gate_c"] = gate_c
         ok = ok and not gate_c
-        if pm_reports or deliveries or review_pr:
+        if pm_reports or deliveries or review_pr or gate_c:
             log.append(("3", gate_c, [{"event": "delivery", **r} for r in records]))
 
     if gate in ("all", "d"):
