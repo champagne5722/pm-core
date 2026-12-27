@@ -262,6 +262,20 @@ class TestClosingRecord(Gate3Case):
                 self.assertEqual(ids(found), {self.ID}, (label, value))
                 self.assertIn(label, found[0])
 
+    def test_a_number_may_be_explained(self):
+        for value, want in (("0 - 沒有發生", 0), ("0。", 0), ("0.", 0), ("0，沒有發生", 0), ("2 — 都在第一天", 2), ("3（都是同一題）", 3), ("1 次。", 1), ("**0** - 無", 0)):
+            for label in self.LABELS:
+                self.assertEqual(self.found(re.sub(f"- {label}：.*\n", f"- {label}：{value}\n", CLOSING)), [], (label, value))
+            self.assertEqual(pm_gate._closing("x", CLOSING.replace("看不懂次數：1", f"看不懂次數：{value}"))[1]["confusion_count"], want, value)
+        for value in ("1 - 2", "1 – 2 次", "1~2", "1 到 2", "0 .5", "50 %"):
+            self.assertEqual(ids(self.found(CLOSING.replace("看不懂次數：1", f"看不懂次數：{value}"))), {self.ID}, value)
+
+    def test_the_share_may_be_named_in_other_words(self):
+        for label in ("設計條目對得回目標句的比例", "設計條目對回目標的比例", "設計條目能對回目標句的比例", "**設計條目對得回目標句的比例**（條數）"):
+            for value, want in (("12/12", []), ("12/12。", []), ("11/12 - 第 4 條是多做的", []), ("100%", [self.ID]), ("", [self.ID])):
+                self.assertEqual(list(ids(self.found(CLOSING.replace("設計條目對回目標句的比例：12/12", f"{label}：{value}")))), want, (label, value))
+        self.assertEqual(ids(self.found(CLOSING.replace("設計條目對回目標句的比例", "設計條目的比例"))), {self.ID})
+
     def test_the_share_of_design_items_traced_to_the_goal_is_required(self):
         label = "設計條目對回目標句的比例"
         for value in (None, "", "待補", "全部", "100%", "12", "13/12", "0/0", "12/12/2026", "12/12.5"):

@@ -183,7 +183,7 @@ CLOSING_NUMBERS = (  # (key in the event log, human name, label)
     ("intervention_rounds", "介入回合數", r"介入(?:的)?回合數?|intervention rounds"),
     ("unclear_points", "沒講清楚的卡點數", r"卡點數|unclear points"),
 )
-TRACED_KEYS, L_TRACED = ("traced_items", "design_items"), r"設計條目對回(?:目標句?)?(?:的)?比例|design items traced(?: to the goal)?"
+TRACED_KEYS, L_TRACED = ("traced_items", "design_items"), r"設計條目(?:能|可以?)?對得?回(?:目標句?)?(?:的)?比例|design items traced(?: to the goal)?"
 L_SIZE = r"變更大小|change size"
 CARD_FIELDS = (("做了什麼", r"做了什麼|what changed"), ("怎麼確認", r"怎麼確認|how to check"))
 # Labels that may be followed by fields of their own, without a heading or indentation.
@@ -1135,7 +1135,7 @@ def _closing(name: str, visible: str) -> tuple[list[str], dict[str, int | None]]
     written = lambda label, value: re.search(r"^[\s>|*_\-+\d.#]*[^:：|\n]{0,8}?(?:" + label + r")[*_ \t]*(?:[（(][^）)\n]*[）)][*_ \t]*)?(?:[:：|]|\n)[\s*_]*"
                                              + value, visible, re.I | re.M)
     for key, human, label in CLOSING_NUMBERS:
-        m = written(label, r"(\d+)(?!\d|[ \t]*[.%％~～\-])")
+        m = written(label, r"(\d+)(?!\d|[ \t]*(?:[%％]|\.\d|(?:[~～\-–—]|[至到])[ \t]*\d))")
         record[key] = int(m.group(1)) if m else None
         if not m:
             missing.append(human)
