@@ -285,7 +285,8 @@ NO_EVIDENCE_RE = re.compile(r"\W*(?:(?:目前|暫時?|尚|還|仍)*(?:無|沒有
 KIND_RE = re.compile(r"(?:類型|種類|類別|狀態|\b(?:type|kind|status))\W*$", re.I)  # a column that sorts the claims, not one that proves them
 VERDICT_RE = re.compile(r"^(?:已?通過|已?完成|是|否|yes|no|ok|pass(?:ed)?|approved?|lgtm|done)$", re.I)
 PR_NAME = "PR 說明"
-APPROVAL_HINT = "只寫核准人與日期，含有「不、未、沒、無、免」這類否定字、駁回或待定都不算核准"
+SHOWN_HINT = "寫在引用或程式碼區塊裡的不算"
+APPROVAL_HINT = f"只寫核准人與日期，含有「不、未、沒、無、免」這類否定字、駁回或待定都不算核准。{SHOWN_HINT}"
 NAME_HINT = "寫人名或模型名稱與版本，不要放在括號裡，括號內的字不算名稱"
 PASS_RE = re.compile(r"通過|pass(?:ed)?|approved?", re.I)  # the whole verdict, so "不通過" or "修好後通過" is not a pass
 QUOTED_RE = re.compile(r"「[^」\n]*」|『[^』\n]*』|“[^”\n]*”|\"[^\"\n]*\"|`[^`\n]*`")
@@ -1324,7 +1325,8 @@ def _proof_findings(name: str, visible: str) -> list[str]:
         findings.append(f"GATE-C-NO-EVIDENCE: {name} 有 {len(unbacked)} 條完成聲明沒有證據：{'、'.join(unbacked[:5])}。對帳表要有「證據」欄；證據空白，或只寫「待補」「未驗證」「無」都不算。還沒完成或還沒驗證的項目，移到缺口說明")
     elif not backed:
         claim = "宣稱完成或全部通過，但" if CLAIM_RE.search(visible) else ""
-        findings.append(f"GATE-C-NO-EVIDENCE: {name} {claim}沒有寫了證據的對帳表（表頭寫「完成聲明」與「證據」，每項聲明一列。清單不算證據）")
+        shown = f"。{SHOWN_HINT}" if name == PR_NAME else ""  # in a file they do count
+        findings.append(f"GATE-C-NO-EVIDENCE: {name} {claim}沒有寫了證據的對帳表（表頭寫「完成聲明」與「證據」，每項聲明一列。清單不算證據）{shown}")
     if not _gap_stated(visible):
         findings.append(f"GATE-C-NO-GAP-STATEMENT: {name} 沒有說明缺口，或只寫了「待補」這類佔位字（沒有缺口也要明寫「缺口：無」）")
     return findings
@@ -1486,7 +1488,7 @@ def check_pr_review(pr_body: str, pr_reviews: str) -> tuple[list[str], dict[str,
     builders, reviewers = _pr_identities(pr_body, L_BUILDER), _pr_identities(text, L_REVIEWER)
     passed = any(map(PASS_RE.fullmatch, _declared(text, L_VERDICT))) and all(map(PASS_RE.fullmatch, _verdicts(text)))
 
-    problems = [] if builders else [("建置者", f"PR 說明沒有寫明建置者（{NAME_HINT}）")]
+    problems = [] if builders else [("建置者", f"PR 說明沒有寫明建置者（{NAME_HINT}）。{SHOWN_HINT}")]
     if latest is None:
         problems.append(("目前版本的審查", WAITING_FOR_REVIEW.partition(": ")[2] + ("。已送出的審查來自沒有寫入權限的帳號，不算" if submitted else "")))
     elif latest["state"] == "DISMISSED":
@@ -1952,7 +1954,7 @@ def main(argv: list[str] | None = None) -> int:
             if field(pr_body, L_SUCCESS) is not None or field(pr_body, L_GOAL) is not None:
                 results = [analyze_spec_text(pr_body, PR_NAME, repo, repo, inside_only=True, ssot_dirs=ssot_dirs)]
             else:
-                missing_spec = ["GATE-A-MISSING-SPEC: 本次變更缺少符合三個 P 的規格文件（請在設定的規格資料夾新增規格，或在變更說明中連結既有規格檔）"]
+                missing_spec = [f"GATE-A-MISSING-SPEC: 本次變更缺少符合三個 P 的規格文件（請在設定的規格資料夾新增規格，或在變更說明中連結既有規格檔）。{SHOWN_HINT}"]
         stale = stale_specs([p for p in _glob_files(repo, gates.get("spec_globs")) if p not in spec_files and p.resolve() not in named], repo, changed) if changed else []
         settings = check_settings_change(changed or set(), pr_body)
         out["gate_a"] = missing_spec + [f for r in results for f in r["findings"]] + stale + settings

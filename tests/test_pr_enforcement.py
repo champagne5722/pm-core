@@ -690,6 +690,18 @@ class TestQuotesAndExamplesInTheDescription(PrCase):
         for example in self.shown(EVIDENCE + "- 缺口：無\n" + CLOSING):
             self.assertEqual(found("- 建置者：model-alpha-1\n\n範例：\n\n" + example), {"GATE-C-NO-EVIDENCE", "GATE-C-NO-GAP-STATEMENT", "GATE-C-CLOSING-INCOMPLETE"}, example)
 
+    def test_the_result_says_that_quotes_and_code_blocks_do_not_count(self):
+        self.config("require_pr_spec", "require_pr_review")
+        out = self.gate("all", ["project.yaml", "src/app.py"], "```\n" + self.APPROVAL + "\n" + BODY + "```\n", [review()])[1]
+        for start in ("GATE-A-P2-NO-DECISION-APPROVAL", "GATE-A-MISSING-SPEC", "GATE-C-NO-EVIDENCE", "GATE-C-NO-BLIND-REVIEW: PR 說明沒有寫明建置者"):
+            said = [f for f in out["gate_a"] + out["gate_c"] if f.startswith(start)]
+            self.assertEqual(len(said), 1, start)
+            self.assertIn("寫在引用或程式碼區塊裡的不算", said[0])
+        self.config()
+        self.write("docs/specs/checkout.md", spec_text(tier="value") + "\n> " + self.APPROVAL + "\n")
+        found = self.gate("1", ["docs/specs/checkout.md"])[1]["gate_a"]
+        self.assertIn("寫在引用或程式碼區塊裡的不算", next(f for f in found if f.startswith("GATE-A-P2-NO-DECISION-APPROVAL")))
+
     def test_a_code_block_that_starts_on_the_line_of_a_list_item_ends_where_it_ends(self):
         self.config("require_pr_review")
         found = lambda body: ids(self.gate("3", ["src/app.py"], body, [review()])[1]["gate_c"])
